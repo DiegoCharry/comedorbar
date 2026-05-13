@@ -1420,7 +1420,8 @@ _UPDATE_EXACT = {
 }
 _UPDATE_PREFIXES = ("public/css/", "public/js/")
 _UPDATE_BLOCKED  = ("db/comedorbar", "db/comedor.db", "db/backups/",
-                    "public/img/", "_restart")
+                    "public/img/", "_restart", "actualizar sistema.bat",
+                    "Actualizar sistema.bat")
 
 def _version_local() -> str:
     vf = BASE_DIR / "version.txt"

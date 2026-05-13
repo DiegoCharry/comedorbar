@@ -439,7 +439,7 @@ Pages.config._guardarGitHub = async function() {
   const repo  = document.getElementById('cfg-gh-repo')?.value.trim()  || '';
   const token = document.getElementById('cfg-gh-token')?.value.trim() || '';
   try {
-    await API.post('/api/config', { github_repo: repo, github_token: token });
+    await API.put('/api/config', { github_repo: repo, github_token: token });
     UI.toast('Configuración GitHub guardada');
   } catch(e) { UI.toast(e.message, 'error'); }
 };
