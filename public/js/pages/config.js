@@ -1,0 +1,802 @@
+/* pages/config.js */
+Pages.config = async function() {
+  const content = document.getElementById('content');
+  const hdrAct  = document.getElementById('header-actions');
+  hdrAct.innerHTML = `<button class="btn btn-ghost btn-sm" onclick="Pages.config()">${UI.icons.reload}</button>`;
+  content.innerHTML = `<div class="spinner" style="margin:40px auto;display:block"></div>`;
+
+  try {
+    const [cfg, zonas, cats, users, netInfo] = await Promise.all([
+      API.get('/api/config'),
+      API.get('/api/zonas'),
+      API.get('/api/productos/categorias'),
+      API.get('/api/auth'),
+      API.get('/api/local-ip').catch(() => ({ url: `${location.origin}/carta` })),
+    ]);
+    Pages.config._zonas = zonas;
+    Pages.config._cats  = cats;
+    Pages.config._users = users;
+    Pages.config._cfg   = cfg;
+
+    const cartaUrl = netInfo.url || `${location.origin}/carta`;
+    const qrSrc    = `https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(cartaUrl)}`;
+
+    content.innerHTML = `
+
+      <!-- ── Info del local ─────────────────────────── -->
+      <div class="card mb-16">
+        <div class="card-header"><div class="card-title">Información del local</div></div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+          <div class="form-group"><label>Nombre del local</label>
+            <input class="form-control" id="cfg-nombre" value="${cfg.nombre_local || ''}">
+          </div>
+          <div class="form-group"><label>Teléfono</label>
+            <input class="form-control" id="cfg-tel" value="${cfg.telefono || ''}">
+          </div>
+          <div class="form-group"><label>Dirección</label>
+            <input class="form-control" id="cfg-dir" value="${cfg.direccion || ''}">
+          </div>
+          <div class="form-group"><label>Moneda (símbolo)</label>
+            <input class="form-control" id="cfg-moneda" value="${cfg.moneda || '$'}">
+          </div>
+          <div class="form-group" style="grid-column:1/-1"><label>Pie de ticket</label>
+            <input class="form-control" id="cfg-pie" value="${cfg.ticket_pie || ''}">
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;gap:12px;margin-top:12px;padding:10px 12px;background:var(--bg3);border-radius:var(--radius);border:1px solid var(--border)">
+          <label class="cfg-toggle" style="margin:0">
+            <input type="checkbox" id="cfg-mostrar-nombre" ${cfg.mostrar_nombre !== '0' ? 'checked' : ''}>
+            <span class="cfg-toggle-track"></span>
+          </label>
+          <div>
+            <div style="font-size:13px;font-weight:600;color:var(--text)">Mostrar nombre del local</div>
+            <div style="font-size:11px;color:var(--text3);margin-top:2px">Visible en el sistema, tickets, carta y reportes</div>
+          </div>
+        </div>
+        <button class="btn btn-primary mt-8" onclick="Pages.config._guardarLocal()">Guardar</button>
+      </div>
+
+      <!-- ── Logos ────────────────────────────────────── -->
+      <div class="card mb-16">
+        <div class="card-header"><div class="card-title">Logos</div></div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:24px">
+
+          <div>
+            <p style="font-size:12px;font-weight:600;color:var(--text2);text-transform:uppercase;letter-spacing:.5px;margin-bottom:10px">Logo del sistema</p>
+            <div style="display:flex;align-items:center;gap:12px">
+              <img id="prev-logo" src="${cfg.logo || '/img/no-image.svg'}"
+                style="width:72px;height:72px;object-fit:contain;border-radius:8px;border:1px solid var(--border);background:var(--bg3)"
+                onerror="this.src='/img/no-image.svg'">
+              <div>
+                <input type="file" id="file-logo" accept="image/*" style="display:none"
+                  onchange="Pages.config._uploadLogo('logo')">
+                <button class="btn btn-ghost btn-sm" onclick="document.getElementById('file-logo').click()">Seleccionar logo</button>
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <p style="font-size:12px;font-weight:600;color:var(--text2);text-transform:uppercase;letter-spacing:.5px;margin-bottom:10px">Logo del ticket</p>
+            <div style="display:flex;align-items:center;gap:12px">
+              <img id="prev-logo-ticket" src="${cfg.logo_ticket || '/img/no-image.svg'}"
+                style="width:72px;height:72px;object-fit:contain;border-radius:8px;border:1px solid var(--border);background:var(--bg3)"
+                onerror="this.src='/img/no-image.svg'">
+              <div>
+                <input type="file" id="file-logo-ticket" accept="image/*" style="display:none"
+                  onchange="Pages.config._uploadLogo('logo_ticket')">
+                <button class="btn btn-ghost btn-sm" onclick="document.getElementById('file-logo-ticket').click()">Seleccionar logo</button>
+                <p style="font-size:11px;color:var(--text3);margin-top:6px;line-height:1.4">
+                  Logo exclusivo para el <strong>ticket de impresión</strong>.<br>Si no se define, se usa el logo del local.
+                </p>
+              </div>
+            </div>
+          </div>
+
+        </div>
+      </div>
+
+      <!-- ── Sectores de Comanda ───────────────────────── -->
+      <div class="card mb-16">
+        <div class="card-header"><div class="card-title">Sectores de Comanda</div></div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px">
+
+          <!-- Cocina -->
+          <div style="background:var(--bg3);border:1px solid var(--border);border-radius:var(--radius);padding:16px">
+            <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px">
+              <label class="cfg-toggle">
+                <input type="checkbox" id="cfg-cocina-activa" ${cfg.cocina_activa !== '0' ? 'checked' : ''}
+                  onchange="Pages.config._toggleSector('cocina',this.checked)">
+                <span class="cfg-toggle-track"></span>
+              </label>
+              <span style="font-size:15px;font-weight:700">Cocina</span>
+            </div>
+            <div class="form-group"><label>IP DE RED (VACÍO = USB)</label>
+              <input class="form-control" id="cfg-printer-ip" value="${cfg.printer_ip || ''}" placeholder="192.168.1.100">
+            </div>
+            <div class="form-group"><label>NOMBRE IMPRESORA WINDOWS</label>
+              <input class="form-control" id="cfg-printer-nom" value="${cfg.printer_nombre || ''}" placeholder="POS-80C">
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button class="btn btn-ghost btn-sm" onclick="Pages.config._testImpresora('cocina')">Imprimir prueba</button>
+              <button class="btn btn-ghost btn-sm" onclick="Pages.config._verImpresoras()">Ver impresoras</button>
+              <button class="btn btn-primary btn-sm" onclick="Pages.config._guardarSector('cocina')">Guardar</button>
+            </div>
+          </div>
+
+          <!-- Barra -->
+          <div style="background:var(--bg3);border:1px solid var(--border);border-radius:var(--radius);padding:16px">
+            <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px">
+              <label class="cfg-toggle">
+                <input type="checkbox" id="cfg-barra-activa" ${cfg.barra_activa !== '0' ? 'checked' : ''}
+                  onchange="Pages.config._toggleSector('barra',this.checked)">
+                <span class="cfg-toggle-track"></span>
+              </label>
+              <span style="font-size:15px;font-weight:700">Barra</span>
+            </div>
+            <div class="form-group"><label>IP DE RED (VACÍO = MISMA QUE COCINA)</label>
+              <input class="form-control" id="cfg-printer-ip-barra" value="${cfg.printer_ip_barra || ''}" placeholder="192.168.1.101">
+            </div>
+            <div class="form-group"><label>NOMBRE IMPRESORA WINDOWS (VACÍO = MISMA QUE COCINA)</label>
+              <input class="form-control" id="cfg-printer-nom-barra" value="${cfg.printer_nombre_barra || ''}" placeholder="POS-80C">
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button class="btn btn-ghost btn-sm" onclick="Pages.config._testImpresora('barra')">Imprimir prueba</button>
+              <button class="btn btn-primary btn-sm" onclick="Pages.config._guardarSector('barra')">Guardar</button>
+            </div>
+          </div>
+
+        </div>
+      </div>
+
+      <!-- ── Productos: Importar / Exportar ────────────── -->
+      <div class="card mb-16">
+        <div class="card-header"><div class="card-title">Productos — Importar / Exportar</div></div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:20px">
+          <div>
+            <a href="/api/productos/export" class="btn btn-ghost" download>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              Exportar a Excel
+            </a>
+            <p style="font-size:12px;color:var(--text2);margin-top:8px;line-height:1.5">
+              Descarga el listado actual de productos ordenado por categoría.
+            </p>
+          </div>
+          <div>
+            <input type="file" id="import-excel" accept=".xlsx" style="display:none"
+              onchange="Pages.config._importarExcel(this)">
+            <button class="btn btn-ghost" onclick="document.getElementById('import-excel').click()">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              Importar desde Excel
+            </button>
+            <p style="font-size:12px;color:var(--text2);margin-top:8px;line-height:1.5">
+              Cada hoja = una categoría. Columnas: <strong>Nombre | Precio | Descripción | Imagen</strong>.<br>
+              Los productos existentes (mismo nombre) se actualizan. Imagen: nombre de archivo en <code>/img/productos/</code>.
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <!-- ── Categorías de Productos ───────────────────── -->
+      <div class="card mb-16">
+        <div class="card-header">
+          <div class="card-title">Categorías de Productos</div>
+          <button class="btn btn-primary btn-sm" onclick="Pages.config._nuevaCat()">+ Categoría</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Nombre</th><th>Color</th><th>Orden</th><th>Sector</th><th></th></tr></thead>
+            <tbody id="cats-tbody">
+              ${Pages.config._renderCats(cats)}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- ── Zonas de Mesas ─────────────────────────────── -->
+      <div class="card mb-16">
+        <div class="card-header">
+          <div class="card-title">Zonas de Mesas</div>
+          <button class="btn btn-primary btn-sm" onclick="Pages.config._nuevaZona()">+ Zona</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Nombre</th><th></th></tr></thead>
+            <tbody id="zonas-tbody">
+              ${Pages.config._renderZonas(zonas)}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- ── Usuarios ───────────────────────────────────── -->
+      <div class="card mb-16">
+        <div class="card-header">
+          <div class="card-title">Usuarios</div>
+          <button class="btn btn-primary btn-sm" onclick="Pages.config._nuevoUsuario()">+ Usuario</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Usuario</th><th>Nombre</th><th>Rol</th><th>Estado</th><th></th></tr></thead>
+            <tbody id="users-tbody">
+              ${Pages.config._renderUsers(users)}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- ── Carta QR + Sistema ─────────────────────────── -->
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:16px">
+
+        <div class="card">
+          <div class="card-header"><div class="card-title">📱 Carta digital (QR)</div></div>
+          <p style="font-size:13px;color:var(--text2);margin-bottom:14px;line-height:1.5">
+            URL pública sin contraseña. Compartila por WhatsApp o imprimí el QR.
+          </p>
+          <div style="display:flex;gap:14px;align-items:flex-start">
+            <img src="${qrSrc}" alt="QR" style="width:120px;height:120px;border-radius:8px;background:#fff;padding:6px;flex-shrink:0" onerror="this.style.display='none'">
+            <div style="flex:1;min-width:0">
+              <div style="display:flex;gap:6px;margin-bottom:8px">
+                <input class="form-control" id="carta-url" value="${cartaUrl}" readonly style="font-size:11px;background:var(--bg3)">
+                <button class="btn btn-ghost btn-sm" onclick="Pages.config._copiarUrl()" title="Copiar">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>
+                </button>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap">
+                <a href="/carta" target="_blank" class="btn btn-ghost btn-sm" style="text-decoration:none">↗ Abrir</a>
+                <button class="btn btn-ghost btn-sm" onclick="Pages.config._imprimirQr()">🖨 Imprimir QR</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header"><div class="card-title">⚙️ Sistema</div></div>
+          <p style="font-size:13px;color:var(--text2);margin-bottom:14px;line-height:1.5">
+            Acceso directo en el escritorio para abrir el sistema con doble clic.
+          </p>
+          <button class="btn btn-ghost" onclick="Pages.config._shortcut()">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 9l9-7 9 7v11a2 2 0 01-2 2H5a2 2 0 01-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+            Crear acceso directo en escritorio
+          </button>
+
+          <!-- ── Actualizaciones ── -->
+          <hr style="border:none;border-top:1px solid var(--border);margin:18px 0">
+          <div style="font-size:13px;font-weight:600;color:var(--text1);margin-bottom:12px">🔄 Actualizaciones</div>
+
+          <div class="form-group" style="margin-bottom:8px">
+            <label style="font-size:11px">Repositorio GitHub <span style="color:var(--text3)">(usuario/repo)</span></label>
+            <input class="form-control" id="cfg-gh-repo" value="${cfg.github_repo || ''}" placeholder="miusuario/comedorbar" style="font-family:monospace;font-size:13px">
+          </div>
+          <div class="form-group" style="margin-bottom:14px">
+            <label style="font-size:11px">Token GitHub <span style="color:var(--text3)">(solo para repos privados)</span></label>
+            <input class="form-control" id="cfg-gh-token" type="password" value="${cfg.github_token || ''}" placeholder="ghp_xxxxxxxxxxxx" style="font-family:monospace;font-size:13px">
+          </div>
+          <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px">
+            <button class="btn btn-ghost btn-sm" onclick="Pages.config._guardarGitHub()">Guardar repo</button>
+            <button class="btn btn-primary btn-sm" id="btn-check-update" onclick="Pages.config._checkUpdate()">
+              Verificar actualizaciones
+            </button>
+          </div>
+          <div id="update-status"></div>
+        </div>
+
+      </div>`;
+
+  } catch(e) {
+    content.innerHTML = `<div class="empty-state"><p class="text-red">${e.message}</p></div>`;
+  }
+};
+
+/* ── Render helpers ─────────────────────────────────────── */
+Pages.config._renderCats = function(cats) {
+  if (!cats.length) return '<tr><td colspan="5" style="text-align:center;color:var(--text3);padding:20px">Sin categorías</td></tr>';
+  const sectorBadge = s => s === 'barra'
+    ? '<span class="badge badge-blue">Barra</span>'
+    : '<span class="badge badge-amber">Cocina</span>';
+  return cats.map(c => `
+    <tr>
+      <td style="font-weight:600">${c.nombre}</td>
+      <td>
+        <div style="display:flex;align-items:center;gap:8px">
+          <span style="width:14px;height:14px;border-radius:50%;background:${c.color};display:inline-block;flex-shrink:0"></span>
+          <span class="text-muted text-sm font-mono">${c.color}</span>
+        </div>
+      </td>
+      <td class="text-muted">${c.orden}</td>
+      <td>${sectorBadge(c.sector)}</td>
+      <td>
+        <div class="flex gap-8">
+          <button class="btn btn-ghost btn-sm" onclick="Pages.config._editCat(${c.id})">${UI.icons.edit}</button>
+          <button class="btn btn-ghost btn-sm" style="color:var(--red)" onclick="Pages.config._delCat(${c.id},'${c.nombre.replace(/'/g,"\\'")}')">
+            ${UI.icons.trash}
+          </button>
+        </div>
+      </td>
+    </tr>`).join('');
+};
+
+Pages.config._renderZonas = function(zonas) {
+  if (!zonas.length) return '<tr><td colspan="2" style="text-align:center;color:var(--text3);padding:20px">Sin zonas definidas</td></tr>';
+  return zonas.map(z => `
+    <tr>
+      <td style="font-weight:500">${z}</td>
+      <td>
+        <div class="flex gap-8">
+          <button class="btn btn-ghost btn-sm" onclick="Pages.config._editarZona('${z.replace(/'/g,"\\'")}')">
+            ${UI.icons.edit}
+          </button>
+          <button class="btn btn-ghost btn-sm" style="color:var(--red)" onclick="Pages.config._eliminarZona('${z.replace(/'/g,"\\'")}')">
+            ${UI.icons.trash}
+          </button>
+        </div>
+      </td>
+    </tr>`).join('');
+};
+
+Pages.config._renderUsers = function(users) {
+  if (!users.length) return '<tr><td colspan="5" style="text-align:center;color:var(--text3);padding:20px">Sin usuarios</td></tr>';
+  const rolBadge = r => ({
+    admin:  '<span class="badge badge-red">admin</span>',
+    caja:   '<span class="badge badge-amber">caja</span>',
+    mesero: '<span class="badge badge-blue">mesero</span>',
+  }[r] || r);
+  return users.map(u => `
+    <tr>
+      <td class="font-mono text-sm">${u.username}</td>
+      <td style="font-weight:500">${u.nombre}</td>
+      <td>${rolBadge(u.rol)}</td>
+      <td>${u.activo ? '<span class="badge badge-green">Activo</span>' : '<span class="badge badge-red">Inactivo</span>'}</td>
+      <td>
+        <div class="flex gap-8">
+          <button class="btn btn-ghost btn-sm" onclick="Pages.config._editUsuario(${u.id})">${UI.icons.edit}</button>
+          <button class="btn btn-ghost btn-sm" style="color:var(--red)" onclick="Pages.config._delUsuario(${u.id},'${u.username.replace(/'/g,"\\'")}')">
+            ${UI.icons.trash}
+          </button>
+        </div>
+      </td>
+    </tr>`).join('');
+};
+
+/* ── Info del local ─────────────────────────────────────── */
+Pages.config._guardarLocal = async function() {
+  try {
+    await API.put('/api/config', {
+      nombre_local:   document.getElementById('cfg-nombre').value.trim(),
+      direccion:      document.getElementById('cfg-dir').value.trim(),
+      telefono:       document.getElementById('cfg-tel').value.trim(),
+      moneda:         document.getElementById('cfg-moneda').value.trim() || '$',
+      ticket_pie:     document.getElementById('cfg-pie').value.trim(),
+      mostrar_nombre: document.getElementById('cfg-mostrar-nombre').checked ? '1' : '0',
+    });
+    UI.toast('Configuración guardada');
+    App.reloadConfig();
+  } catch(e) { UI.toast(e.message, 'error'); }
+};
+
+/* ── Logos ──────────────────────────────────────────────── */
+Pages.config._uploadLogo = async function(tipo) {
+  const inputId = tipo === 'logo' ? 'file-logo' : 'file-logo-ticket';
+  const prevId  = tipo === 'logo' ? 'prev-logo'  : 'prev-logo-ticket';
+  const file    = document.getElementById(inputId)?.files[0];
+  if (!file) return;
+  const fd = new FormData();
+  fd.append('logo', file);
+  const url = tipo === 'logo' ? '/api/productos/logo' : '/api/productos/logo-ticket';
+  try {
+    const res = await API.upload(url, fd, 'POST');
+    document.getElementById(prevId).src = (res.ruta || res.url || res.logo || '') + '?t=' + Date.now();
+    UI.toast('Logo actualizado');
+    App.reloadConfig();
+  } catch(e) { UI.toast(e.message, 'error'); }
+};
+
+/* ── Sectores de comanda ────────────────────────────────── */
+Pages.config._toggleSector = async function(sector, activa) {
+  const key = sector === 'cocina' ? 'cocina_activa' : 'barra_activa';
+  try {
+    await API.put('/api/config', { [key]: activa ? '1' : '0' });
+    UI.toast(`Sector ${sector} ${activa ? 'activado' : 'desactivado'}`);
+  } catch(e) { UI.toast(e.message, 'error'); }
+};
+
+Pages.config._guardarSector = async function(sector) {
+  const body = sector === 'cocina'
+    ? { printer_ip: document.getElementById('cfg-printer-ip').value.trim(),
+        printer_nombre: document.getElementById('cfg-printer-nom').value.trim() }
+    : { printer_ip_barra: document.getElementById('cfg-printer-ip-barra').value.trim(),
+        printer_nombre_barra: document.getElementById('cfg-printer-nom-barra').value.trim() };
+  try {
+    await API.put('/api/config', body);
+    UI.toast(`Impresora ${sector} guardada`);
+  } catch(e) { UI.toast(e.message, 'error'); }
+};
+
+Pages.config._testImpresora = async function(sector) {
+  const url = sector === 'cocina' ? '/api/bar/test-impresora' : '/api/bar/test-impresora-barra';
+  try { await API.post(url); UI.toast(`Prueba enviada a ${sector}`); }
+  catch(e) { UI.toast(e.message, 'error'); }
+};
+
+Pages.config._verImpresoras = async function() {
+  try {
+    const res = await API.get('/api/bar/impresoras');
+    const lista = (res.impresoras || []);
+    UI.modal({
+      title: 'Impresoras disponibles', size: 'modal-sm',
+      body: lista.length
+        ? `<ul style="list-style:none;display:flex;flex-direction:column;gap:6px">
+            ${lista.map(p => `<li style="padding:8px 12px;background:var(--bg3);border-radius:6px;font-size:13px;cursor:pointer;border:1px solid var(--border)"
+              onclick="document.getElementById('cfg-printer-nom').value='${p.replace(/'/g,"\\'")}';UI.closeAllModals();UI.toast('Impresora seleccionada')">${p}</li>`).join('')}
+           </ul>`
+        : '<p style="color:var(--text3);font-size:13px">No se encontraron impresoras Windows.' + (res.error ? `<br><small>${res.error}</small>` : '') + '</p>',
+      footer: `<button class="btn btn-ghost" onclick="UI.closeAllModals()">Cerrar</button>`
+    });
+  } catch(e) { UI.toast(e.message, 'error'); }
+};
+
+/* ── GitHub / Actualizaciones ───────────────────────────── */
+Pages.config._guardarGitHub = async function() {
+  const repo  = document.getElementById('cfg-gh-repo')?.value.trim()  || '';
+  const token = document.getElementById('cfg-gh-token')?.value.trim() || '';
+  try {
+    await API.post('/api/config', { github_repo: repo, github_token: token });
+    UI.toast('Configuración GitHub guardada');
+  } catch(e) { UI.toast(e.message, 'error'); }
+};
+
+Pages.config._checkUpdate = async function() {
+  const btn = document.getElementById('btn-check-update');
+  const box = document.getElementById('update-status');
+  if (!box) return;
+
+  // Guardar repo/token antes de verificar
+  await Pages.config._guardarGitHub();
+
+  btn.disabled = true;
+  box.innerHTML = `<div style="display:flex;align-items:center;gap:8px;color:var(--text2);font-size:13px">
+    <div class="spinner" style="width:16px;height:16px"></div> Consultando GitHub…</div>`;
+
+  try {
+    const res = await API.get('/api/update/check');
+    Pages.config._updateInfo = res;
+
+    if (!res.hay_update) {
+      box.innerHTML = `
+        <div style="display:flex;align-items:center;gap:8px;padding:10px 12px;
+          background:var(--bg3);border-radius:var(--radius);border:1px solid var(--border)">
+          <span style="color:var(--green);font-size:18px">✓</span>
+          <div>
+            <div style="font-size:13px;font-weight:600">Ya tenés la última versión</div>
+            <div style="font-size:11px;color:var(--text3)">${res.version_local}</div>
+          </div>
+        </div>`;
+    } else {
+      const fecha = res.publicado_at ? new Date(res.publicado_at).toLocaleDateString('es-AR') : '';
+      const cl    = (res.changelog || '').replace(/\n/g, '<br>').replace(/#{1,3} /g, '');
+      box.innerHTML = `
+        <div style="padding:14px;background:var(--bg3);border-radius:var(--radius);
+          border:1.5px solid var(--amber)">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+            <div>
+              <span style="font-size:13px;font-weight:700;color:var(--amber)">
+                Nueva versión disponible: ${res.version_remota}
+              </span>
+              ${fecha ? `<span style="font-size:11px;color:var(--text3);margin-left:8px">${fecha}</span>` : ''}
+            </div>
+            <span style="font-size:11px;color:var(--text3)">Actual: ${res.version_local}</span>
+          </div>
+          ${cl ? `<div style="font-size:12px;color:var(--text2);line-height:1.6;
+            max-height:120px;overflow-y:auto;margin-bottom:12px;
+            padding:8px;background:var(--bg2);border-radius:4px;border:1px solid var(--border)">
+            ${cl}
+          </div>` : ''}
+          <button class="btn btn-primary btn-sm" onclick="Pages.config._applyUpdate()">
+            ⬇️ Aplicar actualización ${res.version_remota}
+          </button>
+        </div>`;
+    }
+  } catch(e) {
+    box.innerHTML = `<div style="color:var(--red);font-size:13px">⚠️ ${e.message}</div>`;
+  } finally {
+    btn.disabled = false;
+  }
+};
+
+Pages.config._applyUpdate = async function() {
+  const info = Pages.config._updateInfo;
+  if (!info) return;
+  const box  = document.getElementById('update-status');
+
+  UI.confirm(
+    `¿Aplicar la actualización <strong>${info.version_remota}</strong>?<br>
+     <span style="font-size:12px;color:var(--text3)">
+       El servidor se reiniciará automáticamente. La página se recargará en ~15 segundos.
+     </span>`,
+    async () => {
+      box.innerHTML = `<div style="display:flex;align-items:center;gap:8px;color:var(--amber);font-size:13px">
+        <div class="spinner" style="width:16px;height:16px"></div> Descargando y aplicando…</div>`;
+
+      try {
+        await API.post('/api/update/apply', {
+          zipball_url: info.zipball_url,
+          version:     info.version_remota,
+        });
+
+        box.innerHTML = `<div style="display:flex;align-items:center;gap:8px;color:var(--green);font-size:13px">
+          <div class="spinner" style="width:16px;height:16px"></div>
+          Actualización aplicada. Reiniciando servidor…</div>`;
+
+        // Esperar a que el servidor vuelva, luego recargar
+        Pages.config._pollRestart(0);
+
+      } catch(e) {
+        box.innerHTML = `<div style="color:var(--red);font-size:13px">⚠️ ${e.message}</div>`;
+      }
+    }
+  );
+};
+
+Pages.config._pollRestart = async function(tries) {
+  const box = document.getElementById('update-status');
+  if (tries > 20) {
+    if (box) box.innerHTML = `<div style="color:var(--red);font-size:13px">
+      ⚠️ El servidor tardó en responder. Recargá la página manualmente.</div>`;
+    return;
+  }
+  await new Promise(r => setTimeout(r, 2000));
+  try {
+    await API.get('/api/local-ip');   // endpoint público, no requiere auth
+    // Servidor volvió — recargar la página completa
+    location.reload();
+  } catch {
+    Pages.config._pollRestart(tries + 1);
+  }
+};
+
+Pages.config._updateInfo = null;
+
+/* ── Importar Excel ─────────────────────────────────────── */
+Pages.config._importarExcel = async function(input) {
+  const file = input.files[0];
+  if (!file) return;
+  const fd = new FormData();
+  fd.append('archivo', file);
+  try {
+    const res = await API.upload('/api/productos/import', fd, 'POST');
+    UI.toast(`Importados: ${res.creados} nuevos, ${res.actualizados} actualizados`);
+    input.value = '';
+    Pages.config();   // recargar para mostrar categorías y productos nuevos
+  } catch(e) { UI.toast(e.message, 'error'); input.value = ''; }
+};
+
+/* ── Categorías ─────────────────────────────────────────── */
+Pages.config._catModal = function(cat = null) {
+  UI.modal({
+    title: cat ? 'Editar Categoría' : 'Nueva Categoría', size: 'modal-sm',
+    body: `
+      <div class="form-group"><label>Nombre</label>
+        <input class="form-control" id="cat-nombre" value="${cat?.nombre || ''}" placeholder="Bebidas Frías">
+      </div>
+      <div class="form-row">
+        <div class="form-group"><label>Orden</label>
+          <input class="form-control" id="cat-orden" type="number" value="${cat?.orden ?? 0}">
+        </div>
+        <div class="form-group"><label>Color</label>
+          <input class="form-control" id="cat-color" type="color" value="${cat?.color || '#1a3a5c'}" style="height:40px;padding:4px">
+        </div>
+      </div>
+      <div class="form-group"><label>Sector de comanda</label>
+        <select class="form-control" id="cat-sector">
+          <option value="cocina" ${(cat?.sector||'cocina')==='cocina'?'selected':''}>Cocina</option>
+          <option value="barra"  ${cat?.sector==='barra'?'selected':''}>Barra</option>
+        </select>
+      </div>`,
+    footer: `<button class="btn btn-ghost" onclick="UI.closeModal(this)">Cancelar</button>
+             <button class="btn btn-primary" onclick="Pages.config._saveCat(${cat?.id||'null'})">
+               ${cat ? 'Guardar' : 'Crear'}
+             </button>`
+  });
+  setTimeout(() => document.getElementById('cat-nombre')?.focus(), 100);
+};
+
+Pages.config._nuevaCat = () => Pages.config._catModal(null);
+Pages.config._editCat  = function(id) {
+  const cat = Pages.config._cats.find(c => c.id === id);
+  if (cat) Pages.config._catModal(cat);
+};
+
+Pages.config._saveCat = async function(id) {
+  const nombre = document.getElementById('cat-nombre').value.trim();
+  const orden  = parseInt(document.getElementById('cat-orden').value) || 0;
+  const color  = document.getElementById('cat-color').value;
+  const sector = document.getElementById('cat-sector').value;
+  if (!nombre) return UI.toast('Nombre requerido', 'warn');
+  try {
+    if (id) await API.put(`/api/productos/categorias/${id}`, { nombre, orden, color, activa: 1, sector });
+    else    await API.post('/api/productos/categorias', { nombre, orden, color, sector });
+    UI.closeAllModals();
+    UI.toast(id ? 'Categoría actualizada' : 'Categoría creada');
+    const cats = await API.get('/api/productos/categorias');
+    Pages.config._cats = cats;
+    const tbody = document.getElementById('cats-tbody');
+    if (tbody) tbody.innerHTML = Pages.config._renderCats(cats);
+  } catch(e) { UI.toast(e.message, 'error'); }
+};
+
+Pages.config._delCat = function(id, nombre) {
+  UI.confirm(`¿Eliminar la categoría "${nombre}"? Sus productos pasarán a "Sin Categoría".`, async () => {
+    try {
+      await API.del(`/api/productos/categorias/${id}`);
+      UI.toast('Categoría eliminada');
+      const cats = await API.get('/api/productos/categorias');
+      Pages.config._cats = cats;
+      const tbody = document.getElementById('cats-tbody');
+      if (tbody) tbody.innerHTML = Pages.config._renderCats(cats);
+    } catch(e) { UI.toast(e.message, 'error'); }
+  });
+};
+
+/* ── Zonas ──────────────────────────────────────────────── */
+Pages.config._nuevaZona = function() {
+  UI.modal({
+    title: 'Nueva Zona', size: 'modal-sm',
+    body: `<div class="form-group"><label>Nombre</label>
+             <input class="form-control" id="zona-nombre" placeholder="ej: Terraza, Salón VIP">
+           </div>`,
+    footer: `<button class="btn btn-ghost" onclick="UI.closeModal(this)">Cancelar</button>
+             <button class="btn btn-primary" onclick="Pages.config._guardarZona(null)">Crear</button>`
+  });
+  setTimeout(() => document.getElementById('zona-nombre')?.focus(), 100);
+};
+
+Pages.config._editarZona = function(nombre) {
+  UI.modal({
+    title: 'Renombrar Zona', size: 'modal-sm',
+    body: `<div class="form-group"><label>Nuevo nombre</label>
+             <input class="form-control" id="zona-nombre" value="${nombre}">
+           </div>`,
+    footer: `<button class="btn btn-ghost" onclick="UI.closeModal(this)">Cancelar</button>
+             <button class="btn btn-primary" onclick="Pages.config._guardarZona('${nombre.replace(/'/g,"\\'")}')">Renombrar</button>`
+  });
+  setTimeout(() => { const el = document.getElementById('zona-nombre'); el?.focus(); el?.select(); }, 100);
+};
+
+Pages.config._guardarZona = async function(viejo) {
+  const nombre = document.getElementById('zona-nombre')?.value.trim();
+  if (!nombre) return UI.toast('Ingresá un nombre', 'warn');
+  try {
+    if (viejo) await API.put('/api/zonas', { old: viejo, new: nombre });
+    else       await API.post('/api/zonas', { nombre });
+    UI.closeAllModals();
+    UI.toast(viejo ? 'Zona renombrada' : 'Zona creada');
+    const zonas = await API.get('/api/zonas');
+    Pages.config._zonas = zonas;
+    const tbody = document.getElementById('zonas-tbody');
+    if (tbody) tbody.innerHTML = Pages.config._renderZonas(zonas);
+  } catch(e) { UI.toast(e.message, 'error'); }
+};
+
+Pages.config._eliminarZona = function(nombre) {
+  UI.confirm(`¿Eliminar la zona "${nombre}"? Las mesas de esa zona quedarán sin zona.`, async () => {
+    try {
+      await API.del(`/api/zonas/${encodeURIComponent(nombre)}`);
+      UI.toast('Zona eliminada');
+      const zonas = await API.get('/api/zonas');
+      Pages.config._zonas = zonas;
+      const tbody = document.getElementById('zonas-tbody');
+      if (tbody) tbody.innerHTML = Pages.config._renderZonas(zonas);
+    } catch(e) { UI.toast(e.message, 'error'); }
+  });
+};
+
+/* ── Usuarios ───────────────────────────────────────────── */
+Pages.config._userModal = function(u = null) {
+  UI.modal({
+    title: u ? `Editar ${u.username}` : 'Nuevo Usuario', size: 'modal-sm',
+    body: `
+      <div class="form-group"><label>Usuario</label>
+        <input class="form-control" id="usr-username" value="${u?.username || ''}" ${u ? 'readonly style="opacity:.6"' : ''}>
+      </div>
+      <div class="form-group"><label>Nombre</label>
+        <input class="form-control" id="usr-nombre" value="${u?.nombre || ''}">
+      </div>
+      <div class="form-group"><label>${u ? 'Nueva contraseña (dejar vacío para no cambiar)' : 'Contraseña *'}</label>
+        <input class="form-control" id="usr-pass" type="password" placeholder="${u ? '••••••••' : 'mínimo 4 caracteres'}">
+      </div>
+      <div class="form-row">
+        <div class="form-group"><label>Rol</label>
+          <select class="form-control" id="usr-rol">
+            <option value="mesero" ${u?.rol==='mesero'?'selected':''}>Mesero</option>
+            <option value="caja"   ${u?.rol==='caja'  ?'selected':''}>Cajero</option>
+            <option value="admin"  ${u?.rol==='admin' ?'selected':''}>Administrador</option>
+          </select>
+        </div>
+        ${u ? `<div class="form-group"><label>Estado</label>
+          <select class="form-control" id="usr-activo">
+            <option value="1" ${u.activo?'selected':''}>Activo</option>
+            <option value="0" ${!u.activo?'selected':''}>Inactivo</option>
+          </select>
+        </div>` : ''}
+      </div>`,
+    footer: `<button class="btn btn-ghost" onclick="UI.closeModal(this)">Cancelar</button>
+             <button class="btn btn-primary" onclick="Pages.config._saveUser(${u?.id||'null'})">${u ? 'Guardar' : 'Crear'}</button>`
+  });
+  setTimeout(() => document.getElementById(u ? 'usr-nombre' : 'usr-username')?.focus(), 100);
+};
+
+Pages.config._nuevoUsuario = () => Pages.config._userModal(null);
+Pages.config._editUsuario  = function(id) {
+  const u = Pages.config._users.find(u => u.id === id);
+  if (u) Pages.config._userModal(u);
+};
+
+Pages.config._saveUser = async function(id) {
+  const nombre   = document.getElementById('usr-nombre').value.trim();
+  const password = document.getElementById('usr-pass').value;
+  const rol      = document.getElementById('usr-rol').value;
+  const activo   = id ? parseInt(document.getElementById('usr-activo')?.value ?? '1') : 1;
+  if (!nombre) return UI.toast('Nombre requerido', 'warn');
+  if (!id && !password) return UI.toast('Contraseña requerida', 'warn');
+  try {
+    if (id) {
+      const body = { nombre, rol, activo };
+      if (password) body.password = password;
+      await API.put(`/api/auth/${id}`, body);
+    } else {
+      const username = document.getElementById('usr-username').value.trim();
+      if (!username) return UI.toast('Usuario requerido', 'warn');
+      await API.post('/api/auth', { username, nombre, password, rol });
+    }
+    UI.closeAllModals();
+    UI.toast(id ? 'Usuario actualizado' : 'Usuario creado');
+    const users = await API.get('/api/auth');
+    Pages.config._users = users;
+    const tbody = document.getElementById('users-tbody');
+    if (tbody) tbody.innerHTML = Pages.config._renderUsers(users);
+  } catch(e) { UI.toast(e.message, 'error'); }
+};
+
+Pages.config._delUsuario = function(id, username) {
+  UI.confirm(`¿Eliminar el usuario "${username}"?`, async () => {
+    try {
+      await API.del(`/api/auth/${id}`);
+      UI.toast('Usuario eliminado');
+      const users = await API.get('/api/auth');
+      Pages.config._users = users;
+      const tbody = document.getElementById('users-tbody');
+      if (tbody) tbody.innerHTML = Pages.config._renderUsers(users);
+    } catch(e) { UI.toast(e.message, 'error'); }
+  });
+};
+
+/* ── Carta QR ───────────────────────────────────────────── */
+Pages.config._copiarUrl = function() {
+  const v = document.getElementById('carta-url')?.value;
+  if (!v) return;
+  navigator.clipboard.writeText(v).then(() => UI.toast('URL copiada')).catch(() => {
+    document.getElementById('carta-url').select(); document.execCommand('copy'); UI.toast('URL copiada');
+  });
+};
+
+Pages.config._imprimirQr = function() {
+  const url    = `${location.origin}/carta`;
+  const qr     = `https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${encodeURIComponent(url)}`;
+  const nombre = App.config().nombre_local || 'Comedor & Bar';
+  const win    = window.open('', '_blank', 'width=420,height=520');
+  win.document.write(`<!DOCTYPE html><html><head><meta charset="UTF-8"><title>QR Carta</title>
+    <style>body{font-family:system-ui,sans-serif;text-align:center;padding:40px;background:#fff;color:#111}
+    h2{margin:0 0 6px;font-size:20px}p{color:#555;font-size:13px;margin:0 0 20px}
+    img{width:220px;height:220px;display:block;margin:0 auto 14px}
+    small{font-size:11px;color:#888;word-break:break-all}
+    @media print{button{display:none}}</style></head><body>
+    <h2>${nombre}</h2><p>Escaneá para ver nuestra carta</p>
+    <img src="${qr}" alt="QR"><small>${url}</small><br><br>
+    <button onclick="window.print()">🖨️ Imprimir</button></body></html>`);
+  win.document.close();
+};
+
+/* ── Sistema ────────────────────────────────────────────── */
+Pages.config._shortcut = async function() {
+  try { await API.post('/api/shortcut'); UI.toast('Acceso directo creado en el escritorio'); }
+  catch(e) { UI.toast(e.message, 'error'); }
+};

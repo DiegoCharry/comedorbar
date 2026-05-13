@@ -1,0 +1,2508 @@
+"""
+Comedor-Bar — Sistema de Gestión
+Backend: Flask + SQLite
+"""
+import os, sys, sqlite3, hashlib, secrets, time, shutil, socket, struct, subprocess
+from datetime import datetime, date
+from pathlib import Path
+from functools import wraps
+from flask import Flask, request, jsonify, send_from_directory, send_file, g, abort, Response
+from flask_cors import CORS
+
+# ─── Paths: dev vs ejecutable empaquetado (PyInstaller) ───────────────────────
+APP_VERSION = "1.0"   # incrementar al distribuir nueva versión
+
+if getattr(sys, 'frozen', False):
+    # ── Modo ejecutable (.exe) ──────────────────────────────────────────────
+    _MEIPASS   = Path(sys._MEIPASS)          # archivos bundleados (solo lectura)
+    BASE_DIR   = Path(sys.executable).parent # carpeta del .exe (escritura)
+
+    # Sincronizar public/ desde el bundle al disco (preserva imágenes subidas)
+    _pub_dst   = BASE_DIR / 'public'
+    _ver_file  = BASE_DIR / '.cb_version'
+    _cur_ver   = _ver_file.read_text().strip() if _ver_file.exists() else ''
+
+    if _cur_ver != APP_VERSION:
+        # Hacer backup de imágenes subidas por el usuario
+        _img_bk = BASE_DIR / '._img_bk'
+        for _sub in ['img/logos', 'img/productos']:
+            _s = _pub_dst / _sub
+            if _s.exists():
+                _d = _img_bk / _sub
+                _d.mkdir(parents=True, exist_ok=True)
+                for _f in _s.iterdir():
+                    if _f.is_file(): shutil.copy2(str(_f), str(_d / _f.name))
+        # Reemplazar public/ con la versión nueva del bundle
+        if _pub_dst.exists(): shutil.rmtree(str(_pub_dst))
+        shutil.copytree(str(_MEIPASS / 'public'), str(_pub_dst))
+        # Restaurar imágenes del usuario
+        if _img_bk.exists():
+            for _sub in ['img/logos', 'img/productos']:
+                _s = _img_bk / _sub
+                if _s.exists():
+                    _d = _pub_dst / _sub
+                    _d.mkdir(parents=True, exist_ok=True)
+                    for _f in _s.iterdir():
+                        if _f.is_file(): shutil.copy2(str(_f), str(_d / _f.name))
+            shutil.rmtree(str(_img_bk))
+        _ver_file.write_text(APP_VERSION)
+
+    # Redirigir logs a archivo (no hay consola)
+    _log = open(str(BASE_DIR / 'server.log'), 'a', buffering=1, encoding='utf-8')
+    sys.stdout = _log
+    sys.stderr = _log
+
+else:
+    # ── Modo desarrollo ─────────────────────────────────────────────────────
+    BASE_DIR = Path(__file__).parent
+
+# ─── Configuración ────────────────────────────────────────────────────────────
+DB_PATH   = BASE_DIR / "db" / "comedorbar.db"
+IMG_PROD  = BASE_DIR / "public" / "img" / "productos"
+IMG_LOGO  = BASE_DIR / "public" / "img" / "logos"
+BACKUPS   = BASE_DIR / "backups"
+SECRET    = os.environ.get("CB_SECRET", "comedorbar_flask_2026")
+_PORT     = int(os.environ.get("CB_PORT", 3000))  # accesible desde endpoints
+
+def _local_ip() -> str:
+    """Devuelve la IP local de la máquina en la red LAN."""
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except Exception:
+        return "127.0.0.1"
+
+for d in [IMG_PROD, IMG_LOGO, BACKUPS]:
+    d.mkdir(parents=True, exist_ok=True)
+
+app = Flask(__name__, static_folder=str(BASE_DIR / "public"), static_url_path="")
+CORS(app, supports_credentials=True, origins="*")
+app.config["MAX_CONTENT_LENGTH"] = 4 * 1024 * 1024   # 4 MB
+
+
+# ─── Base de datos ────────────────────────────────────────────────────────────
+def get_db():
+    if "db" not in g:
+        g.db = sqlite3.connect(DB_PATH, check_same_thread=False)
+        g.db.row_factory = sqlite3.Row
+        g.db.execute("PRAGMA foreign_keys = ON")
+        g.db.execute("PRAGMA journal_mode  = WAL")
+    return g.db
+
+@app.teardown_appcontext
+def close_db(e=None):
+    db = g.pop("db", None)
+    if db: db.close()
+
+def q(sql, params=(), one=False):
+    db  = get_db()
+    cur = db.execute(sql, params)
+    db.commit()
+    if one: return cur.fetchone()
+    return cur.fetchall()
+
+def qone(sql, params=()):
+    return q(sql, params, one=True)
+
+def insert(sql, params=()):
+    db  = get_db()
+    cur = db.execute(sql, params)
+    db.commit()
+    return cur.lastrowid
+
+def row_to_dict(row):
+    if row is None: return None
+    return dict(row)
+
+def rows_to_list(rows):
+    return [dict(r) for r in rows]
+
+# ─── Activity log ─────────────────────────────────────────────────────────────
+def log_action(accion, detalle='', nombre=None):
+    try:
+        if nombre is None:
+            nombre = g.user.get('nombre', '') if hasattr(g, 'user') else ''
+        q("INSERT INTO activity_log (usuario_nombre,accion,detalle) VALUES (?,?,?)",
+          (nombre, accion, detalle or ''))
+    except Exception:
+        pass
+
+# ─── Auth (tokens simples con HMAC) ───────────────────────────────────────────
+import hmac, json, base64
+
+def make_token(user):
+    payload = json.dumps({"id": user["id"], "username": user["username"],
+                          "nombre": user["nombre"], "rol": user["rol"],
+                          "exp": int(time.time()) + 43200})
+    b64     = base64.b64encode(payload.encode()).decode()
+    sig     = hmac.new(SECRET.encode(), b64.encode(), hashlib.sha256).hexdigest()
+    return f"{b64}.{sig}"
+
+def verify_token(token):
+    try:
+        b64, sig = token.rsplit(".", 1)
+        expected = hmac.new(SECRET.encode(), b64.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(sig, expected): return None
+        payload = json.loads(base64.b64decode(b64).decode())
+        if payload.get("exp", 0) < time.time(): return None
+        return payload
+    except Exception: return None
+
+def hash_pw(pw):
+    return hashlib.sha256((SECRET + pw).encode()).hexdigest()
+
+def check_pw(pw, hsh):
+    return hash_pw(pw) == hsh
+
+def auth_required(f):
+    @wraps(f)
+    def wrapper(*a, **kw):
+        token = request.headers.get("Authorization","").replace("Bearer ","")
+        if not token:
+            token = request.cookies.get("token","")
+        if not token:
+            token = request.args.get("token","")
+        user = verify_token(token)
+        if not user: return jsonify({"error":"No autenticado"}), 401
+        g.user = user
+        return f(*a, **kw)
+    return wrapper
+
+def role(*roles):
+    def dec(f):
+        @wraps(f)
+        def wrapper(*a, **kw):
+            if g.user.get("rol") not in roles:
+                return jsonify({"error":"Sin permiso"}), 403
+            return f(*a, **kw)
+        return wrapper
+    return dec
+
+# ─── Init DB ──────────────────────────────────────────────────────────────────
+def init_db():
+    schema = (BASE_DIR / "db" / "schema.sql").read_text()
+    db = sqlite3.connect(DB_PATH)
+    db.executescript(schema)
+
+    # Migraciones seguras
+    try:
+        db.execute("ALTER TABLE usuarios ADD COLUMN eliminado INTEGER NOT NULL DEFAULT 0")
+        db.commit()
+    except Exception:
+        pass
+    try:
+        db.execute("ALTER TABLE cierres_caja ADD COLUMN reabierta INTEGER NOT NULL DEFAULT 0")
+        db.commit()
+    except Exception:
+        pass
+    db.execute("""CREATE TABLE IF NOT EXISTS zonas (
+        id      INTEGER PRIMARY KEY AUTOINCREMENT,
+        nombre  TEXT NOT NULL UNIQUE
+    )""")
+    db.commit()
+    # Importar zonas existentes de mesas si la tabla quedó vacía
+    if db.execute("SELECT COUNT(*) FROM zonas").fetchone()[0] == 0:
+        for (z,) in db.execute("SELECT DISTINCT zona FROM mesas WHERE zona IS NOT NULL").fetchall():
+            try:
+                db.execute("INSERT INTO zonas (nombre) VALUES (?)", (z,))
+            except Exception:
+                pass
+        db.commit()
+
+    # Seed si está vacío
+    row = db.execute("SELECT COUNT(*) FROM usuarios").fetchone()
+    if row[0] == 0:
+        for u, p, n, r in [
+            ("admin", hash_pw("admin123"), "Administrador", "admin"),
+            ("caja",  hash_pw("caja123"),  "Cajero",        "caja"),
+            ("mozo",  hash_pw("mozo123"),  "Mozo",          "mesero"),
+        ]:
+            db.execute("INSERT INTO usuarios (username,password,nombre,rol) VALUES (?,?,?,?)", (u,p,n,r))
+
+        for nm, or_, col in [
+            ("Bebidas Frías",1,"#0f3460"),("Bebidas Calientes",2,"#5d3a1a"),
+            ("Desayunos",3,"#d68910"),("Platos Principales",4,"#c0392b"),
+            ("Entradas",5,"#1e8449"),("Postres",6,"#7d3c98"),("Extras",7,"#626567"),
+        ]:
+            db.execute("INSERT INTO categorias (nombre,orden,color) VALUES (?,?,?)", (nm,or_,col))
+
+        zonas = ["Ventana","Ventana","Centro","Centro","Centro","Centro","Fondo","Fondo","Fondo","Barra","Barra"]
+        for i in range(1, 12):
+            db.execute("INSERT INTO mesas (numero,nombre,capacidad,zona) VALUES (?,?,?,?)",
+                       (i, f"Mesa {i}", 4, zonas[i-1]))
+
+        for k, v in [("nombre_local","Mi Comedor & Bar"),("direccion",""),("telefono",""),
+                      ("logo",""),("logo_ticket",""),("ticket_pie","¡Gracias por su visita!"),
+                      ("moneda","$"),("printer_ip",""),("printer_nombre","POS")]:
+            db.execute("INSERT OR IGNORE INTO config (clave,valor) VALUES (?,?)", (k, v))
+        db.commit()
+        print("  Datos iniciales OK  |  admin/admin123  |  caja/caja123  |  mozo/mozo123")
+
+    # Migración: agregar claves de config nuevas si no existen
+    for k, v in [("logo_ticket",""),("printer_ip",""),("printer_nombre","POS-80C"),
+                 ("cocina_activa","1"),("barra_activa","1"),
+                 ("printer_ip_barra",""),("printer_nombre_barra",""),
+                 ("mostrar_nombre","1"),
+                 ("github_repo",""),("github_token","")]:
+        db.execute("INSERT OR IGNORE INTO config (clave,valor) VALUES (?,?)", (k, v))
+    # Migración: columna sector en categorias
+    try:
+        db.execute("ALTER TABLE categorias ADD COLUMN sector TEXT DEFAULT 'cocina'")
+    except Exception:
+        pass
+    # Migración: columna referencia en ordenes
+    try:
+        db.execute("ALTER TABLE ordenes ADD COLUMN referencia TEXT DEFAULT ''")
+    except Exception:
+        pass
+    # Migración: tabla activity_log
+    db.execute("""CREATE TABLE IF NOT EXISTS activity_log (
+        id             INTEGER PRIMARY KEY AUTOINCREMENT,
+        usuario_nombre TEXT NOT NULL DEFAULT '',
+        accion         TEXT NOT NULL,
+        detalle        TEXT DEFAULT '',
+        created_at     TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+    )""")
+    # Migración: tablas delivery
+    db.execute("""CREATE TABLE IF NOT EXISTS pedidos_delivery (
+        id             INTEGER PRIMARY KEY AUTOINCREMENT,
+        nombre         TEXT NOT NULL,
+        telefono       TEXT DEFAULT '',
+        direccion      TEXT DEFAULT '',
+        forma_pago     TEXT DEFAULT 'efectivo',
+        hora_entrega   TEXT NOT NULL,
+        estado         TEXT DEFAULT 'pendiente',
+        total          REAL DEFAULT 0,
+        observaciones  TEXT DEFAULT '',
+        usuario_nombre TEXT DEFAULT '',
+        fecha          TEXT NOT NULL DEFAULT (date('now','localtime')),
+        created_at     TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+        entregado_at   TEXT
+    )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS pedido_delivery_items (
+        id              INTEGER PRIMARY KEY AUTOINCREMENT,
+        pedido_id       INTEGER NOT NULL,
+        producto_id     INTEGER,
+        nombre_snapshot TEXT NOT NULL,
+        precio_snapshot REAL NOT NULL DEFAULT 0,
+        cantidad        INTEGER NOT NULL DEFAULT 1,
+        notas           TEXT DEFAULT '',
+        created_at      TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+    )""")
+    # Migración: tabla bar_ventas
+    db.execute("""CREATE TABLE IF NOT EXISTS bar_ventas (
+        id              INTEGER PRIMARY KEY AUTOINCREMENT,
+        producto_id     INTEGER,
+        producto_nombre TEXT NOT NULL,
+        precio          REAL NOT NULL DEFAULT 0,
+        usuario_nombre  TEXT DEFAULT '',
+        fecha           TEXT NOT NULL DEFAULT (date('now','localtime')),
+        created_at      TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+    )""")
+    db.commit()
+    db.close()
+
+# ─── AUTH ─────────────────────────────────────────────────────────────────────
+@app.get("/api/log")
+@auth_required
+def get_log():
+    limit = min(int(request.args.get("limit", 20)), 100)
+    rows  = rows_to_list(q(
+        "SELECT id,usuario_nombre,accion,detalle,created_at FROM activity_log ORDER BY id DESC LIMIT ?",
+        (limit,)))
+    return jsonify(rows)
+
+@app.post("/api/auth/login")
+def login():
+    data = request.json or {}
+    user = row_to_dict(qone("SELECT * FROM usuarios WHERE username=? AND activo=1 AND eliminado=0", (data.get("username",""),)))
+    if not user or not check_pw(data.get("password",""), user["password"]):
+        return jsonify({"error":"Usuario o contraseña incorrectos"}), 401
+    token = make_token(user)
+    log_action("Inicio de sesión", "", nombre=user["nombre"])
+    resp  = jsonify({"ok":True, "token":token,
+                     "user":{"id":user["id"],"username":user["username"],"nombre":user["nombre"],"rol":user["rol"]}})
+    resp.set_cookie("token", token, max_age=43200, httponly=True)
+    return resp
+
+@app.post("/api/auth/logout")
+def logout():
+    resp = jsonify({"ok":True})
+    resp.delete_cookie("token")
+    return resp
+
+@app.get("/carta")
+def carta_publica():
+    """Carta digital pública — accesible por QR desde el celular, sin login."""
+    cfg  = get_config_dict()
+    sym  = cfg.get("moneda", "$")
+    nombre  = cfg_nombre(cfg)
+    direccion = cfg.get("direccion", "")
+    telefono  = cfg.get("telefono", "")
+    logo    = cfg.get("logo", "")
+
+    cats = rows_to_list(q(
+        "SELECT id,nombre,color FROM categorias WHERE activa=1 ORDER BY orden,nombre"
+    ))
+    for cat in cats:
+        cat["productos"] = rows_to_list(q(
+            "SELECT id,nombre,descripcion,precio,imagen FROM productos "
+            "WHERE categoria_id=? AND activo=1 ORDER BY nombre",
+            (cat["id"],)
+        ))
+    cats = [c for c in cats if c["productos"]]  # ocultar categorías vacías
+
+    def fmt_precio(p):
+        try:
+            v = float(p)
+            return f"{sym}{v:,.0f}".replace(",", ".")
+        except Exception:
+            return f"{sym}{p}"
+
+    logo_html = f'<img src="{logo}" alt="{nombre}" class="hdr-logo">' if logo else ""
+    dir_html  = f'<span class="hdr-dir">📍 {direccion}</span>' if direccion else ""
+    tel_html  = f'<a href="tel:{telefono}" class="hdr-tel">📞 {telefono}</a>' if telefono else ""
+
+    nav_items = "".join(
+        f'<a class="cnav-pill" href="#cat-{c["id"]}">'
+        f'<span class="cnav-dot" style="background:{c["color"] or "#6b7280"}"></span>'
+        f'{c["nombre"]}</a>'
+        for c in cats
+    )
+
+    sections = ""
+    for cat in cats:
+        color = cat["color"] or "#6b7280"
+        items_html = ""
+        for p in cat["productos"]:
+            desc   = f'<p class="p-desc">{p["descripcion"]}</p>' if p.get("descripcion") else ""
+            if p.get("imagen"):
+                img = f'<img src="{p["imagen"]}" class="p-img" alt="{p["nombre"]}" loading="lazy">'
+            else:
+                img = f'<div class="p-img p-img-ph">🍽️</div>'
+            items_html += f"""
+              <div class="prod-card">
+                {img}
+                <div class="p-info">
+                  <p class="p-name">{p["nombre"]}</p>
+                  {desc}
+                  <p class="p-price">{fmt_precio(p["precio"])}</p>
+                </div>
+              </div>"""
+        sections += f"""
+          <section id="cat-{cat["id"]}" class="cat-section">
+            <div class="cat-header" style="border-color:{color}">
+              <span class="cat-dot" style="background:{color}"></span>
+              <h2 class="cat-title">{cat["nombre"]}</h2>
+            </div>
+            <div class="prods-grid">{items_html}</div>
+          </section>"""
+
+    if not cats:
+        sections = '<div class="empty-carta"><p>🍽️</p><p>La carta está siendo preparada</p></div>'
+
+    html = f"""<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0">
+<meta name="theme-color" content="#111318">
+<title>{nombre or cfg.get("nombre_local","Comedor & Bar")} — Carta</title>
+<style>
+:root{{--bg:#111318;--bg2:#191c23;--bg3:#20242d;--border:#2a2f3d;
+      --text:#e8eaf0;--text2:#8b90a4;--text3:#555c74;--amber:#f59e0b;
+      --radius:10px;--font:system-ui,-apple-system,'DM Sans',sans-serif}}
+*,*::before,*::after{{box-sizing:border-box;margin:0;padding:0}}
+html{{background:var(--bg);color:var(--text);font-family:var(--font);
+     font-size:15px;-webkit-font-smoothing:antialiased}}
+body{{max-width:620px;margin:0 auto;padding-bottom:32px}}
+a{{color:inherit;text-decoration:none}}
+img{{display:block;max-width:100%}}
+
+/* Header */
+.hdr{{background:var(--bg2);border-bottom:1px solid var(--border);
+      padding:20px 16px 16px;text-align:center;position:sticky;top:0;z-index:10}}
+.hdr-logo{{height:64px;width:auto;object-fit:contain;margin:0 auto 10px}}
+.hdr-name{{font-size:22px;font-weight:800;color:var(--amber);letter-spacing:-.4px;margin-bottom:4px}}
+.hdr-sub{{font-size:12px;color:var(--text3);display:flex;justify-content:center;
+          flex-wrap:wrap;gap:10px;margin-top:4px}}
+.hdr-dir,.hdr-tel{{font-size:12px;color:var(--text2)}}
+.hdr-tel:hover{{color:var(--amber)}}
+
+/* Category nav */
+.cat-nav{{position:sticky;top:0;z-index:9;background:var(--bg);
+          border-bottom:1px solid var(--border);
+          display:flex;gap:6px;padding:10px 14px;
+          overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}}
+.cat-nav::-webkit-scrollbar{{display:none}}
+.cnav-pill{{display:inline-flex;align-items:center;gap:6px;padding:6px 14px;
+            border-radius:20px;font-size:12px;font-weight:600;white-space:nowrap;
+            background:var(--bg3);color:var(--text2);border:1.5px solid var(--border);
+            cursor:pointer;transition:color .15s,border-color .15s}}
+.cnav-pill:hover{{color:var(--text);border-color:var(--border2,#353b4d)}}
+.cnav-dot{{width:8px;height:8px;border-radius:50%;flex-shrink:0}}
+
+/* Sections */
+.cat-section{{padding:20px 14px 4px}}
+.cat-header{{display:flex;align-items:center;gap:10px;
+             border-left:3px solid var(--amber);padding-left:10px;margin-bottom:14px}}
+.cat-dot{{width:10px;height:10px;border-radius:50%;flex-shrink:0}}
+.cat-title{{font-size:17px;font-weight:700;color:var(--text)}}
+
+/* Products grid */
+.prods-grid{{display:flex;flex-direction:column;gap:10px}}
+
+.prod-card{{display:flex;gap:12px;background:var(--bg2);
+            border:1px solid var(--border);border-radius:var(--radius);
+            overflow:hidden;transition:border-color .15s}}
+.prod-card:hover{{border-color:var(--amber)}}
+.p-img{{width:90px;min-width:90px;height:90px;object-fit:cover;background:var(--bg3)}}
+.p-img-ph{{display:flex;align-items:center;justify-content:center;
+           font-size:28px;color:var(--text3)}}
+.p-info{{flex:1;padding:12px 12px 12px 0;display:flex;flex-direction:column;gap:4px}}
+.p-name{{font-size:14px;font-weight:700;color:var(--text);line-height:1.3}}
+.p-desc{{font-size:12px;color:var(--text2);line-height:1.4;flex:1}}
+.p-price{{font-size:16px;font-weight:800;color:var(--amber);letter-spacing:-.3px;
+          font-variant-numeric:tabular-nums;margin-top:auto}}
+
+.empty-carta{{text-align:center;padding:60px 20px;color:var(--text3)}}
+.empty-carta p:first-child{{font-size:48px;margin-bottom:12px}}
+.empty-carta p{{font-size:14px}}
+
+/* Footer */
+.carta-footer{{text-align:center;padding:24px 16px 8px;color:var(--text3);
+               font-size:11px;border-top:1px solid var(--border);margin-top:24px}}
+</style>
+</head>
+<body>
+
+<header class="hdr">
+  {logo_html}
+  {f'<div class="hdr-name">{nombre}</div>' if nombre else ""}
+  <div class="hdr-sub">{dir_html}{tel_html}</div>
+</header>
+
+<nav class="cat-nav">{nav_items}</nav>
+
+{sections}
+
+<footer class="carta-footer">
+  Precios en {sym} · Sujetos a cambios sin previo aviso
+</footer>
+
+<script>
+// Smooth scroll & highlight active section
+document.querySelectorAll('.cnav-pill').forEach(a=>{{
+  a.addEventListener('click',e=>{{
+    e.preventDefault();
+    const t=document.querySelector(a.getAttribute('href'));
+    if(t) t.scrollIntoView({{behavior:'smooth',block:'start'}});
+  }});
+}});
+
+const observer=new IntersectionObserver(entries=>{{
+  entries.forEach(e=>{{
+    if(e.isIntersecting){{
+      const id=e.target.id;
+      document.querySelectorAll('.cnav-pill').forEach(a=>{{
+        const active=a.getAttribute('href')==='#'+id;
+        a.style.background=active?'var(--amber)':'';
+        a.style.color=active?'#111318':'';
+        a.style.borderColor=active?'var(--amber)':'var(--border)';
+      }});
+    }}
+  }});
+}},{{rootMargin:'-40% 0px -55% 0px'}});
+document.querySelectorAll('.cat-section').forEach(s=>observer.observe(s));
+</script>
+</body>
+</html>"""
+    return Response(html, content_type="text/html; charset=utf-8")
+
+
+@app.post("/api/shutdown")
+@auth_required
+def shutdown():
+    if g.user["rol"] != "admin": return jsonify({"error":"Sin permiso"}), 403
+    import threading, os
+    threading.Thread(target=lambda: (time.sleep(0.5), os._exit(0))).start()
+    return jsonify({"ok":True})
+
+@app.get("/api/auth/me")
+@auth_required
+def me(): return jsonify(g.user)
+
+@app.get("/api/auth")
+@auth_required
+def list_users():
+    if g.user["rol"] != "admin": return jsonify({"error":"Sin permiso"}), 403
+    return jsonify(rows_to_list(q("SELECT id,username,nombre,rol,activo FROM usuarios WHERE eliminado=0 ORDER BY id")))
+
+@app.post("/api/auth")
+@auth_required
+def create_user():
+    if g.user["rol"] != "admin": return jsonify({"error":"Sin permiso"}), 403
+    d = request.json or {}
+    username = d.get("username","").strip()
+    if not username: return jsonify({"error":"Usuario requerido"}), 400
+    # Si existía pero fue eliminado, reutilizar la fila
+    old = row_to_dict(qone("SELECT id FROM usuarios WHERE username=? AND eliminado=1", (username,)))
+    if old:
+        q("UPDATE usuarios SET password=?,nombre=?,rol=?,activo=1,eliminado=0 WHERE id=?",
+          (hash_pw(d["password"]), d["nombre"], d["rol"], old["id"]))
+        return jsonify({"id": old["id"]})
+    try:
+        uid = insert("INSERT INTO usuarios (username,password,nombre,rol) VALUES (?,?,?,?)",
+                     (username, hash_pw(d["password"]), d["nombre"], d["rol"]))
+        return jsonify({"id":uid})
+    except Exception:
+        return jsonify({"error":"El nombre de usuario ya está en uso"}), 400
+
+@app.put("/api/auth/<int:uid>")
+@auth_required
+def update_user(uid):
+    if g.user["rol"] != "admin": return jsonify({"error":"Sin permiso"}), 403
+    d = request.json or {}
+    if d.get("password"):
+        q("UPDATE usuarios SET password=? WHERE id=?", (hash_pw(d["password"]), uid))
+    q("UPDATE usuarios SET nombre=?,rol=?,activo=? WHERE id=?",
+      (d.get("nombre"), d.get("rol"), d.get("activo",1), uid))
+    return jsonify({"ok":True})
+
+@app.delete("/api/auth/<int:uid>")
+@auth_required
+def delete_user(uid):
+    if g.user["rol"] != "admin": return jsonify({"error":"Sin permiso"}), 403
+    target = row_to_dict(qone("SELECT * FROM usuarios WHERE id=? AND eliminado=0", (uid,)))
+    if not target: return jsonify({"error":"Usuario no encontrado"}), 404
+    if target["rol"] == "admin":
+        d = request.json or {}
+        me = row_to_dict(qone("SELECT password FROM usuarios WHERE id=?", (g.user["id"],)))
+        if not check_pw(d.get("password",""), me["password"]):
+            return jsonify({"error":"Contraseña incorrecta"}), 403
+        count = qone("SELECT COUNT(*) FROM usuarios WHERE rol='admin' AND activo=1 AND eliminado=0")[0]
+        if count <= 1:
+            return jsonify({"error":"No se puede eliminar el único administrador activo"}), 400
+    q("UPDATE usuarios SET eliminado=1, activo=0 WHERE id=?", (uid,))
+    return jsonify({"ok":True})
+
+# ─── MESAS ────────────────────────────────────────────────────────────────────
+@app.get("/api/mesas")
+@auth_required
+def get_mesas():
+    rows = q("""
+        SELECT m.*,
+          o.id           AS orden_id,
+          o.abierta_at,
+          o.total        AS orden_total,
+          o.mesero_id,
+          o.referencia   AS orden_referencia,
+          u.nombre       AS mesero_nombre,
+          COUNT(oi.id)   AS cant_items,
+          SUM(CASE WHEN oi.enviado_cocina=0 THEN 1 ELSE 0 END) AS items_pendientes
+        FROM mesas m
+        LEFT JOIN ordenes o ON o.mesa_id=m.id AND o.estado='abierta'
+        LEFT JOIN usuarios u ON u.id=o.mesero_id
+        LEFT JOIN orden_items oi ON oi.orden_id=o.id
+        WHERE m.activa=1
+        GROUP BY m.id ORDER BY m.zona, m.numero
+    """)
+    return jsonify(rows_to_list(rows))
+
+@app.post("/api/mesas")
+@auth_required
+def create_mesa():
+    d = request.json or {}
+    uid = insert("INSERT INTO mesas (numero,nombre,capacidad,zona) VALUES (?,?,?,?)",
+                 (d["numero"], d.get("nombre", f"Mesa {d['numero']}"), d.get("capacidad",4), d.get("zona","Salon")))
+    return jsonify({"id":uid})
+
+@app.put("/api/mesas/<int:mid>")
+@auth_required
+def update_mesa(mid):
+    d = request.json or {}
+    q("UPDATE mesas SET numero=?,nombre=?,capacidad=?,zona=?,activa=? WHERE id=?",
+      (d["numero"],d["nombre"],d.get("capacidad",4),d.get("zona","Salon"),d.get("activa",1),mid))
+    return jsonify({"ok":True})
+
+@app.delete("/api/mesas/<int:mid>")
+@auth_required
+def delete_mesa(mid):
+    if qone("SELECT id FROM ordenes WHERE mesa_id=? AND estado='abierta'", (mid,)):
+        return jsonify({"error":"Mesa con orden abierta"}), 400
+    q("UPDATE mesas SET activa=0 WHERE id=?", (mid,))
+    return jsonify({"ok":True})
+
+# ─── ZONAS ────────────────────────────────────────────────────────────────────
+@app.get("/api/zonas")
+@auth_required
+def get_zonas():
+    rows = q("SELECT nombre FROM zonas ORDER BY nombre")
+    return jsonify([r[0] for r in rows])
+
+@app.post("/api/zonas")
+@auth_required
+def create_zona():
+    if g.user["rol"] != "admin": return jsonify({"error":"Sin permiso"}), 403
+    nombre = (request.json or {}).get("nombre","").strip()
+    if not nombre: return jsonify({"error":"Nombre requerido"}), 400
+    try:
+        insert("INSERT INTO zonas (nombre) VALUES (?)", (nombre,))
+    except Exception:
+        return jsonify({"error":"La zona ya existe"}), 400
+    return jsonify({"ok":True})
+
+@app.put("/api/zonas")
+@auth_required
+def rename_zona():
+    if g.user["rol"] != "admin": return jsonify({"error":"Sin permiso"}), 403
+    d = request.json or {}
+    old = d.get("old","").strip()
+    new = d.get("new","").strip()
+    if not old or not new: return jsonify({"error":"Faltan datos"}), 400
+    try:
+        q("UPDATE zonas SET nombre=? WHERE nombre=?", (new, old))
+    except Exception:
+        return jsonify({"error":"La zona ya existe"}), 400
+    q("UPDATE mesas SET zona=? WHERE zona=?", (new, old))
+    return jsonify({"ok":True})
+
+@app.delete("/api/zonas/<path:nombre>")
+@auth_required
+def delete_zona(nombre):
+    if g.user["rol"] != "admin": return jsonify({"error":"Sin permiso"}), 403
+    q("DELETE FROM zonas WHERE nombre=?", (nombre,))
+    q("UPDATE mesas SET zona=NULL WHERE zona=?", (nombre,))
+    return jsonify({"ok":True})
+
+# ─── ÓRDENES ──────────────────────────────────────────────────────────────────
+@app.get("/api/ordenes/mesa/<int:mesa_id>")
+@auth_required
+def get_orden_mesa(mesa_id):
+    orden = row_to_dict(qone("SELECT * FROM ordenes WHERE mesa_id=? AND estado='abierta'", (mesa_id,)))
+    if not orden: return jsonify(None)
+    items = rows_to_list(q("""SELECT oi.*, p.imagen FROM orden_items oi
+                              LEFT JOIN productos p ON p.id=oi.producto_id
+                              WHERE oi.orden_id=? ORDER BY oi.created_at""", (orden["id"],)))
+    orden["items"] = items
+    return jsonify(orden)
+
+@app.post("/api/ordenes/abrir/<int:mesa_id>")
+@auth_required
+def abrir_mesa(mesa_id):
+    ya = qone("SELECT id FROM ordenes WHERE mesa_id=? AND estado='abierta'", (mesa_id,))
+    if ya: return jsonify({"error":"Mesa ya abierta","orden_id":ya["id"]}), 400
+    d    = request.json or {}
+    ref  = d.get("referencia", "")
+    oid  = insert("INSERT INTO ordenes (mesa_id,mesero_id,referencia) VALUES (?,?,?)",
+                  (mesa_id, g.user["id"], ref))
+    mesa = row_to_dict(qone("SELECT nombre FROM mesas WHERE id=?", (mesa_id,)))
+    det  = (mesa["nombre"] if mesa else f"Mesa {mesa_id}") + (f' — "{ref}"' if ref else "")
+    log_action("Abrió mesa", det)
+    return jsonify({"id":oid})
+
+@app.put("/api/ordenes/<int:oid>/referencia")
+@auth_required
+def set_referencia(oid):
+    ref = (request.json or {}).get("referencia", "")
+    q("UPDATE ordenes SET referencia=? WHERE id=?", (ref, oid))
+    return jsonify({"ok": True})
+
+@app.post("/api/ordenes/<int:oid>/item")
+@auth_required
+def add_item(oid):
+    d    = request.json or {}
+    prod = row_to_dict(qone("SELECT * FROM productos WHERE id=? AND activo=1", (d["producto_id"],)))
+    if not prod: return jsonify({"error":"Producto no encontrado"}), 404
+    cant  = int(d.get("cantidad",1))
+    notas = d.get("notas","")
+    exist = row_to_dict(qone(
+        "SELECT * FROM orden_items WHERE orden_id=? AND producto_id=? AND notas=? AND enviado_cocina=0",
+        (oid, d["producto_id"], notas)))
+    if exist:
+        q("UPDATE orden_items SET cantidad=cantidad+? WHERE id=?", (cant, exist["id"]))
+    else:
+        insert("INSERT INTO orden_items (orden_id,producto_id,nombre_snapshot,precio_snapshot,cantidad,notas) VALUES (?,?,?,?,?,?)",
+               (oid, d["producto_id"], prod["nombre"], prod["precio"], cant, notas))
+    _recalc(oid)
+    return jsonify({"ok":True})
+
+@app.put("/api/ordenes/item/<int:item_id>")
+@auth_required
+def update_item(item_id):
+    d    = request.json or {}
+    item = row_to_dict(qone("SELECT * FROM orden_items WHERE id=?", (item_id,)))
+    if not item: return jsonify({"error":"Item no encontrado"}), 404
+    nueva = max(0, item["cantidad"] + int(d.get("delta",0)))
+    if nueva == 0:
+        q("DELETE FROM orden_items WHERE id=?", (item_id,))
+    else:
+        q("UPDATE orden_items SET cantidad=?,notas=? WHERE id=?",
+          (nueva, d.get("notas", item["notas"]), item_id))
+    _recalc(item["orden_id"])
+    return jsonify({"ok":True})
+
+@app.delete("/api/ordenes/item/<int:item_id>")
+@auth_required
+def del_item(item_id):
+    item = row_to_dict(qone("SELECT orden_id FROM orden_items WHERE id=?", (item_id,)))
+    if not item: return jsonify({"error":"No encontrado"}), 404
+    q("DELETE FROM orden_items WHERE id=?", (item_id,))
+    _recalc(item["orden_id"])
+    return jsonify({"ok":True})
+
+@app.post("/api/ordenes/<int:oid>/enviar-cocina")
+@auth_required
+def enviar_cocina(oid):
+    now  = datetime.now().isoformat()
+    ids  = (request.json or {}).get("itemIds", [])
+    cnt  = qone("SELECT COUNT(*) AS n FROM orden_items WHERE orden_id=? AND enviado_cocina=0", (oid,))
+    n    = cnt["n"] if cnt else 0
+    if ids:
+        for i in ids:
+            q("UPDATE orden_items SET enviado_cocina=1,enviado_at=? WHERE id=? AND enviado_cocina=0", (now,i))
+    else:
+        q("UPDATE orden_items SET enviado_cocina=1,enviado_at=? WHERE orden_id=? AND enviado_cocina=0", (now,oid))
+    if n > 0:
+        orden = row_to_dict(qone("SELECT o.id, m.nombre AS mesa FROM ordenes o JOIN mesas m ON m.id=o.mesa_id WHERE o.id=?", (oid,)))
+        log_action("Envió a cocina", f"{orden['mesa'] if orden else 'Mesa'} — {n} item{'s' if n!=1 else ''}")
+    return jsonify({"ok":True})
+
+@app.post("/api/ordenes/<int:oid>/cobrar")
+@auth_required
+def cobrar(oid):
+    d     = request.json or {}
+    orden = row_to_dict(qone("SELECT * FROM ordenes WHERE id=?", (oid,)))
+    if not orden: return jsonify({"error":"Orden no encontrada"}), 404
+    desc  = float(d.get("descuento",0) or 0)
+    total = max(0, float(orden["subtotal"]) - desc)
+    now   = datetime.now().isoformat()
+    q("UPDATE ordenes SET estado='pagada',cerrada_at=?,descuento=?,total=?,forma_pago=?,observaciones=? WHERE id=?",
+      (now, desc, total, d.get("forma_pago","efectivo"), d.get("observaciones",""), oid))
+    mesa = row_to_dict(qone("SELECT nombre FROM mesas WHERE id=?", (orden["mesa_id"],)))
+    sym  = get_config_dict().get("moneda","$")
+    log_action("Cobró mesa", f"{mesa['nombre'] if mesa else 'Mesa'} — {sym}{int(total):,}".replace(",","."))
+    return jsonify({"ok":True,"total":total})
+
+@app.post("/api/ordenes/<int:oid>/cancelar")
+@auth_required
+def cancelar_orden(oid):
+    q("UPDATE ordenes SET estado='cancelada',cerrada_at=? WHERE id=?", (datetime.now().isoformat(), oid))
+    return jsonify({"ok":True})
+
+def _recalc(oid):
+    row = qone("SELECT COALESCE(SUM(cantidad*precio_snapshot),0) AS s FROM orden_items WHERE orden_id=?", (oid,))
+    s   = row["s"] if row else 0
+    q("UPDATE ordenes SET subtotal=?,total=MAX(0,?-(SELECT descuento FROM ordenes WHERE id=?)) WHERE id=?", (s,s,oid,oid))
+
+# ─── CATEGORÍAS ───────────────────────────────────────────────────────────────
+@app.get("/api/productos/categorias")
+@auth_required
+def get_cats():
+    return jsonify(rows_to_list(q("SELECT * FROM categorias WHERE activa=1 ORDER BY orden,nombre")))
+
+@app.post("/api/productos/categorias")
+@auth_required
+def create_cat():
+    d   = request.json or {}
+    uid = insert("INSERT INTO categorias (nombre,orden,color,sector) VALUES (?,?,?,?)",
+                 (d["nombre"], d.get("orden",0), d.get("color","#1a3a5c"), d.get("sector","cocina")))
+    return jsonify({"id":uid,"nombre":d["nombre"]})
+
+@app.put("/api/productos/categorias/<int:cid>")
+@auth_required
+def update_cat(cid):
+    d = request.json or {}
+    q("UPDATE categorias SET nombre=?,orden=?,color=?,activa=?,sector=? WHERE id=?",
+      (d["nombre"],d.get("orden",0),d.get("color","#1a3a5c"),d.get("activa",1),d.get("sector","cocina"),cid))
+    return jsonify({"ok":True})
+
+@app.delete("/api/productos/categorias/<int:cid>")
+@auth_required
+def delete_cat(cid):
+    if g.user["rol"] != "admin": return jsonify({"error":"Sin permiso"}), 403
+    count = qone("SELECT COUNT(*) FROM productos WHERE categoria_id=? AND activo=1", (cid,))[0]
+    if count > 0:
+        sin = qone("SELECT id FROM categorias WHERE nombre='Sin Categoría'")
+        if not sin:
+            sin_id = insert("INSERT INTO categorias (nombre,orden,color,activa) VALUES (?,?,?,1)",
+                            ("Sin Categoría", 999, "#626567"))
+        else:
+            sin_id = sin["id"]
+            q("UPDATE categorias SET activa=1 WHERE id=?", (sin_id,))
+        q("UPDATE productos SET categoria_id=? WHERE categoria_id=?", (sin_id, cid))
+    q("UPDATE categorias SET activa=0 WHERE id=?", (cid,))
+    return jsonify({"ok":True})
+
+# ─── PRODUCTOS ────────────────────────────────────────────────────────────────
+ALLOWED_IMG = {"image/jpeg","image/png","image/webp","image/gif"}
+
+def save_upload(file, folder):
+    if not file or file.content_type not in ALLOWED_IMG:
+        return None
+    ext   = Path(file.filename).suffix or ".jpg"
+    fname = f"prod_{int(time.time()*1000)}{ext}"
+    file.save(folder / fname)
+    return fname
+
+@app.get("/api/productos")
+@auth_required
+def get_productos():
+    cat = request.args.get("cat")
+    if cat:
+        rows = q("""SELECT p.*, c.nombre AS categoria_nombre, c.color AS categoria_color
+                    FROM productos p JOIN categorias c ON c.id=p.categoria_id
+                    WHERE p.activo=1 AND p.categoria_id=? ORDER BY c.orden,p.nombre""", (cat,))
+    else:
+        rows = q("""SELECT p.*, c.nombre AS categoria_nombre, c.color AS categoria_color
+                    FROM productos p JOIN categorias c ON c.id=p.categoria_id
+                    WHERE p.activo=1 ORDER BY c.orden,p.nombre""")
+    return jsonify(rows_to_list(rows))
+
+@app.post("/api/productos")
+@auth_required
+def create_producto():
+    if g.user["rol"] != "admin": return jsonify({"error":"Sin permiso"}), 403
+    f     = request.files.get("imagen")
+    fname = save_upload(f, IMG_PROD)
+    imagen = f"/img/productos/{fname}" if fname else ""
+    d   = request.form
+    if not d.get("nombre") or not d.get("precio"):
+        return jsonify({"error":"Nombre y precio requeridos"}), 400
+    uid = insert("INSERT INTO productos (nombre,categoria_id,precio,descripcion,imagen) VALUES (?,?,?,?,?)",
+                 (d["nombre"], int(d["categoria_id"]), float(d["precio"]), d.get("descripcion",""), imagen))
+    return jsonify({"id":uid,"imagen":imagen})
+
+@app.put("/api/productos/<int:pid>")
+@auth_required
+def update_producto(pid):
+    if g.user["rol"] != "admin": return jsonify({"error":"Sin permiso"}), 403
+    old = row_to_dict(qone("SELECT * FROM productos WHERE id=?", (pid,)))
+    if not old: return jsonify({"error":"No encontrado"}), 404
+    f     = request.files.get("imagen")
+    fname = save_upload(f, IMG_PROD)
+    if fname:
+        imagen = f"/img/productos/{fname}"
+        if old.get("imagen"):
+            try: (BASE_DIR / "public" / old["imagen"].lstrip("/")).unlink(missing_ok=True)
+            except: pass
+    else:
+        imagen = old.get("imagen","")
+    d = request.form
+    q("UPDATE productos SET nombre=?,categoria_id=?,precio=?,descripcion=?,imagen=?,activo=? WHERE id=?",
+      (d.get("nombre",old["nombre"]), int(d.get("categoria_id",old["categoria_id"])),
+       float(d.get("precio",old["precio"])), d.get("descripcion",old.get("descripcion","")),
+       imagen, int(d.get("activo",1)), pid))
+    return jsonify({"ok":True,"imagen":imagen})
+
+@app.delete("/api/productos/<int:pid>")
+@auth_required
+def delete_producto(pid):
+    if g.user["rol"] != "admin": return jsonify({"error":"Sin permiso"}), 403
+    q("UPDATE productos SET activo=0 WHERE id=?", (pid,))
+    return jsonify({"ok":True})
+
+@app.get("/api/productos/export")
+@auth_required
+def export_productos():
+    if g.user["rol"] != "admin": return jsonify({"error":"Sin permiso"}), 403
+    import openpyxl, io
+    from openpyxl.styles import Font, PatternFill, Alignment
+    cats = rows_to_list(q("SELECT * FROM categorias WHERE activa=1 ORDER BY orden,nombre"))
+    wb   = openpyxl.Workbook()
+    wb.remove(wb.active)
+    for cat in cats:
+        ws = wb.create_sheet(title=cat["nombre"][:31])
+        # Cabecera con estilo
+        ws.append(["Nombre", "Precio", "Descripcion", "Imagen"])
+        hdr_font = Font(bold=True, color="FFFFFF")
+        hdr_fill = PatternFill("solid", fgColor="1a3a5c")
+        for cell in ws[1]:
+            cell.font      = hdr_font
+            cell.fill      = hdr_fill
+            cell.alignment = Alignment(horizontal="center")
+        ws.column_dimensions["A"].width = 32
+        ws.column_dimensions["B"].width = 12
+        ws.column_dimensions["C"].width = 42
+        ws.column_dimensions["D"].width = 36
+        prods = rows_to_list(q(
+            "SELECT nombre, precio, descripcion, imagen FROM productos "
+            "WHERE categoria_id=? AND activo=1 ORDER BY nombre", (cat["id"],)))
+        for p in prods:
+            # Guardar solo el nombre del archivo (ej: prod_123.webp), sin la ruta
+            img_file = Path(p["imagen"]).name if p["imagen"] else ""
+            ws.append([p["nombre"], float(p["precio"]), p["descripcion"] or "", img_file])
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return send_file(buf, mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                     as_attachment=True, download_name="productos.xlsx")
+
+@app.post("/api/productos/import")
+@auth_required
+def import_productos():
+    if g.user["rol"] != "admin": return jsonify({"error":"Sin permiso"}), 403
+    import openpyxl, io
+    f = request.files.get("archivo")
+    if not f: return jsonify({"error":"No se recibió archivo"}), 400
+    try:
+        wb = openpyxl.load_workbook(io.BytesIO(f.read()), data_only=True)
+    except Exception as e:
+        return jsonify({"error":f"Archivo inválido: {e}"}), 400
+
+    creados = actualizados = errores = 0
+    for sheet_name in wb.sheetnames:
+        ws = wb[sheet_name]
+        cat_nombre = sheet_name.strip()
+        if not cat_nombre: continue
+
+        # Obtener o crear categoría
+        cat = qone("SELECT id FROM categorias WHERE LOWER(nombre)=LOWER(?)", (cat_nombre,))
+        if cat:
+            cat_id = cat["id"]
+        else:
+            cat_id = insert("INSERT INTO categorias (nombre,orden,color) VALUES (?,?,?)", (cat_nombre, 99, "#6b7280"))
+
+        rows = list(ws.iter_rows(min_row=2, values_only=True))
+        for row in rows:
+            if not row or not row[0]: continue
+            nombre = str(row[0]).strip()
+            if not nombre: continue
+            try:
+                precio      = float(str(row[1]).replace(",",".")) if row[1] is not None else 0
+                descripcion = str(row[2]).strip() if len(row) > 2 and row[2] else ""
+                # Columna Imagen (col D): acepta nombre de archivo o ruta completa
+                img_raw  = str(row[3]).strip() if len(row) > 3 and row[3] else ""
+                if img_raw:
+                    img_name = Path(img_raw).name          # solo el nombre del archivo
+                    imagen   = f"/img/productos/{img_name}"
+                    # Verificar que el archivo exista en disco; si no, dejar vacío
+                    img_disk = IMG_PROD / img_name
+                    if not img_disk.exists():
+                        imagen = ""
+                else:
+                    imagen = ""
+            except Exception:
+                errores += 1
+                continue
+
+            existente = qone("SELECT id FROM productos WHERE LOWER(nombre)=LOWER(?) AND categoria_id=? AND activo=1", (nombre, cat_id))
+            if existente:
+                update_img = imagen if imagen else existente.get("imagen", "")
+                q("UPDATE productos SET precio=?,descripcion=?,imagen=? WHERE id=?",
+                  (precio, descripcion, update_img or existente.get("imagen",""), existente["id"]))
+                actualizados += 1
+            else:
+                insert("INSERT INTO productos (nombre,categoria_id,precio,descripcion,imagen) VALUES (?,?,?,?,?)",
+                       (nombre, cat_id, precio, descripcion, imagen))
+                creados += 1
+
+    log_action("Importó productos", f"{creados} creados, {actualizados} actualizados")
+    return jsonify({"creados":creados, "actualizados":actualizados, "errores":errores})
+
+# Logo
+@app.post("/api/productos/logo")
+@auth_required
+def upload_logo():
+    if g.user["rol"] != "admin": return jsonify({"error":"Sin permiso"}), 403
+    f = request.files.get("logo")
+    if not f: return jsonify({"error":"Sin archivo"}), 400
+    ext   = Path(f.filename).suffix or ".png"
+    fname = f"logo{ext}"
+    for old in IMG_LOGO.glob("logo.*"):
+        old.unlink(missing_ok=True)
+    f.save(IMG_LOGO / fname)
+    ruta = f"/img/logos/{fname}"
+    q("UPDATE config SET valor=? WHERE clave='logo'", (ruta,))
+    return jsonify({"ok":True,"ruta":ruta})
+
+@app.post("/api/productos/logo-ticket")
+@auth_required
+def upload_logo_ticket():
+    if g.user["rol"] != "admin": return jsonify({"error":"Sin permiso"}), 403
+    f = request.files.get("logo")
+    if not f: return jsonify({"error":"Sin archivo"}), 400
+    ext   = Path(f.filename).suffix or ".png"
+    fname = f"logo_ticket{ext}"
+    for old in IMG_LOGO.glob("logo_ticket.*"):
+        old.unlink(missing_ok=True)
+    f.save(IMG_LOGO / fname)
+    ruta = f"/img/logos/{fname}"
+    q("INSERT OR IGNORE INTO config (clave,valor) VALUES ('logo_ticket','')", ())
+    q("UPDATE config SET valor=? WHERE clave='logo_ticket'", (ruta,))
+    return jsonify({"ok":True,"ruta":ruta})
+
+# ─── GASTOS ───────────────────────────────────────────────────────────────────
+@app.get("/api/gastos")
+@auth_required
+def get_gastos():
+    fecha = request.args.get("fecha") or date.today().isoformat()
+    return jsonify(rows_to_list(q("SELECT * FROM gastos WHERE fecha=? ORDER BY created_at DESC", (fecha,))))
+
+@app.post("/api/gastos")
+@auth_required
+def create_gasto():
+    d = request.json or {}
+    if g.user["rol"] not in ("caja","admin"): return jsonify({"error":"Sin permiso"}), 403
+    uid = insert("INSERT INTO gastos (categoria,descripcion,monto,usuario_id) VALUES (?,?,?,?)",
+                 (d.get("categoria","General"), d["descripcion"], float(d["monto"]), g.user["id"]))
+    return jsonify({"id":uid})
+
+@app.delete("/api/gastos/<int:gid>")
+@auth_required
+def delete_gasto(gid):
+    if g.user["rol"] != "admin": return jsonify({"error":"Sin permiso"}), 403
+    q("DELETE FROM gastos WHERE id=?", (gid,))
+    return jsonify({"ok":True})
+
+# ─── DELIVERY ─────────────────────────────────────────────────────────────────
+
+def _caja_esta_abierta():
+    """Retorna True si la caja del día está abierta (sin cierre activo)."""
+    hoy = date.today().isoformat()
+    ultimo = qone("SELECT reabierta FROM cierres_caja WHERE fecha=? ORDER BY id DESC LIMIT 1", (hoy,))
+    return (ultimo is None) or bool(ultimo[0])
+
+def _recalc_delivery_total(pid):
+    t = qone("SELECT COALESCE(SUM(cantidad*precio_snapshot),0) FROM pedido_delivery_items WHERE pedido_id=?", (pid,))[0]
+    q("UPDATE pedidos_delivery SET total=? WHERE id=?", (float(t or 0), pid))
+
+@app.get("/api/delivery")
+@auth_required
+def list_delivery():
+    fecha   = request.args.get("fecha") or date.today().isoformat()
+    pedidos = rows_to_list(q(
+        "SELECT * FROM pedidos_delivery WHERE fecha=? ORDER BY hora_entrega, created_at", (fecha,)))
+    for p in pedidos:
+        p["items"] = rows_to_list(q(
+            "SELECT * FROM pedido_delivery_items WHERE pedido_id=? ORDER BY created_at", (p["id"],)))
+    return jsonify(pedidos)
+
+@app.post("/api/delivery")
+@auth_required
+def create_delivery():
+    if not _caja_esta_abierta(): return jsonify({"error":"La caja está cerrada. No se pueden crear pedidos."}), 403
+    d = request.json or {}
+    if not d.get("nombre"):       return jsonify({"error":"Nombre requerido"}), 400
+    if not d.get("hora_entrega"): return jsonify({"error":"Hora de entrega requerida"}), 400
+    uid = insert(
+        "INSERT INTO pedidos_delivery (nombre,telefono,direccion,forma_pago,hora_entrega,observaciones,usuario_nombre) VALUES (?,?,?,?,?,?,?)",
+        (d["nombre"], d.get("telefono",""), d.get("direccion",""),
+         d.get("forma_pago","efectivo"), d["hora_entrega"],
+         d.get("observaciones",""), g.user.get("nombre","")))
+    # Items opcionales al crear
+    for it in d.get("items", []):
+        prod_id = it.get("producto_id")
+        nombre  = it.get("nombre_snapshot","")
+        precio  = float(it.get("precio_snapshot", 0))
+        if prod_id:
+            prod = row_to_dict(qone("SELECT nombre,precio FROM productos WHERE id=?", (prod_id,)))
+            if prod: nombre = prod["nombre"]; precio = float(prod["precio"])
+        if nombre:
+            insert("INSERT INTO pedido_delivery_items (pedido_id,producto_id,nombre_snapshot,precio_snapshot,cantidad,notas) VALUES (?,?,?,?,?,?)",
+                   (uid, prod_id, nombre, precio, int(it.get("cantidad",1)), it.get("notas","")))
+    _recalc_delivery_total(uid)
+    log_action("Nuevo delivery", f"#{uid} {d['nombre']}")
+    return jsonify({"id": uid})
+
+@app.put("/api/delivery/<int:pid>")
+@auth_required
+def update_delivery(pid):
+    d = request.json or {}
+    q("UPDATE pedidos_delivery SET nombre=?,telefono=?,direccion=?,forma_pago=?,hora_entrega=?,observaciones=? WHERE id=?",
+      (d.get("nombre",""), d.get("telefono",""), d.get("direccion",""),
+       d.get("forma_pago","efectivo"), d.get("hora_entrega",""), d.get("observaciones",""), pid))
+    return jsonify({"ok": True})
+
+@app.delete("/api/delivery/<int:pid>")
+@auth_required
+def delete_delivery(pid):
+    q("DELETE FROM pedido_delivery_items WHERE pedido_id=?", (pid,))
+    q("DELETE FROM pedidos_delivery WHERE id=?", (pid,))
+    return jsonify({"ok": True})
+
+@app.post("/api/delivery/<int:pid>/item")
+@auth_required
+def add_delivery_item(pid):
+    d = request.json or {}
+    prod_id = d.get("producto_id")
+    if prod_id:
+        prod = row_to_dict(qone("SELECT * FROM productos WHERE id=?", (prod_id,)))
+        if not prod: return jsonify({"error":"Producto no encontrado"}), 404
+        nombre = prod["nombre"]; precio = float(prod["precio"])
+    else:
+        nombre = d.get("nombre",""); precio = float(d.get("precio", 0))
+    insert("INSERT INTO pedido_delivery_items (pedido_id,producto_id,nombre_snapshot,precio_snapshot,cantidad,notas) VALUES (?,?,?,?,?,?)",
+           (pid, prod_id, nombre, precio, int(d.get("cantidad",1)), d.get("notas","")))
+    _recalc_delivery_total(pid)
+    return jsonify({"ok": True})
+
+@app.put("/api/delivery/item/<int:iid>")
+@auth_required
+def update_delivery_item(iid):
+    d    = request.json or {}
+    item = row_to_dict(qone("SELECT * FROM pedido_delivery_items WHERE id=?", (iid,)))
+    if not item: return jsonify({"error":"Item no encontrado"}), 404
+    new_qty = max(0, int(item["cantidad"]) + int(d.get("delta",0)))
+    pid = item["pedido_id"]
+    if new_qty == 0: q("DELETE FROM pedido_delivery_items WHERE id=?", (iid,))
+    else:            q("UPDATE pedido_delivery_items SET cantidad=? WHERE id=?", (new_qty, iid))
+    _recalc_delivery_total(pid)
+    return jsonify({"ok": True})
+
+@app.delete("/api/delivery/item/<int:iid>")
+@auth_required
+def delete_delivery_item(iid):
+    item = row_to_dict(qone("SELECT * FROM pedido_delivery_items WHERE id=?", (iid,)))
+    if item:
+        q("DELETE FROM pedido_delivery_items WHERE id=?", (iid,))
+        _recalc_delivery_total(item["pedido_id"])
+    return jsonify({"ok": True})
+
+@app.post("/api/delivery/<int:pid>/imprimir-comanda")
+@auth_required
+def delivery_imprimir_comanda(pid):
+    pedido = row_to_dict(qone("SELECT * FROM pedidos_delivery WHERE id=?", (pid,)))
+    if not pedido: return jsonify({"error":"Pedido no encontrado"}), 404
+    items = rows_to_list(q("""SELECT di.*, COALESCE(c.sector,'cocina') AS sector
+        FROM pedido_delivery_items di
+        LEFT JOIN productos p ON p.id=di.producto_id
+        LEFT JOIN categorias c ON c.id=p.categoria_id
+        WHERE di.pedido_id=? ORDER BY di.created_at""", (pid,)))
+    if not items: return jsonify({"ok":True,"skipped":True})
+    cfg  = get_config_dict()
+    hora = datetime.now().strftime("%H:%M")
+    fh   = datetime.now().strftime("%d/%m/%Y %H:%M")
+    cocina_items = [it for it in items if it.get("sector","cocina") == "cocina"]
+    barra_items  = [it for it in items if it.get("sector","cocina") == "barra"]
+    def build(sector_items, label):
+        e = ESCPOS().init()
+        e.align(1)
+        e.bold(True).size(1,1).text(f"★  {label}  ★\n").bold(False)
+        e.bold(True).size(2,2).text(f"DELIVERY #{pid}\n").size(1,1).bold(False)
+        e.text(f"Cliente: {pedido['nombre']}\n")
+        e.text(f"Entrega: {pedido['hora_entrega']}\n")
+        if pedido.get("direccion"): e.text(f"{pedido['direccion']}\n")
+        e.text("================================\n")
+        e.align(0)
+        for it in sector_items:
+            e.bold(True).size(2,2).text(f"{it['cantidad']}x  {it['nombre_snapshot']}\n").size(1,1).bold(False)
+            if it.get("notas"): e.text(f"    > {it['notas']}\n")
+        e.align(1).text("================================\n").text(fh+"\n").feed(3).cut()
+        return e.build()
+    errors = []; printed = 0
+    if cfg.get("cocina_activa","1")=="1" and cocina_items:
+        try: _enviar_impresora(build(cocina_items,"COCINA"), cfg); printed += 1
+        except Exception as ex: errors.append(f"Cocina: {ex}")
+    if cfg.get("barra_activa","1")=="1" and barra_items:
+        try:
+            bc = dict(cfg)
+            if cfg.get("printer_ip_barra","").strip():     bc["printer_ip"]     = cfg["printer_ip_barra"]
+            if cfg.get("printer_nombre_barra","").strip(): bc["printer_nombre"] = cfg["printer_nombre_barra"]
+            _enviar_impresora(build(barra_items,"BARRA"), bc); printed += 1
+        except Exception as ex: errors.append(f"Barra: {ex}")
+    if errors:    return jsonify({"error": "; ".join(errors)}), 500
+    if printed==0: return jsonify({"ok":True,"skipped":True})
+    return jsonify({"ok":True})
+
+@app.post("/api/delivery/<int:pid>/imprimir-ticket")
+@auth_required
+def delivery_imprimir_ticket(pid):
+    pedido = row_to_dict(qone("SELECT * FROM pedidos_delivery WHERE id=?", (pid,)))
+    if not pedido: return jsonify({"error":"Pedido no encontrado"}), 404
+    items  = rows_to_list(q("SELECT * FROM pedido_delivery_items WHERE pedido_id=? ORDER BY created_at", (pid,)))
+    cfg    = get_config_dict()
+    sym    = cfg.get("moneda","$")
+    LW     = 42
+    def fmt(n): return f"{sym}{float(n or 0):,.2f}"
+    def row(l, r, w=LW):
+        ml = w - len(r) - 1
+        if len(l) > ml: l = l[:ml-1] + "."
+        return l + " " * max(1, w-len(l)-len(r)) + r + "\n"
+    e = ESCPOS().init()
+    logo_ruta = cfg.get("logo_ticket") or cfg.get("logo") or ""
+    if logo_ruta:
+        lp = BASE_DIR / "public" / logo_ruta.lstrip("/")
+        if lp.exists(): e.image_raster(str(lp), max_w=200, center=True)
+    e.align(1)
+    if cfg_nombre(cfg): e.bold(True).size(1,2).text(cfg_nombre(cfg)+"\n").size(1,1).bold(False)
+    if cfg.get("direccion"): e.text(cfg["direccion"]+"\n")
+    if cfg.get("telefono"):  e.text("Tel: "+cfg["telefono"]+"\n")
+    e.text("------------------------------------------\n")
+    e.bold(True).size(2,1).text(f"DELIVERY #{pid}\n").size(1,1).bold(False)
+    e.text(f"Cliente: {pedido['nombre']}\n")
+    if pedido.get("telefono"):  e.text(f"Tel: {pedido['telefono']}\n")
+    if pedido.get("direccion"): e.text(f"Dir: {pedido['direccion']}\n")
+    e.text(f"Entrega: {pedido['hora_entrega']}\n")
+    e.text("------------------------------------------\n")
+    e.align(0)
+    for it in items:
+        tot = int(it["cantidad"]) * float(it["precio_snapshot"])
+        e.text(row(f"{it['cantidad']}x {it['nombre_snapshot']}", fmt(tot)))
+        if it.get("notas"): e.text(f"   > {it['notas']}\n")
+    e.align(1)
+    e.text("==========================================\n")
+    e.bold(True).size(1,2).text(f"TOTAL  {fmt(pedido['total'])}\n").size(1,1).bold(False)
+    e.text("==========================================\n")
+    e.text(f"Pago: {pedido.get('forma_pago','').upper()}\n")
+    e.text("------------------------------------------\n")
+    pie = cfg.get("ticket_pie","¡Gracias por su visita!")
+    if pie: e.text(pie+"\n")
+    e.feed(3).cut()
+    try:
+        _enviar_impresora(e.build(), cfg)
+        return jsonify({"ok":True})
+    except Exception as ex:
+        return jsonify({"error":str(ex)}), 500
+
+@app.post("/api/delivery/<int:pid>/entregar")
+@auth_required
+def entregar_delivery(pid):
+    if not _caja_esta_abierta(): return jsonify({"error":"La caja está cerrada. No se puede cobrar el pedido."}), 403
+    pedido = row_to_dict(qone("SELECT * FROM pedidos_delivery WHERE id=?", (pid,)))
+    if not pedido: return jsonify({"error":"Pedido no encontrado"}), 404
+    if pedido.get("estado") == "entregado": return jsonify({"error":"Ya fue entregado"}), 400
+    q("UPDATE pedidos_delivery SET estado='entregado', entregado_at=? WHERE id=?",
+      (datetime.now().isoformat(), pid))
+    log_action("Delivery entregado", f"#{pid} {pedido['nombre']} — {pedido['total']}")
+    return jsonify({"ok":True})
+
+# ─── RESUMEN / CIERRE ─────────────────────────────────────────────────────────
+@app.get("/api/resumen")
+@auth_required
+def resumen():
+    if g.user["rol"] not in ("caja","admin"): return jsonify({"error":"Sin permiso"}), 403
+    fecha = request.args.get("fecha") or date.today().isoformat()
+    ventas     = qone("SELECT COUNT(*) AS cnt, COALESCE(SUM(total),0) AS tot FROM ordenes WHERE estado='pagada' AND date(cerrada_at)=?", (fecha,))
+    ventas_del = qone("SELECT COUNT(*) AS cnt, COALESCE(SUM(total),0) AS tot FROM pedidos_delivery WHERE estado='entregado' AND date(entregado_at)=?", (fecha,))
+    por_pago   = q("SELECT forma_pago, COALESCE(SUM(total),0) AS total FROM ordenes WHERE estado='pagada' AND date(cerrada_at)=? GROUP BY forma_pago", (fecha,))
+    por_pago_del = q("SELECT forma_pago, COALESCE(SUM(total),0) AS total FROM pedidos_delivery WHERE estado='entregado' AND date(entregado_at)=? GROUP BY forma_pago", (fecha,))
+    gastos     = qone("SELECT COALESCE(SUM(monto),0) AS tot FROM gastos WHERE fecha=?", (fecha,))
+    detalle    = q("""SELECT o.id,m.nombre AS mesa,o.cerrada_at,o.total,o.forma_pago,o.descuento
+                   FROM ordenes o JOIN mesas m ON m.id=o.mesa_id
+                   WHERE o.estado='pagada' AND date(o.cerrada_at)=? ORDER BY o.cerrada_at""", (fecha,))
+    detalle_del = q("""SELECT id, nombre AS mesa, entregado_at AS cerrada_at, total, forma_pago, hora_entrega, 0 AS descuento, 1 AS es_delivery
+                   FROM pedidos_delivery WHERE estado='entregado' AND date(entregado_at)=? ORDER BY entregado_at""", (fecha,))
+    tv = float(ventas["tot"] or 0) + float(ventas_del["tot"] or 0)
+    tg = float(gastos["tot"] or 0)
+    # Combinar por_forma_pago (mesas + delivery)
+    pago_map = {}
+    for r in list(por_pago) + list(por_pago_del):
+        k = r["forma_pago"] or "efectivo"
+        pago_map[k] = pago_map.get(k, 0) + float(r["total"] or 0)
+    combined_pago = [{"forma_pago": k, "total": v} for k, v in pago_map.items()]
+    ultimo = row_to_dict(qone("SELECT * FROM cierres_caja WHERE fecha=? ORDER BY id DESC LIMIT 1", (fecha,)))
+    cierre = ultimo if (ultimo and not ultimo.get("reabierta")) else None
+    return jsonify({"fecha":fecha,
+                    "cant_ordenes": int(ventas["cnt"] or 0) + int(ventas_del["cnt"] or 0),
+                    "total_ventas": tv, "por_forma_pago": combined_pago,
+                    "total_gastos": tg, "diferencia": tv - tg,
+                    "detalle": rows_to_list(detalle),
+                    "detalle_delivery": rows_to_list(detalle_del),
+                    "cierre": cierre})
+
+@app.get("/api/caja/estado")
+@auth_required
+def caja_estado():
+    hoy = date.today().isoformat()
+    ultimo = qone("SELECT reabierta FROM cierres_caja WHERE fecha=? ORDER BY id DESC LIMIT 1", (hoy,))
+    abierta = (ultimo is None) or bool(ultimo[0])
+    return jsonify({"abierta": abierta})
+
+@app.post("/api/cierre")
+@auth_required
+def cierre_caja():
+    if g.user["rol"] not in ("caja","admin"): return jsonify({"error":"Sin permiso"}), 403
+    mesas_ocupadas = q("SELECT m.nombre FROM mesas m JOIN ordenes o ON o.mesa_id=m.id WHERE o.estado='abierta' AND m.activa=1")
+    if mesas_ocupadas:
+        nombres = ", ".join(r["nombre"] for r in mesas_ocupadas)
+        return jsonify({"error": f"Hay mesas ocupadas: {nombres}"}), 409
+    d     = request.json or {}
+    fecha = d.get("fecha") or date.today().isoformat()
+    ventas= qone("SELECT COALESCE(SUM(total),0) AS t FROM ordenes WHERE estado='pagada' AND date(cerrada_at)=?", (fecha,))
+    ventas_del = qone("SELECT COALESCE(SUM(total),0) AS t FROM pedidos_delivery WHERE estado='entregado' AND date(entregado_at)=?", (fecha,))
+    gastos= qone("SELECT COALESCE(SUM(monto),0) AS t FROM gastos WHERE fecha=?", (fecha,))
+    ef    = float(d.get("efectivo",0) or 0)
+    tar   = float(d.get("tarjeta",0) or 0)
+    tra   = float(d.get("transferencia",0) or 0)
+    tv    = float(ventas["t"] or 0) + float(ventas_del["t"] or 0)
+    tg    = float(gastos["t"] or 0)
+    dif   = (ef+tar+tra) - tv
+    # Backup
+    ts    = int(time.time())
+    bk    = BACKUPS / f"backup_{fecha}_{ts}.db"
+    shutil.copy2(DB_PATH, bk)
+    uid   = insert("INSERT INTO cierres_caja (usuario_id,fecha,total_ventas,total_gastos,efectivo,tarjeta,transferencia,diferencia,observaciones,backup_file) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                   (g.user["id"],fecha,tv,tg,ef,tar,tra,dif,d.get("observaciones",""),str(bk)))
+    sym = get_config_dict().get("moneda","$")
+    log_action("Cerró caja", f"Ventas {sym}{int(tv):,} — Gastos {sym}{int(tg):,}".replace(",","."))
+    return jsonify({"id":uid,"total_ventas":tv,"total_gastos":tg,"diferencia":dif})
+
+@app.delete("/api/cierre/<fecha>")
+@auth_required
+def reabrir_caja(fecha):
+    if g.user["rol"] not in ("admin", "caja"): return jsonify({"error":"Sin permiso para reabrir la caja"}), 403
+    ultimo = qone("SELECT id FROM cierres_caja WHERE fecha=? ORDER BY id DESC LIMIT 1", (fecha,))
+    if ultimo:
+        q("UPDATE cierres_caja SET reabierta=1 WHERE id=?", (ultimo[0],))
+    log_action("Reabrió caja", f"Fecha {fecha}")
+    return jsonify({"ok":True})
+
+@app.get("/api/cierres")
+@auth_required
+def get_cierres():
+    if g.user["rol"] not in ("caja","admin"): return jsonify({"error":"Sin permiso"}), 403
+    return jsonify(rows_to_list(q("SELECT cc.*,u.nombre FROM cierres_caja cc JOIN usuarios u ON u.id=cc.usuario_id ORDER BY cc.fecha DESC LIMIT 30")))
+
+@app.get("/api/cierres/historial")
+@auth_required
+def get_cierres_historial():
+    if g.user["rol"] not in ("caja","admin"): return jsonify({"error":"Sin permiso"}), 403
+    hoy   = date.today().isoformat()
+    desde = request.args.get("desde") or date.today().replace(day=1).isoformat()
+    hasta = request.args.get("hasta") or hoy
+    cierres = rows_to_list(q("""
+        SELECT cc.*, u.nombre AS cajero
+        FROM cierres_caja cc
+        LEFT JOIN usuarios u ON u.id = cc.usuario_id
+        WHERE cc.fecha BETWEEN ? AND ?
+        ORDER BY cc.fecha DESC
+    """, (desde, hasta)))
+    for c in cierres:
+        f = c["fecha"]
+        c["sub_mesas"]    = float((qone("SELECT COALESCE(SUM(total),0) FROM ordenes WHERE estado='pagada' AND date(cerrada_at)=?",          (f,)) or [0])[0])
+        c["sub_bar"]      = float((qone("SELECT COALESCE(SUM(precio),0) FROM bar_ventas WHERE fecha=?",                                     (f,)) or [0])[0])
+        c["sub_delivery"] = float((qone("SELECT COALESCE(SUM(total),0) FROM pedidos_delivery WHERE estado='entregado' AND date(entregado_at)=?", (f,)) or [0])[0])
+        c["sub_gastos"]   = float((qone("SELECT COALESCE(SUM(monto),0) FROM gastos WHERE fecha=?",                                          (f,)) or [0])[0])
+    return jsonify(cierres)
+
+@app.get("/api/reporte")
+@auth_required
+def get_reporte():
+    if g.user["rol"] not in ("caja","admin"): return jsonify({"error":"Sin permiso"}), 403
+    # Soporte rango desde/hasta  (backward-compat: ?fecha= sigue funcionando)
+    desde = request.args.get("desde") or request.args.get("fecha") or date.today().isoformat()
+    hasta = request.args.get("hasta") or desde
+    mesas = rows_to_list(q("""SELECT o.id, m.nombre AS mesa, o.cerrada_at, o.total, o.forma_pago, o.descuento
+               FROM ordenes o JOIN mesas m ON m.id=o.mesa_id
+               WHERE o.estado='pagada' AND date(o.cerrada_at) BETWEEN ? AND ?
+               ORDER BY o.cerrada_at""", (desde, hasta)))
+    bar = rows_to_list(q("""SELECT producto_nombre, precio, COUNT(*) AS qty, SUM(precio) AS subtotal
+               FROM bar_ventas WHERE fecha BETWEEN ? AND ?
+               GROUP BY producto_nombre, precio ORDER BY producto_nombre""", (desde, hasta)))
+    delivery = rows_to_list(q("""SELECT id, nombre, total, forma_pago, hora_entrega, entregado_at
+               FROM pedidos_delivery WHERE estado='entregado' AND date(entregado_at) BETWEEN ? AND ?
+               ORDER BY entregado_at""", (desde, hasta)))
+    total_gastos   = float((qone("SELECT COALESCE(SUM(monto),0) FROM gastos WHERE fecha BETWEEN ? AND ?", (desde, hasta)) or [0])[0])
+    total_mesas    = sum(float(m["total"]    or 0) for m in mesas)
+    total_bar      = sum(float(b["subtotal"] or 0) for b in bar)
+    total_delivery = sum(float(d["total"]    or 0) for d in delivery)
+    # Cierre solo aplica a vista de un día exacto
+    cierre = None
+    if desde == hasta:
+        cierre = row_to_dict(qone("SELECT * FROM cierres_caja WHERE fecha=? ORDER BY id DESC LIMIT 1", (desde,)))
+    return jsonify({"desde":desde, "hasta":hasta, "fecha":desde,
+                    "mesas":mesas, "bar":bar, "delivery":delivery,
+                    "total_mesas":total_mesas, "total_bar":total_bar,
+                    "total_delivery":total_delivery, "total_gastos":total_gastos,
+                    "total":total_mesas+total_bar+total_delivery, "cierre":cierre})
+
+# ─── ACTUALIZACIONES ─────────────────────────────────────────────────────────
+
+# Archivos de código que se permiten actualizar (el resto se ignora)
+_UPDATE_EXACT = {
+    "app.py", "requirements.txt", "db/schema.sql", "public/index.html",
+    "instalar.ps1", "exportar_datos.ps1", "importar_datos.ps1",
+    "actualizar_codigo.bat", "_actualizar_codigo.ps1",
+}
+_UPDATE_PREFIXES = ("public/css/", "public/js/")
+_UPDATE_BLOCKED  = ("db/comedorbar", "db/comedor.db", "db/backups/",
+                    "public/img/", "_restart")
+
+def _version_local() -> str:
+    vf = BASE_DIR / "version.txt"
+    return vf.read_text().strip() if vf.exists() else "v0.0.0"
+
+def _gh_headers(token: str = "") -> dict:
+    h = {"User-Agent": "comedorbar-updater/1.0", "Accept": "application/vnd.github+json"}
+    if token:
+        h["Authorization"] = f"Bearer {token}"
+    return h
+
+@app.get("/api/update/check")
+@auth_required
+def update_check():
+    if g.user["rol"] != "admin": return jsonify({"error": "Sin permiso"}), 403
+    cfg   = get_config_dict()
+    repo  = cfg.get("github_repo", "").strip()
+    token = cfg.get("github_token", "").strip()
+    if not repo:
+        return jsonify({"error": "Configurá el repositorio GitHub en Configuración → Sistema"}), 400
+    import urllib.request, json as _json
+    url = f"https://api.github.com/repos/{repo}/releases/latest"
+    try:
+        req = urllib.request.Request(url, headers=_gh_headers(token))
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = _json.loads(resp.read())
+    except Exception as ex:
+        return jsonify({"error": f"No se pudo conectar a GitHub: {ex}"}), 503
+    local  = _version_local()
+    remota = data.get("tag_name", "")
+    return jsonify({
+        "version_local":  local,
+        "version_remota": remota,
+        "nombre":         data.get("name", remota),
+        "changelog":      data.get("body", ""),
+        "hay_update":     remota != "" and remota != local,
+        "zipball_url":    data.get("zipball_url", ""),
+        "publicado_at":   data.get("published_at", ""),
+    })
+
+@app.post("/api/update/apply")
+@auth_required
+def update_apply():
+    if g.user["rol"] != "admin": return jsonify({"error": "Sin permiso"}), 403
+    cfg      = get_config_dict()
+    token    = cfg.get("github_token", "").strip()
+    d        = request.json or {}
+    zip_url  = d.get("zipball_url", "")
+    version  = d.get("version", "")
+    if not zip_url:
+        return jsonify({"error": "URL de descarga requerida"}), 400
+
+    import urllib.request, zipfile, io as _io
+
+    # 1 — Descargar ZIP del release
+    try:
+        req = urllib.request.Request(zip_url, headers=_gh_headers(token))
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            zip_bytes = resp.read()
+    except Exception as ex:
+        return jsonify({"error": f"Error al descargar: {ex}"}), 503
+
+    # 2 — Extraer solo archivos permitidos
+    actualizados = []
+    try:
+        with zipfile.ZipFile(_io.BytesIO(zip_bytes)) as zf:
+            names  = zf.namelist()
+            # El ZIP de GitHub tiene prefijo "owner-repo-sha123/"
+            prefix = names[0].split('/')[0] + '/' if names else ''
+            for entry in names:
+                if not entry.startswith(prefix):
+                    continue
+                rel = entry[len(prefix):]          # quitar prefijo del repo
+                if not rel or rel.endswith('/'):
+                    continue
+                rel_norm = rel.replace('\\', '/')
+                # Bloquear archivos sensibles
+                if any(rel_norm.startswith(b) for b in _UPDATE_BLOCKED):
+                    continue
+                # Permitir solo whitelist
+                allowed = (rel_norm in _UPDATE_EXACT or
+                           any(rel_norm.startswith(p) for p in _UPDATE_PREFIXES))
+                if not allowed:
+                    continue
+                target = BASE_DIR / Path(rel_norm)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(zf.read(entry))
+                actualizados.append(rel_norm)
+    except Exception as ex:
+        return jsonify({"error": f"Error al extraer: {ex}"}), 500
+
+    # 3 — Guardar nueva versión
+    if version:
+        (BASE_DIR / "version.txt").write_text(version + "\n")
+
+    # 4 — Reiniciar el servidor (batch independiente, se ejecuta 3 s después)
+    pid = os.getpid()
+    bat = BASE_DIR / "_restart.bat"
+    bat.write_text(
+        f"@echo off\r\n"
+        f"timeout /t 3 /nobreak >nul\r\n"
+        f"taskkill /f /pid {pid} >nul 2>&1\r\n"
+        f"timeout /t 1 /nobreak >nul\r\n"
+        f'cd /d "{BASE_DIR}"\r\n'
+        f"start \"\" python app.py\r\n"
+        f"del \"%~f0\"\r\n",
+        encoding="utf-8"
+    )
+    subprocess.Popen(
+        ["cmd", "/c", str(bat)],
+        creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
+        close_fds=True,
+    )
+
+    return jsonify({"ok": True, "actualizados": actualizados, "reiniciando": True})
+
+# ─── CONFIG ───────────────────────────────────────────────────────────────────
+@app.get("/api/config")
+@auth_required
+def get_config():
+    rows = q("SELECT clave,valor FROM config")
+    return jsonify({r["clave"]: r["valor"] for r in rows})
+
+@app.put("/api/config")
+@auth_required
+def set_config():
+    if g.user["rol"] != "admin": return jsonify({"error":"Sin permiso"}), 403
+    for k, v in (request.json or {}).items():
+        q("INSERT OR REPLACE INTO config (clave,valor) VALUES (?,?)", (k, v))
+    return jsonify({"ok":True})
+
+@app.get("/api/local-ip")
+def get_local_ip():
+    ip = _local_ip()
+    return jsonify({"ip": ip, "url": f"http://{ip}:{_PORT}/carta"})
+
+@app.post("/api/shortcut")
+@auth_required
+def create_shortcut():
+    if g.user["rol"] != "admin": return jsonify({"error":"Sin permiso"}), 403
+    cfg    = get_config_dict()
+    nombre = cfg.get("nombre_local", "Comedor & Bar")
+
+    # Ruta del escritorio vía registro de Windows
+    try:
+        import winreg
+        key     = winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                    r"Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders")
+        desktop = winreg.QueryValueEx(key, "Desktop")[0]
+    except Exception:
+        desktop = os.path.join(os.path.expanduser("~"), "Desktop")
+
+    # Convertir logo a .ico si existe
+    icon_line = ""
+    logo = cfg.get("logo", "")
+    if logo:
+        logo_file = BASE_DIR / "public" / logo.lstrip("/")
+        if logo_file.exists():
+            try:
+                from PIL import Image
+                img = Image.open(logo_file).convert("RGBA")
+                img.thumbnail((256, 256), Image.LANCZOS)
+                ico_path = BASE_DIR / "uploads" / "shortcut_icon.ico"
+                img.save(str(ico_path), format="ICO",
+                         sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])
+                icon_line = f"IconFile={ico_path}\nIconIndex=0\n"
+            except Exception:
+                pass
+
+    lnk_path = os.path.join(desktop, f"{nombre}.lnk")
+
+    try:
+        import win32com.client
+        shell = win32com.client.Dispatch("WScript.Shell")
+        lnk   = shell.CreateShortCut(lnk_path)
+        if getattr(sys, 'frozen', False):
+            # Modo exe: el shortcut apunta al ejecutable directamente
+            lnk.TargetPath       = str(sys.executable)
+            lnk.Arguments        = ""
+        else:
+            lnk.TargetPath       = "wscript.exe"
+            lnk.Arguments        = f'"{BASE_DIR / "iniciar_oculto.vbs"}"'
+        lnk.WorkingDirectory = str(BASE_DIR)
+        lnk.Description      = f"Iniciar {nombre}"
+        if icon_line:
+            ico_path = str(BASE_DIR / "uploads" / "shortcut_icon.ico")
+            lnk.IconLocation = f"{ico_path},0"
+        lnk.Save()
+    except Exception:
+        # Fallback: acceso directo URL sin ícono personalizado
+        lnk_path = os.path.join(desktop, f"{nombre}.url")
+        with open(lnk_path, "w", encoding="utf-8") as f:
+            f.write(f"[InternetShortcut]\nURL=http://localhost:3000\n")
+
+    return jsonify({"ok": True, "path": lnk_path})
+
+# ─── RESERVAS ─────────────────────────────────────────────────────────────────
+@app.get("/api/reservas")
+@auth_required
+def get_reservas():
+    mes   = request.args.get("mes")   # YYYY-MM
+    fecha = request.args.get("fecha") # YYYY-MM-DD
+    if mes:
+        return jsonify(rows_to_list(q("""SELECT rv.*,m.nombre AS mesa_nombre FROM reservas rv
+                                         LEFT JOIN mesas m ON m.id=rv.mesa_id
+                                         WHERE rv.fecha LIKE ? ORDER BY rv.fecha,rv.hora""", (mes + "-%",))))
+    fecha = fecha or date.today().isoformat()
+    return jsonify(rows_to_list(q("""SELECT rv.*,m.nombre AS mesa_nombre FROM reservas rv
+                                     LEFT JOIN mesas m ON m.id=rv.mesa_id
+                                     WHERE rv.fecha=? ORDER BY rv.hora""", (fecha,))))
+
+@app.post("/api/reservas")
+@auth_required
+def create_reserva():
+    d = request.json or {}
+    uid = insert("INSERT INTO reservas (nombre,telefono,pax,fecha,hora,mesa_id,notas) VALUES (?,?,?,?,?,?,?)",
+                 (d["nombre"],d.get("telefono",""),int(d.get("pax",2)),d["fecha"],d["hora"],d.get("mesa_id"),d.get("notas","")))
+    return jsonify({"id":uid})
+
+@app.put("/api/reservas/<int:rid>")
+@auth_required
+def update_reserva(rid):
+    d = request.json or {}
+    q("UPDATE reservas SET nombre=?,telefono=?,pax=?,fecha=?,hora=?,mesa_id=?,estado=?,notas=? WHERE id=?",
+      (d["nombre"],d.get("telefono",""),int(d.get("pax",2)),d["fecha"],d["hora"],
+       d.get("mesa_id"),d.get("estado","pendiente"),d.get("notas",""),rid))
+    return jsonify({"ok":True})
+
+@app.delete("/api/reservas/<int:rid>")
+@auth_required
+def delete_reserva(rid):
+    q("DELETE FROM reservas WHERE id=?", (rid,))
+    return jsonify({"ok":True})
+
+# ─── ESC/POS ─────────────────────────────────────────────────────────────────
+class ESCPOS:
+    ESC = b'\x1b'; GS = b'\x1d'
+
+    def __init__(self): self._buf = bytearray()
+
+    def init(self):
+        self._buf += self.ESC + b'@'; return self
+
+    def align(self, a):   # 0=izq 1=centro 2=der
+        self._buf += self.ESC + b'a' + bytes([a]); return self
+
+    def bold(self, on=True):
+        self._buf += self.ESC + b'E' + bytes([1 if on else 0]); return self
+
+    def size(self, w=1, h=1):   # 1-8
+        n = ((min(w,8)-1) << 4) | (min(h,8)-1)
+        self._buf += self.GS + b'!' + bytes([n]); return self
+
+    def text(self, s):
+        self._buf += s.encode('cp850', errors='replace'); return self
+
+    def lf(self, n=1):
+        self._buf += b'\n' * n; return self
+
+    def feed(self, n=4):
+        self._buf += self.ESC + b'd' + bytes([n]); return self
+
+    def cut(self):
+        self._buf += self.GS + b'V\x41\x03'; return self
+
+    def barcode128(self, data: str, height_dots: int = 32, module_w: int = 2):
+        """CODE128 nativo ESC/POS. height_dots ≈ 4 mm a 203 dpi."""
+        self._buf += self.GS + b'h' + bytes([min(max(height_dots, 1), 255)])
+        self._buf += self.GS + b'w' + bytes([min(max(module_w,     1),   6)])
+        self._buf += self.GS + b'H' + bytes([0])          # sin texto HRI
+        self._buf += self.GS + b'f' + bytes([0])          # fuente HRI A
+        payload = b'{B' + data.encode('ascii', errors='replace')
+        self._buf += self.GS + b'k' + bytes([73, len(payload)]) + payload
+        return self
+
+    def image_raster(self, path, max_w=576, center=False, paper_w=576):
+        try:
+            from PIL import Image
+            img = Image.open(path).convert('1')
+            if img.width > max_w:
+                ratio = max_w / img.width
+                img = img.resize((max_w, int(img.height * ratio)), Image.LANCZOS)
+            w, h   = img.width, img.height
+            img_bw = (w + 7) // 8
+
+            if center:
+                full_bw = (paper_w + 7) // 8
+                pad_bw  = max(0, (full_bw - img_bw) // 2)
+            else:
+                full_bw = img_bw
+                pad_bw  = 0
+
+            header = (self.GS + b'v0' + bytes([0]) +
+                      struct.pack('<H', full_bw) + struct.pack('<H', h))
+            data = bytearray()
+            for y in range(h):
+                data += b'\x00' * pad_bw
+                for bx in range(img_bw):
+                    byte = 0
+                    for bit in range(8):
+                        x = bx * 8 + bit
+                        if x < w and img.getpixel((x, y)) == 0:
+                            byte |= (0x80 >> bit)
+                    data.append(byte)
+                right = full_bw - pad_bw - img_bw
+                data += b'\x00' * right
+            self._buf += header + bytes(data)
+        except Exception:
+            pass
+        return self
+
+    def image_pil(self, img):
+        """Envía una PIL Image (modo '1') como raster."""
+        w, h = img.width, img.height
+        bw = (w + 7) // 8
+        self._buf += (self.GS + b'v0' + bytes([0]) +
+                      struct.pack('<H', bw) + struct.pack('<H', h))
+        for y in range(h):
+            for bx in range(bw):
+                byte = 0
+                for bit in range(8):
+                    x = bx * 8 + bit
+                    if x < w and img.getpixel((x, y)) == 0:
+                        byte |= (0x80 >> bit)
+                self._buf.append(byte)
+        return self
+
+    def build(self): return bytes(self._buf)
+
+
+def _barcode_str(nombre: str, dt) -> str:
+    """
+    Genera un string ASCII ≤23 chars para CODE128 en el ticket de bar.
+    Formato: 'NOMBRE(12)|DDMMYYHHmm'
+    A 203 dpi con module_w=2 → exactamente 576 dots = ancho del papel.
+    """
+    import unicodedata
+    clean = unicodedata.normalize('NFKD', nombre)
+    clean = ''.join(c for c in clean if 0x20 <= ord(c) < 0x7F)
+    clean = ' '.join(clean.split())[:12]          # máx 12 chars sin espacios dobles
+    ts    = dt.strftime('%d%m%y%H%M')             # DDMMYYHHmm  (10 chars)
+    return f"{clean}|{ts}"                         # total ≤ 23 chars
+
+
+def _build_vale(logo_path, nombre, desc, precio_str, hora_str):
+    """Genera un bitmap 576px con logo izquierda / detalle derecha."""
+    from PIL import Image, ImageDraw, ImageFont
+    import os
+
+    FULL_W = 576
+    LOGO_W = 190
+    GAP    = 14
+    TEXT_X = LOGO_W + GAP
+    PAD    = 10
+
+    def try_font(names, size):
+        bases = [r"C:\Windows\Fonts", "/usr/share/fonts/truetype/liberation",
+                 "/usr/share/fonts/truetype/dejavu"]
+        for name in names:
+            for base in bases:
+                try:
+                    return ImageFont.truetype(os.path.join(base, name), size)
+                except Exception:
+                    pass
+        try:
+            return ImageFont.load_default(size=size)
+        except Exception:
+            return ImageFont.load_default()
+
+    f_nombre = try_font(["arialbd.ttf", "LiberationSans-Bold.ttf", "DejaVuSans-Bold.ttf"], 52)
+    f_precio = try_font(["arialbd.ttf", "LiberationSans-Bold.ttf", "DejaVuSans-Bold.ttf"], 36)
+    f_hora   = try_font(["arial.ttf",   "LiberationSans-Regular.ttf", "DejaVuSans.ttf"],   19)
+    f_desc   = try_font(["arial.ttf",   "LiberationSans-Regular.ttf", "DejaVuSans.ttf"],   18)
+
+    # Logo
+    logo = Image.open(logo_path).convert('L')
+    lh = int(logo.height * LOGO_W / logo.width)
+    logo = logo.resize((LOGO_W, lh), Image.LANCZOS)
+
+    # Bloques de texto y su alto
+    tmp  = Image.new('L', (FULL_W, 600), 255)
+    dtmp = ImageDraw.Draw(tmp)
+
+    TEXT_W = FULL_W - TEXT_X
+
+    def th(txt, font):
+        bb = dtmp.textbbox((0, 0), txt, font=font)
+        return bb[3] - bb[1]
+
+    def tw(txt, font):
+        bb = dtmp.textbbox((0, 0), txt, font=font)
+        return bb[2] - bb[0]
+
+    def wrap(txt, font, max_w):
+        words = txt.split()
+        lines, cur = [], ""
+        for w in words:
+            test = (cur + " " + w).strip()
+            if tw(test, font) <= max_w:
+                cur = test
+            else:
+                if cur:
+                    lines.append(cur)
+                cur = w
+        if cur:
+            lines.append(cur)
+        return lines or [txt]
+
+    # Nombre puede ocupar varias líneas
+    nombre_lines = wrap(nombre, f_nombre, TEXT_W)
+
+    rows = []
+    for i, ln in enumerate(nombre_lines):
+        rows.append((ln, f_nombre, 4 if i < len(nombre_lines) - 1 else 6))
+    if desc:
+        rows.append((desc, f_desc, 4))
+    rows.append((precio_str, f_precio, 4))
+    rows.append((hora_str,   f_hora,   0))
+
+    text_block_h = sum(th(t, f) + sp for t, f, sp in rows)
+    total_h = max(lh, text_block_h) + PAD * 2
+
+    # Canvas blanco
+    img  = Image.new('L', (FULL_W, total_h), 255)
+    img.paste(logo, (0, (total_h - lh) // 2))
+
+    draw = ImageDraw.Draw(img)
+    y = (total_h - text_block_h) // 2
+    for txt, font, spacing in rows:
+        draw.text((TEXT_X, y), txt, fill=0, font=font)
+        y += th(txt, font) + spacing
+
+    return img.convert('1')
+
+
+def _enviar_impresora(datos: bytes, cfg: dict):
+    ip     = cfg.get('printer_ip','').strip()
+    nombre = cfg.get('printer_nombre','POS').strip() or 'POS'
+    if ip:
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.settimeout(5)
+        s.connect((ip, 9100))
+        s.sendall(datos)
+        s.close()
+    else:
+        import win32print
+        h = win32print.OpenPrinter(nombre)
+        try:
+            win32print.StartDocPrinter(h, 1, ("BAR", None, "RAW"))
+            win32print.StartPagePrinter(h)
+            win32print.WritePrinter(h, datos)
+            win32print.EndPagePrinter(h)
+            win32print.EndDocPrinter(h)
+        finally:
+            win32print.ClosePrinter(h)
+
+
+# ─── BAR ──────────────────────────────────────────────────────────────────────
+@app.post("/api/bar/imprimir")
+@auth_required
+def bar_imprimir():
+    if not _caja_esta_abierta():
+        return jsonify({"error": "La caja está cerrada. No se pueden emitir comandas."}), 403
+
+    d   = request.json or {}
+    pid = d.get('producto_id')
+    if not pid: return jsonify({"error":"Falta producto_id"}), 400
+
+    prod = row_to_dict(qone(
+        "SELECT p.*, c.nombre AS cat_nombre FROM productos p "
+        "LEFT JOIN categorias c ON c.id=p.categoria_id WHERE p.id=?", (pid,)))
+    if not prod: return jsonify({"error":"Producto no encontrado"}), 404
+
+    cfg        = get_config_dict()
+    sym        = cfg.get('moneda', '$')
+    precio     = int(round(float(prod['precio'])))
+    precio_str = f"{sym}{precio:,}".replace(',', '.')
+    hora_str   = datetime.now().strftime('%d/%m/%Y %H:%M')
+    nombre     = prod['nombre']
+    desc       = prod.get('descripcion') or ''
+
+    e = ESCPOS().init()
+
+    logo_ruta = cfg.get('logo_ticket') or cfg.get('logo') or ''
+    logo_abs  = None
+    if logo_ruta:
+        p = BASE_DIR / 'public' / logo_ruta.lstrip('/')
+        if p.exists():
+            logo_abs = str(p)
+
+    if logo_abs:
+        try:
+            bitmap = _build_vale(logo_abs, nombre, desc, precio_str, hora_str)
+            e.image_pil(bitmap)
+        except Exception:
+            # Fallback texto si Pillow falla
+            logo_abs = None
+
+    if not logo_abs:
+        e.align(0).bold(True).size(2, 1).text(nombre + '\n').size(1, 1).bold(False)
+        if desc:
+            e.text(desc + '\n')
+        linea = precio_str + hora_str.rjust(32 - len(precio_str))
+        e.bold(True).text(linea + '\n').bold(False)
+
+    # Código de barras CODE128 — 4 mm alto × ancho completo del papel
+    bc = _barcode_str(nombre, datetime.now())
+    e.align(0).barcode128(bc, height_dots=32, module_w=2)
+
+    e.feed(2).cut()
+
+    try:
+        _enviar_impresora(e.build(), cfg)
+        # Registrar en bar_ventas
+        q("INSERT INTO bar_ventas (producto_id,producto_nombre,precio,usuario_nombre) VALUES (?,?,?,?)",
+          (pid, prod["nombre"], prod["precio"], g.user.get("nombre","")))
+        log_action("Imprimió BAR", prod["nombre"])
+        return jsonify({"ok": True})
+    except Exception as ex:
+        return jsonify({"error": str(ex)}), 500
+
+
+@app.post("/api/bar/test-impresora")
+@auth_required
+def bar_test():
+    cfg = get_config_dict()
+    e = (ESCPOS().init().align(1)
+         .bold(True).size(1,1).text("-- PRUEBA IMPRESORA --\n").bold(False)
+         .text((cfg_nombre(cfg) or cfg.get('nombre_local','')) + '\n')
+         .text(datetime.now().strftime('%d/%m/%Y %H:%M') + '\n')
+         .text("PRUEBA OK\n")
+         .feed(2).cut())
+    try:
+        _enviar_impresora(e.build(), cfg)
+        return jsonify({"ok": True})
+    except Exception as ex:
+        return jsonify({"error": str(ex)}), 500
+
+
+@app.post("/api/bar/test-impresora-barra")
+@auth_required
+def bar_test_barra():
+    cfg = get_config_dict()
+    e = (ESCPOS().init().align(1)
+         .bold(True).size(1,1).text("-- PRUEBA BARRA --\n").bold(False)
+         .text((cfg_nombre(cfg) or cfg.get('nombre_local','')) + '\n')
+         .text(datetime.now().strftime('%d/%m/%Y %H:%M') + '\n')
+         .text("PRUEBA OK\n")
+         .feed(2).cut())
+    barra_cfg = dict(cfg)
+    if cfg.get("printer_ip_barra", "").strip():
+        barra_cfg["printer_ip"] = cfg["printer_ip_barra"]
+    if cfg.get("printer_nombre_barra", "").strip():
+        barra_cfg["printer_nombre"] = cfg["printer_nombre_barra"]
+    try:
+        _enviar_impresora(e.build(), barra_cfg)
+        return jsonify({"ok": True})
+    except Exception as ex:
+        return jsonify({"error": str(ex)}), 500
+
+
+@app.get("/api/bar/impresoras")
+@auth_required
+def bar_list_printers():
+    try:
+        import win32print
+        printers = [p[2] for p in win32print.EnumPrinters(win32print.PRINTER_ENUM_LOCAL | win32print.PRINTER_ENUM_CONNECTIONS)]
+        return jsonify({"impresoras": printers})
+    except Exception as ex:
+        return jsonify({"impresoras": [], "error": str(ex)})
+
+@app.get("/api/bar/ventas")
+@auth_required
+def get_bar_ventas():
+    fecha = request.args.get("fecha", date.today().isoformat())
+    rows  = rows_to_list(q(
+        "SELECT * FROM bar_ventas WHERE fecha=? ORDER BY created_at DESC", (fecha,)))
+    return jsonify(rows)
+
+@app.delete("/api/bar/ventas")
+@auth_required
+def clear_bar_ventas():
+    fecha = request.args.get("fecha", date.today().isoformat())
+    q("DELETE FROM bar_ventas WHERE fecha=?", (fecha,))
+    return jsonify({"ok": True})
+
+@app.get("/print/bar-resumen")
+@auth_required
+def print_bar_resumen():
+    fecha  = request.args.get("fecha", date.today().isoformat())
+    ventas = rows_to_list(q(
+        """SELECT producto_nombre, precio, COUNT(*) AS qty, SUM(precio) AS subtotal
+           FROM bar_ventas WHERE fecha=?
+           GROUP BY producto_nombre, precio ORDER BY producto_nombre""", (fecha,)))
+    cfg   = get_config_dict()
+    sym   = cfg.get("moneda", "$")
+    total = sum(v["subtotal"] for v in ventas)
+    cant  = sum(v["qty"] for v in ventas)
+
+    def fmt(n): return f"{sym}{int(round(float(n or 0))):,}".replace(",",".")
+
+    filas = "".join(
+        f"<tr><td>{v['producto_nombre']}</td>"
+        f"<td class='c'>{v['qty']}</td>"
+        f"<td class='r'>{fmt(v['precio'])}</td>"
+        f"<td class='r'>{fmt(v['subtotal'])}</td></tr>"
+        for v in ventas) or "<tr><td colspan='4' style='text-align:center;color:#888'>Sin ventas</td></tr>"
+
+    html = f"""<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8"><title>Resumen BAR</title>
+<style>
+*{{margin:0;padding:0;box-sizing:border-box}}
+html{{display:flex;justify-content:center;min-height:100%;background:#e8e8e8}}
+body{{font-family:Arial,Helvetica,sans-serif;font-size:14px;width:80mm;padding:5mm;color:#000;background:#fff;-webkit-print-color-adjust:exact}}
+@media print{{html{{display:block;background:#fff}}body{{margin:0}}}}
+.c{{text-align:center}}.r{{text-align:right}}.b{{font-weight:700}}
+.local{{font-size:16px;font-weight:700;text-align:center;margin-bottom:2px}}
+.titulo{{font-size:13px;text-align:center;margin-bottom:4px;color:#444}}
+hr{{border:none;border-top:1.5px dashed #000;margin:5px 0}}
+table{{width:100%;border-collapse:collapse}}
+td{{padding:3px 0;font-size:12px;vertical-align:top}}
+td.r{{text-align:right;white-space:nowrap;padding-left:6px}}
+td.c{{text-align:center;padding:3px 4px}}
+.th td{{font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;border-bottom:1px solid #000;padding-bottom:3px}}
+.tt td{{border-top:2px solid #000;padding-top:5px;font-weight:700;font-size:16px}}
+</style></head><body>
+{f'<div class="local">{cfg_nombre(cfg)}</div>' if cfg_nombre(cfg) else ""}
+<div class="titulo">Resumen BAR — {fecha}</div>
+<hr>
+<table>
+<tr class="th"><td>Producto</td><td class="c">Qty</td><td class="r">P.Unit</td><td class="r">Total</td></tr>
+{filas}
+<tr class="tt"><td colspan="2">TOTAL ({cant} items)</td><td></td><td class="r">{fmt(total)}</td></tr>
+</table>
+<hr>
+<div class="c" style="font-size:11px">{datetime.now().strftime('%d/%m/%Y %H:%M')}</div><br>
+<script>window.onload=()=>{{window.print()}}</script>
+</body></html>"""
+    return html, 200, {"Content-Type": "text/html;charset=utf-8"}
+
+
+@app.get("/print/reporte")
+@auth_required
+def print_reporte():
+    desde  = request.args.get("desde") or request.args.get("fecha", date.today().isoformat())
+    hasta  = request.args.get("hasta") or desde
+    rango  = desde != hasta
+    mesas  = rows_to_list(q("""SELECT o.id, m.nombre AS mesa, o.cerrada_at, o.total, o.forma_pago
+               FROM ordenes o JOIN mesas m ON m.id=o.mesa_id
+               WHERE o.estado='pagada' AND date(o.cerrada_at) BETWEEN ? AND ?
+               ORDER BY o.cerrada_at""", (desde, hasta)))
+    bar    = rows_to_list(q("""SELECT producto_nombre, precio, COUNT(*) AS qty, SUM(precio) AS subtotal
+               FROM bar_ventas WHERE fecha BETWEEN ? AND ?
+               GROUP BY producto_nombre, precio ORDER BY producto_nombre""", (desde, hasta)))
+    deliv  = rows_to_list(q("""SELECT id, nombre, total, forma_pago, entregado_at
+               FROM pedidos_delivery WHERE estado='entregado' AND date(entregado_at) BETWEEN ? AND ?
+               ORDER BY entregado_at""", (desde, hasta)))
+    cfg    = get_config_dict()
+    sym    = cfg.get("moneda", "$")
+    total_mesas    = sum(float(m["total"] or 0) for m in mesas)
+    total_bar      = sum(float(b["subtotal"] or 0) for b in bar)
+    total_delivery = sum(float(d["total"] or 0) for d in deliv)
+    total_gen      = total_mesas + total_bar + total_delivery
+
+    def fmt(n): return f"{sym}{int(round(float(n or 0))):,}".replace(",",".")
+    def fmtt(s):
+        if not s: return "—"
+        try: return s[11:16]
+        except: return s
+
+    titulo = f"Reporte {desde} / {hasta}" if rango else f"Reporte del día — {desde}"
+
+    filas_bar = "".join(
+        f"<tr><td>{b['producto_nombre']}</td><td class='c'>{b['qty']}</td>"
+        f"<td class='r'>{fmt(b['precio'])}</td><td class='r'>{fmt(b['subtotal'])}</td></tr>"
+        for b in bar) or "<tr><td colspan='4' class='c' style='color:#888'>Sin ventas</td></tr>"
+
+    filas_mesas = "".join(
+        f"<tr><td>{m['mesa']}</td><td class='c'>{fmtt(m['cerrada_at'])}</td>"
+        f"<td>{m['forma_pago'] or '—'}</td><td class='r'>{fmt(m['total'])}</td></tr>"
+        for m in mesas) or "<tr><td colspan='4' class='c' style='color:#888'>Sin cobros</td></tr>"
+
+    filas_deliv = "".join(
+        f"<tr><td>{d['nombre']}</td><td>{d['forma_pago'] or '—'}</td>"
+        f"<td class='r'>{fmt(d['total'])}</td></tr>"
+        for d in deliv) or "<tr><td colspan='3' class='c' style='color:#888'>Sin deliveries</td></tr>"
+
+    # Historial de cierres para rango
+    historial_html = ""
+    if rango:
+        cierres_r = rows_to_list(q("""
+            SELECT cc.fecha, cc.total_ventas, cc.total_gastos, cc.diferencia, cc.reabierta
+            FROM cierres_caja cc WHERE cc.fecha BETWEEN ? AND ? ORDER BY cc.fecha DESC
+        """, (desde, hasta)))
+        if cierres_r:
+            filas_h = "".join(
+                f"<tr><td>{c['fecha']}</td><td class='r'>{fmt(c['total_ventas'])}</td>"
+                f"<td class='r' style='color:#c00'>{fmt(c['total_gastos'])}</td>"
+                f"<td class='r'>{fmt(float(c['total_ventas'] or 0)-float(c['total_gastos'] or 0))}</td>"
+                f"<td class='r'>{fmt(c['diferencia'])}</td></tr>"
+                for c in cierres_r)
+            historial_html = f"""<hr><div class="sec">HISTORIAL CIERRES</div>
+<table>
+<tr class="th"><td>Fecha</td><td class="r">Ventas</td><td class="r">Gastos</td><td class="r">Neto</td><td class="r">Dif.</td></tr>
+{filas_h}
+</table>"""
+
+    html = f"""<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8"><title>{titulo}</title>
+<style>
+*{{margin:0;padding:0;box-sizing:border-box}}
+html{{display:flex;justify-content:center;min-height:100%;background:#e8e8e8}}
+body{{font-family:Arial,Helvetica,sans-serif;font-size:13px;width:80mm;padding:5mm;color:#000;background:#fff}}
+@media print{{html{{display:block;background:#fff}}body{{margin:0}}}}
+.c{{text-align:center}}.r{{text-align:right}}
+.local{{font-size:16px;font-weight:700;text-align:center;margin-bottom:2px}}
+.titulo{{font-size:12px;text-align:center;margin-bottom:4px;color:#444}}
+.sec{{font-size:13px;font-weight:700;margin:8px 0 3px}}
+hr{{border:none;border-top:1.5px dashed #000;margin:5px 0}}
+table{{width:100%;border-collapse:collapse}}
+td{{padding:2px 0;font-size:11px;vertical-align:top}}
+td.r{{text-align:right;white-space:nowrap;padding-left:4px}}
+td.c{{text-align:center;padding:2px 4px}}
+.th td{{font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.4px;border-bottom:1px solid #000;padding-bottom:2px}}
+.sub td{{border-top:1px dashed #aaa;padding-top:3px;font-weight:700}}
+.tt td{{border-top:2px solid #000;padding-top:5px;font-weight:700;font-size:15px}}
+</style></head><body>
+{f'<div class="local">{cfg_nombre(cfg)}</div>' if cfg_nombre(cfg) else ""}
+<div class="titulo">{titulo}</div>
+<hr>
+<div class="sec">BARRA</div>
+<table>
+<tr class="th"><td>Producto</td><td class="c">Qty</td><td class="r">P.Unit</td><td class="r">Total</td></tr>
+{filas_bar}
+<tr class="sub"><td colspan="2">Subtotal BARRA</td><td></td><td class="r">{fmt(total_bar)}</td></tr>
+</table>
+<hr>
+<div class="sec">MESAS</div>
+<table>
+<tr class="th"><td>Mesa</td><td class="c">Hora</td><td>Pago</td><td class="r">Total</td></tr>
+{filas_mesas}
+<tr class="sub"><td colspan="3">Subtotal MESAS</td><td class="r">{fmt(total_mesas)}</td></tr>
+</table>
+<hr>
+<div class="sec">DELIVERY</div>
+<table>
+<tr class="th"><td>Cliente</td><td>Pago</td><td class="r">Total</td></tr>
+{filas_deliv}
+<tr class="sub"><td colspan="2">Subtotal DELIVERY</td><td class="r">{fmt(total_delivery)}</td></tr>
+</table>
+{historial_html}
+<hr>
+<table><tr class="tt"><td colspan="3">TOTAL GENERAL</td><td class="r">{fmt(total_gen)}</td></tr></table>
+<hr>
+<div class="c" style="font-size:10px">{datetime.now().strftime('%d/%m/%Y %H:%M')}</div><br>
+<script>window.onload=()=>{{window.print()}}</script>
+</body></html>"""
+    return html, 200, {"Content-Type": "text/html;charset=utf-8"}
+
+
+# ─── IMPRESIÓN ────────────────────────────────────────────────────────────────
+def get_config_dict():
+    return {r["clave"]: r["valor"] for r in q("SELECT clave,valor FROM config")}
+
+def cfg_nombre(cfg):
+    """Devuelve el nombre del local si mostrar_nombre está activo, o cadena vacía."""
+    if cfg.get("mostrar_nombre", "1") == "1":
+        return cfg.get("nombre_local", "Comedor & Bar")
+    return ""
+
+@app.get("/print/ticket/<int:oid>")
+@auth_required
+def print_ticket(oid):
+    orden = row_to_dict(qone("SELECT * FROM ordenes WHERE id=?", (oid,)))
+    if not orden: abort(404)
+    mesa  = row_to_dict(qone("SELECT * FROM mesas WHERE id=?", (orden["mesa_id"],)))
+    items = rows_to_list(q("SELECT * FROM orden_items WHERE orden_id=? ORDER BY created_at", (oid,)))
+    cfg   = get_config_dict()
+    sym   = cfg.get("moneda","$")
+
+    def fmt(n): return f"{sym}{float(n or 0):,.2f}"
+    def fdt(s):
+        if not s: return ""
+        try: d = datetime.fromisoformat(s); return d.strftime("%d/%m/%Y %H:%M")
+        except: return s
+
+    # Agrupar items iguales (mismo nombre + precio + nota)
+    merged = {}
+    for it in items:
+        key = (it["nombre_snapshot"], float(it["precio_snapshot"]), it.get("notas") or "")
+        if key in merged:
+            merged[key]["cantidad"] += int(it["cantidad"])
+        else:
+            merged[key] = {"nombre": it["nombre_snapshot"],
+                           "precio": float(it["precio_snapshot"]),
+                           "notas":  it.get("notas") or "",
+                           "cantidad": int(it["cantidad"])}
+
+    rows_html = ""
+    for it in merged.values():
+        tot  = it["cantidad"] * it["precio"]
+        nota = f'<span class="nota">({it["notas"]})</span>' if it["notas"] else ""
+        rows_html += f"<tr><td>{it['nombre']}{nota}</td><td class='c'>{it['cantidad']}</td><td class='r'>{fmt(tot)}</td></tr>"
+
+    desc_row = f"<tr><td colspan='2'>Descuento</td><td style='text-align:right'>-{fmt(orden['descuento'])}</td></tr>" if float(orden.get("descuento",0))>0 else ""
+    logo_src = cfg.get("logo_ticket") or cfg.get("logo") or ""
+    logo_tag = f'<img src="{logo_src}" style="max-height:60px;max-width:64mm;display:block;margin:0 auto 6px" alt="logo">' if logo_src else ""
+
+    html = f"""<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8"><title>Ticket #{oid}</title>
+<style>
+*{{margin:0;padding:0;box-sizing:border-box}}
+html{{display:flex;justify-content:center;min-height:100%;background:#e8e8e8}}
+body{{font-family:Arial,Helvetica,sans-serif;font-size:14px;width:80mm;padding:5mm;color:#000;background:#fff;-webkit-print-color-adjust:exact;print-color-adjust:exact}}
+@media print{{html{{display:block;background:#fff}}body{{margin:0}}}}
+.c{{text-align:center}}.r{{text-align:right}}.b{{font-weight:700}}
+.local{{font-size:18px;font-weight:700;letter-spacing:.5px}}
+.sub{{font-size:12px;color:#333;margin-top:2px}}
+.mesa{{font-size:15px;font-weight:700;margin:3px 0 1px}}
+.fecha{{font-size:12px;color:#444}}
+hr{{border:none;border-top:1.5px dashed #000;margin:5px 0}}
+table{{width:100%;border-collapse:collapse;margin:2px 0}}
+td{{padding:3px 0;font-size:13px;vertical-align:top}}
+td.r{{text-align:right;white-space:nowrap;padding-left:6px}}
+td.c{{text-align:center;white-space:nowrap;padding:3px 4px}}
+.th td{{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;border-bottom:1px solid #000;padding-bottom:3px}}
+.nota{{font-size:11px;color:#555;display:block;padding-left:8px}}
+.tt td{{border-top:2px solid #000;padding-top:5px;font-weight:700;font-size:17px}}
+.tt .r{{font-size:19px}}
+.pago{{font-size:13px;margin:2px 0}}.pie{{font-size:12px;margin-top:4px}}
+</style></head><body>
+{logo_tag}
+{f'<div class="c local">{cfg_nombre(cfg)}</div>' if cfg_nombre(cfg) else ""}
+{f'<div class="c sub">{cfg["direccion"]}</div>' if cfg.get("direccion") else ""}
+{f'<div class="c sub">Tel: {cfg["telefono"]}</div>' if cfg.get("telefono") else ""}
+<hr>
+<div class="c mesa">{mesa["nombre"]} &mdash; Ticket #{oid}</div>
+<div class="c fecha">{fdt(orden.get("cerrada_at") or datetime.now().isoformat())}</div>
+<hr>
+<table>
+<tr class="th"><td>Producto</td><td class="c">Ctd</td><td class="r">Total</td></tr>
+{rows_html}{desc_row}
+<tr class="tt"><td colspan="2">TOTAL</td><td class="r">{fmt(orden["total"])}</td></tr>
+</table>
+<hr>
+<div class="pago">Pago: <b>{orden.get("forma_pago","—")}</b></div>
+<hr>
+<div class="c pie">{cfg.get("ticket_pie","¡Gracias por su visita!")}</div><br>
+<script>window.onload=()=>{{window.print()}}</script></body></html>"""
+    return html, 200, {"Content-Type":"text/html;charset=utf-8"}
+
+@app.post("/api/ordenes/<int:oid>/imprimir-comanda")
+@auth_required
+def imprimir_comanda_escpos(oid):
+    todos = request.args.get("todos") == "1" or (request.json or {}).get("todos", False)
+    orden = row_to_dict(qone("SELECT * FROM ordenes WHERE id=?", (oid,)))
+    if not orden: return jsonify({"error": "Orden no encontrada"}), 404
+
+    mesa = row_to_dict(qone("SELECT nombre FROM mesas WHERE id=?", (orden["mesa_id"],)))
+
+    sql = """SELECT oi.*, COALESCE(c.sector,'cocina') AS sector
+             FROM orden_items oi
+             LEFT JOIN productos p ON p.id = oi.producto_id
+             LEFT JOIN categorias c ON c.id = p.categoria_id
+             WHERE oi.orden_id=?"""
+    if not todos:
+        sql += " AND oi.enviado_cocina=0"
+    sql += " ORDER BY oi.created_at"
+    items = rows_to_list(q(sql, (oid,)))
+
+    if not items:
+        return jsonify({"ok": True, "skipped": True})
+
+    cfg         = get_config_dict()
+    cocina_activa = cfg.get("cocina_activa", "1") == "1"
+    barra_activa  = cfg.get("barra_activa",  "1") == "1"
+    mesa_nombre   = (mesa["nombre"] if mesa else f"Orden #{oid}").upper()
+    hora          = datetime.now().strftime("%H:%M")
+    fecha_hora    = datetime.now().strftime("%d/%m/%Y %H:%M")
+
+    cocina_items = [it for it in items if it.get("sector", "cocina") == "cocina"]
+    barra_items  = [it for it in items if it.get("sector", "cocina") == "barra"]
+
+    def build_comanda(sector_items, label):
+        e = ESCPOS().init()
+        e.align(1)
+        e.bold(True).size(1, 1).text(f"★  {label}  ★\n").bold(False)
+        e.bold(True).size(2, 2).text(mesa_nombre + "\n").size(1, 1).bold(False)
+        e.text(f"#{oid}   {hora}\n")
+        e.text("================================\n")
+        e.align(0)
+        for it in sector_items:
+            e.bold(True).size(2, 2)
+            e.text(f"{it['cantidad']}x  {it['nombre_snapshot']}\n")
+            e.size(1, 1).bold(False)
+            if it.get("notas"):
+                e.text(f"    > {it['notas']}\n")
+        e.align(1)
+        e.text("================================\n")
+        e.text(fecha_hora + "\n")
+        e.feed(3).cut()
+        return e.build()
+
+    errors  = []
+    printed = 0
+
+    if cocina_activa and cocina_items:
+        try:
+            _enviar_impresora(build_comanda(cocina_items, "COCINA"), cfg)
+            printed += 1
+        except Exception as ex:
+            errors.append(f"Cocina: {ex}")
+
+    if barra_activa and barra_items:
+        try:
+            barra_cfg = dict(cfg)
+            if cfg.get("printer_ip_barra", "").strip():
+                barra_cfg["printer_ip"] = cfg["printer_ip_barra"]
+            if cfg.get("printer_nombre_barra", "").strip():
+                barra_cfg["printer_nombre"] = cfg["printer_nombre_barra"]
+            _enviar_impresora(build_comanda(barra_items, "BARRA"), barra_cfg)
+            printed += 1
+        except Exception as ex:
+            errors.append(f"Barra: {ex}")
+
+    if errors:
+        return jsonify({"error": "; ".join(errors)}), 500
+    if printed == 0:
+        return jsonify({"ok": True, "skipped": True})
+    return jsonify({"ok": True})
+
+
+@app.post("/api/ordenes/<int:oid>/imprimir-ticket")
+@auth_required
+def imprimir_ticket_escpos(oid):
+    orden = row_to_dict(qone("SELECT * FROM ordenes WHERE id=?", (oid,)))
+    if not orden: return jsonify({"error": "Orden no encontrada"}), 404
+
+    mesa  = row_to_dict(qone("SELECT nombre FROM mesas WHERE id=?", (orden["mesa_id"],)))
+    items = rows_to_list(q("SELECT * FROM orden_items WHERE orden_id=? ORDER BY created_at", (oid,)))
+    cfg   = get_config_dict()
+    sym   = cfg.get("moneda", "$")
+
+    def fmt(n): return f"{sym}{float(n or 0):,.2f}"
+
+    # Agrupar items iguales
+    merged = {}
+    for it in items:
+        key = (it["nombre_snapshot"], float(it["precio_snapshot"]), it.get("notas") or "")
+        if key in merged:
+            merged[key]["cantidad"] += int(it["cantidad"])
+        else:
+            merged[key] = {"nombre": it["nombre_snapshot"],
+                           "precio": float(it["precio_snapshot"]),
+                           "notas":  it.get("notas") or "",
+                           "cantidad": int(it["cantidad"])}
+
+    es_preticket = not orden.get("forma_pago")
+    mesa_nombre  = mesa["nombre"] if mesa else f"Orden #{oid}"
+    tipo_label   = "PRE-TICKET" if es_preticket else "TICKET"
+    fecha_hora   = ""
+    ts = orden.get("cerrada_at") or datetime.now().isoformat()
+    try:
+        fecha_hora = datetime.fromisoformat(ts).strftime("%d/%m/%Y %H:%M")
+    except Exception:
+        fecha_hora = datetime.now().strftime("%d/%m/%Y %H:%M")
+
+    e = ESCPOS().init()
+
+    # Logo
+    logo_ruta = cfg.get("logo_ticket") or cfg.get("logo") or ""
+    if logo_ruta:
+        logo_path = BASE_DIR / "public" / logo_ruta.lstrip("/")
+        if logo_path.exists():
+            e.image_raster(str(logo_path), max_w=200, center=True)
+
+    # Encabezado
+    e.align(1)
+    if cfg_nombre(cfg): e.bold(True).size(1, 2).text(cfg_nombre(cfg) + "\n").size(1, 1).bold(False)
+    if cfg.get("direccion"):
+        e.text(cfg["direccion"] + "\n")
+    if cfg.get("telefono"):
+        e.text("Tel: " + cfg["telefono"] + "\n")
+    e.text("------------------------------------------\n")
+    e.bold(True).text(f"{mesa_nombre}  --  {tipo_label} #{oid}\n").bold(False)
+    e.text(fecha_hora + "\n")
+    e.text("------------------------------------------\n")
+
+    # Items
+    LINE_W = 42
+    def ticket_row(left, right, width=LINE_W):
+        max_left = width - len(right) - 1
+        if len(left) > max_left:
+            left = left[:max_left - 1] + "."
+        return left + " " * max(1, width - len(left) - len(right)) + right + "\n"
+
+    e.align(0)
+    for it in merged.values():
+        tot = it["cantidad"] * it["precio"]
+        e.text(ticket_row(f"{it['cantidad']}x {it['nombre']}", fmt(tot)))
+        if it["notas"]:
+            e.text(f"   > {it['notas']}\n")
+
+    # Descuento
+    desc = float(orden.get("descuento") or 0)
+    if desc > 0:
+        e.text("-" * LINE_W + "\n")
+        e.text(ticket_row("Descuento", f"-{fmt(desc)}"))
+
+    # Total
+    e.align(1)
+    e.text("==========================================\n")
+    e.bold(True).size(1, 2).text(f"TOTAL  {fmt(orden['total'])}\n").size(1, 1).bold(False)
+    e.text("==========================================\n")
+
+    # Pago
+    if not es_preticket:
+        e.text(f"Pago: {orden.get('forma_pago', '').upper()}\n")
+        e.text("------------------------------------------\n")
+
+    # Pie
+    pie = cfg.get("ticket_pie", "¡Gracias por su visita!")
+    if pie:
+        e.text(pie + "\n")
+
+    e.feed(3).cut()
+
+    try:
+        _enviar_impresora(e.build(), cfg)
+        return jsonify({"ok": True})
+    except Exception as ex:
+        return jsonify({"error": str(ex)}), 500
+
+
+@app.get("/print/comanda/<int:oid>")
+@auth_required
+def print_comanda(oid):
+    orden = row_to_dict(qone("SELECT * FROM ordenes WHERE id=?", (oid,)))
+    if not orden: abort(404)
+    mesa  = row_to_dict(qone("SELECT nombre FROM mesas WHERE id=?", (orden["mesa_id"],)))
+    sql   = "SELECT * FROM orden_items WHERE orden_id=? AND enviado_cocina=0 ORDER BY created_at" \
+            if request.args.get("todos") != "1" else \
+            "SELECT * FROM orden_items WHERE orden_id=? ORDER BY created_at"
+    items = rows_to_list(q(sql, (oid,)))
+    hora  = datetime.now().strftime("%H:%M")
+
+    rows_html = "".join(
+        f'<div class="item"><span class="ctd">{it["cantidad"]}x</span> {it["nombre_snapshot"]}'
+        f'{"<div class=nota>→ "+it["notas"]+"</div>" if it.get("notas") else ""}</div>'
+        for it in items
+    ) or '<div style="text-align:center">Sin items pendientes</div>'
+
+    html = f"""<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8"><title>Comanda</title>
+<style>*{{margin:0;padding:0;box-sizing:border-box}}body{{font-family:'Courier New',monospace;font-size:13px;width:80mm;padding:4mm;color:#000;background:#fff}}
+.c{{text-align:center}}.b{{font-weight:bold}}.xl{{font-size:22px}}hr{{border:none;border-top:2px solid #000;margin:5px 0}}
+.item{{margin:3px 0}}.nota{{font-size:11px;margin-left:12px}}.ctd{{font-size:18px;font-weight:bold}}</style></head><body>
+<div class="c b">─── COMANDA ───</div>
+<div class="c xl b">{mesa["nombre"]}</div>
+<div class="c b">{hora} — #{oid}</div><hr>{rows_html}<hr>
+<script>window.onload=()=>{{window.print()}}</script></body></html>"""
+    return html, 200, {"Content-Type":"text/html;charset=utf-8"}
+
+# ─── Serve SPA ────────────────────────────────────────────────────────────────
+@app.route("/", defaults={"path": ""})
+@app.route("/<path:path>")
+def spa(path):
+    full = Path(app.static_folder) / path
+    if path and full.exists():
+        return send_from_directory(app.static_folder, path)
+    return send_from_directory(app.static_folder, "index.html")
+
+# ─── Arrancar ─────────────────────────────────────────────────────────────────
+if __name__ == "__main__":
+    init_db()
+    port = int(os.environ.get("CB_PORT", 3000))
+
+    if getattr(sys, 'frozen', False):
+        # Abrir el navegador automáticamente al iniciar el exe
+        import threading, webbrowser
+        def _abrir_browser():
+            time.sleep(1.8)
+            webbrowser.open(f"http://localhost:{port}")
+        threading.Thread(target=_abrir_browser, daemon=True).start()
+    else:
+        print(f"\n  Comedor-Bar  ->  http://localhost:{port}")
+        print("   admin/admin123  |  caja/caja123  |  mozo/mozo123\n")
+
+    app.run(host="0.0.0.0", port=port, debug=False, use_reloader=False)

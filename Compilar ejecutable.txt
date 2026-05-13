@@ -1,0 +1,30 @@
+## Cómo funciona
+
+### Para compilar el exe (lo hacés vos una vez):
+1. Corré `instalar.ps1` como siempre (solo en tu máquina de desarrollo)
+2. Doble clic en **`build.bat`** → tarda 3-6 min, crea `dist\ComerdorBar\`
+
+### Para el cliente (sin Python):
+- Copiá la carpeta `dist\ComerdorBar\` donde quieran (escritorio, servidor, etc.)
+- Doble clic en `ComerdorBar.exe` → arranca el servidor y abre el navegador solo
+
+---
+
+## Qué cambios hizo en `app.py`
+
+**Detección automática de modo exe:**
+- Si corre como `.exe` → `BASE_DIR` apunta a la carpeta del exe (escribible)
+- Al primer inicio copia `public/` desde el bundle al disco (preservando logos e imágenes de productos subidas)
+- Si hay una **nueva versión** del exe, actualiza los JS/CSS pero **no toca las imágenes del usuario**
+- Los logs van a `server.log` (no hay consola en el exe)
+- El browser se abre automáticamente
+
+**Estructura de `dist\ComerdorBar\`:**
+```
+ComerdorBar.exe       ← doble clic para iniciar
+_internal\            ← Python + librerías (no tocar)
+public\               ← se crea en primer inicio (HTML/JS/imágenes)
+db\                   ← base de datos SQLite
+backups\              ← backups de cierre de caja
+server.log            ← log de errores
+```

@@ -1,0 +1,43 @@
+# Base de datos y backups (datos del cliente — NUNCA subir)
+db/comedorbar.db
+db/comedor.db
+db/backups/
+backups/
+
+# Imágenes subidas por el usuario
+public/img/productos/
+public/img/logos/
+
+# Archivos temporales del actualizador
+_restart.bat
+actualizacion_*.zip
+
+# Archivos de cliente (datos/accesos directos/íconos)
+*.xlsx
+*.xls
+*.lnk
+*.ico
+
+# Uploads del usuario
+uploads/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.egg-info/
+dist/
+build/
+.env
+venv/
+env/
+
+# Logs
+*.log
+server.log
+
+# Sistema
+.DS_Store
+Thumbs.db
+desktop.ini

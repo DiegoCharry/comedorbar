@@ -1,0 +1,117 @@
+/* ui.js — helpers reutilizables */
+
+const UI = {
+  /* ── Toast ─────────────────────────────────────── */
+  toast(msg, type = 'ok', ms = 3000) {
+    const el = document.createElement('div');
+    el.className = `toast${type === 'error' ? ' error' : type === 'warn' ? ' warn' : ''}`;
+    el.textContent = msg;
+    document.getElementById('toast-container').appendChild(el);
+    setTimeout(() => el.remove(), ms);
+  },
+
+  /* ── Modal ─────────────────────────────────────── */
+  _modals: [],
+  modal({ title, body, footer, size = 'modal-md', onClose } = {}) {
+    const overlay = document.createElement('div');
+    overlay.className = 'modal-overlay';
+
+    const closeBtn = `<button class="modal-close btn btn-icon" onclick="UI.closeModal(this)">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+    </button>`;
+
+    overlay.innerHTML = `
+    <div class="modal ${size}">
+      ${title !== undefined ? `<div class="modal-header"><div class="modal-title">${title}</div>${closeBtn}</div>` : ''}
+      <div class="modal-body">${body || ''}</div>
+      ${footer ? `<div class="modal-footer">${footer}</div>` : ''}
+    </div>`;
+
+    document.body.appendChild(overlay);
+    overlay._onClose = onClose;
+    this._modals.push(overlay);
+    overlay.addEventListener('click', e => { if (e.target === overlay) this.closeModal(overlay); });
+    return overlay;
+  },
+
+  closeModal(ref) {
+    const overlay = ref instanceof HTMLElement && ref.classList.contains('modal-overlay')
+      ? ref
+      : ref?.closest?.('.modal-overlay') || this._modals[this._modals.length - 1];
+    if (!overlay) return;
+    overlay.classList.add('closing');
+    overlay._onClose?.();
+    setTimeout(() => { overlay.remove(); this._modals = this._modals.filter(m => m !== overlay); }, 150);
+  },
+
+  closeAllModals() { [...this._modals].forEach(m => this.closeModal(m)); },
+
+  /* ── Confirm ────────────────────────────────────── */
+  confirm(msg, action) {
+    const ov = this.modal({
+      title: 'Confirmar',
+      size: 'modal-sm',
+      body: `<p style="color:var(--text2)">${msg}</p>`,
+      footer: `<button class="btn btn-ghost" onclick="UI.closeModal(this)">Cancelar</button>
+               <button class="btn btn-danger" id="_confirm_btn">Confirmar</button>`
+    });
+    ov.querySelector('#_confirm_btn').onclick = () => { this.closeModal(ov); action(); };
+  },
+
+  /* ── Formato moneda ─────────────────────────────── */
+  money(n, sym = '$') { return `${sym}${parseFloat(n || 0).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`; },
+
+  /* ── Formato fecha/hora ─────────────────────────── */
+  fmtTime(iso) {
+    if (!iso) return '—';
+    const d = new Date(iso);
+    return d.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' });
+  },
+  fmtDate(iso) {
+    if (!iso) return '—';
+    return new Date(iso).toLocaleDateString('es-AR');
+  },
+  fmtDateTime(iso) { return iso ? `${this.fmtDate(iso)} ${this.fmtTime(iso)}` : '—'; },
+  elapsed(iso) {
+    if (!iso) return '';
+    const mins = Math.floor((Date.now() - new Date(iso)) / 60000);
+    if (mins < 60) return `${mins}m`;
+    return `${Math.floor(mins/60)}h ${mins%60}m`;
+  },
+
+  /* ── Reloj ──────────────────────────────────────── */
+  startClock() {
+    const el = document.getElementById('clock');
+    if (!el) return;
+    const tick = () => {
+      const n = new Date();
+      el.textContent = n.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    };
+    tick();
+    setInterval(tick, 1000);
+  },
+
+  /* ── Spinner ─────────────────────────────────────── */
+  spin() { return '<span class="spinner"></span>'; },
+
+  /* ── Icono SVG inline ───────────────────────────── */
+  icons: {
+    plus:    `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`,
+    print:   `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 01-2-2v-5a2 2 0 012-2h16a2 2 0 012 2v5a2 2 0 01-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>`,
+    send:    `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>`,
+    trash:   `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4h6v2"/></svg>`,
+    edit:    `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>`,
+    check:   `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>`,
+    reload:  `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 11-2.12-9.36L23 10"/></svg>`,
+    cash:    `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="1" y="4" width="22" height="16" rx="2"/><line x1="1" y1="10" x2="23" y2="10"/></svg>`,
+  }
+};
+
+/* ── Impresión ──────────────────────────────────────────── */
+function printWindow(url) {
+  const token = API.getToken();
+  const sep   = url.includes('?') ? '&' : '?';
+  const full  = token ? `${url}${sep}token=${encodeURIComponent(token)}` : url;
+  const w     = window.open(full, '_blank', 'width=400,height=600,toolbar=0,menubar=0');
+  w?.addEventListener('load', () => { w.focus(); w.print(); });
+}

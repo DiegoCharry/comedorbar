@@ -1,0 +1,137 @@
+/* bar.js — Comandas rápidas de bar */
+
+const BAR_FILTER_KEY = 'bar_cats_activas';
+
+Pages.bar = async function() {
+  const content = document.getElementById('content');
+  const hdrAct  = document.getElementById('header-actions');
+  hdrAct.innerHTML = '';
+
+  if (!App.cajaAbierta()) return Pages._cajaCerrada(content, hdrAct);
+
+  content.innerHTML = `<div class="spinner" style="margin:40px auto;display:block"></div>`;
+
+  try {
+    const [productos, cats] = await Promise.all([
+      API.get('/api/productos'),
+      API.get('/api/productos/categorias'),
+    ]);
+    Pages.bar._productos = productos;
+    Pages.bar._cats      = cats;
+
+    // Restaurar selección guardada; por defecto todas activas
+    const guardadas = Pages.bar._loadFiltro();
+    Pages.bar._catsActivas = guardadas !== null
+      ? new Set(guardadas)
+      : new Set(cats.map(c => c.id));
+
+    Pages.bar._render();
+  } catch(e) {
+    content.innerHTML = `<div class="empty-state"><p class="text-red">${e.message}</p></div>`;
+  }
+};
+
+Pages.bar._productos   = [];
+Pages.bar._cats        = [];
+Pages.bar._catsActivas = new Set();
+
+Pages.bar._loadFiltro = function() {
+  try {
+    const raw = localStorage.getItem(BAR_FILTER_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch { return null; }
+};
+
+Pages.bar._saveFiltro = function() {
+  localStorage.setItem(BAR_FILTER_KEY, JSON.stringify([...Pages.bar._catsActivas]));
+};
+
+Pages.bar._toggleCat = function(catId) {
+  if (Pages.bar._catsActivas.has(catId)) {
+    if (Pages.bar._catsActivas.size > 1)          // al menos una activa
+      Pages.bar._catsActivas.delete(catId);
+  } else {
+    Pages.bar._catsActivas.add(catId);
+  }
+  Pages.bar._saveFiltro();
+  Pages.bar._render();
+};
+
+Pages.bar._render = function() {
+  const content    = document.getElementById('content');
+  const sym        = App.config().moneda || '$';
+  const catsActivas = Pages.bar._catsActivas;
+
+  /* ── Filtro de categorías (toggle chips) ─────────────────── */
+  const filterHtml = Pages.bar._cats.map(c => {
+    const on = catsActivas.has(c.id);
+    return `<button class="bar-filter-chip ${on ? 'active' : ''}"
+      style="${on ? `background:${c.color};border-color:${c.color};color:#fff` : ''}"
+      onclick="Pages.bar._toggleCat(${c.id})">${c.nombre}</button>`;
+  }).join('');
+
+  /* ── Productos agrupados por categoría activa ────────────── */
+  const catsOrdenadas = Pages.bar._cats.filter(c => catsActivas.has(c.id));
+  let productosHtml = '';
+
+  catsOrdenadas.forEach((cat, idx) => {
+    const prods = Pages.bar._productos.filter(p => p.categoria_id == cat.id);
+    if (!prods.length) return;
+
+    const separador = idx > 0
+      ? `<div class="bar-sep"><span style="background:${cat.color}">${cat.nombre}</span></div>`
+      : `<div class="bar-sep bar-sep-first"><span style="background:${cat.color}">${cat.nombre}</span></div>`;
+
+    const btns = prods.map(p => `
+      <div class="bar-btn" id="bar-btn-${p.id}" onclick="Pages.bar._imprimir(${p.id})">
+        ${p.imagen ? `<img class="bar-btn-img" src="${p.imagen}" alt="${p.nombre}" loading="lazy" onerror="this.style.display='none'">` : ''}
+        <span class="bar-btn-cat" style="background:${p.categoria_color||'#555'}">${p.categoria_nombre||''}</span>
+        <span class="bar-btn-name">${p.nombre}</span>
+        ${p.descripcion ? `<span class="bar-btn-desc">${p.descripcion}</span>` : ''}
+        <span class="bar-btn-price">${sym}${parseInt(p.precio).toLocaleString('es-AR')}</span>
+      </div>`).join('');
+
+    productosHtml += separador + btns;
+  });
+
+  if (!productosHtml) {
+    productosHtml = `<div class="empty-state" style="grid-column:1/-1"><p class="text-muted">Sin productos en las categorías seleccionadas</p></div>`;
+  }
+
+  content.innerHTML = `
+    <div class="bar-filter-row">${filterHtml}</div>
+    <div class="bar-grid">${productosHtml}</div>`;
+};
+
+Pages.bar._imprimir = async function(pid) {
+  if (!App.cajaAbierta()) {
+    UI.toast('La caja está cerrada. No se puede emitir comandas.', 'warn');
+    return;
+  }
+
+  const btn = document.getElementById(`bar-btn-${pid}`);
+  if (!btn || btn.dataset.printing) return;
+
+  btn.dataset.printing = '1';
+  btn.classList.add('printing');
+  const orig = btn.querySelector('.bar-btn-name').textContent;
+
+  try {
+    await API.post('/api/bar/imprimir', { producto_id: pid });
+    btn.querySelector('.bar-btn-name').textContent = '✓ Impreso';
+    setTimeout(() => {
+      btn.querySelector('.bar-btn-name').textContent = orig;
+      btn.classList.remove('printing');
+      delete btn.dataset.printing;
+    }, 1200);
+  } catch(e) {
+    UI.toast(e.message, 'error');
+    btn.classList.remove('printing');
+    delete btn.dataset.printing;
+  }
+};
+
+Pages.bar._filtrar = function(catId) {
+  Pages.bar._catActiva = catId;
+  Pages.bar._render();
+};

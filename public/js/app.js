@@ -1,0 +1,363 @@
+/* app.js — router, login, estado global */
+
+const App = (() => {
+  let _user         = null;
+  let _page         = 'mesas';
+  let _config       = {};
+  let _pollTimer    = null;
+  let _cajaAbierta  = true;
+
+  /* ── Tema día / noche ──────────────────────────── */
+  const _iconSun  = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>`;
+  const _iconMoon = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`;
+
+  function _applyTheme(theme) {
+    document.documentElement.setAttribute('data-theme', theme);
+    const btn = document.getElementById('theme-btn');
+    if (btn) {
+      btn.innerHTML      = theme === 'dark' ? _iconSun : _iconMoon;
+      btn.title          = theme === 'dark' ? 'Modo día' : 'Modo noche';
+    }
+  }
+
+  function initTheme() {
+    const saved = localStorage.getItem('cb_theme') || 'dark';
+    _applyTheme(saved);
+  }
+
+  function toggleTheme() {
+    const current = document.documentElement.getAttribute('data-theme') || 'dark';
+    const next    = current === 'dark' ? 'light' : 'dark';
+    localStorage.setItem('cb_theme', next);
+    _applyTheme(next);
+  }
+
+  /* ── Arrancar ──────────────────────────────────── */
+  async function init() {
+    initTheme();
+    const stored = localStorage.getItem('cb_user');
+    if (stored && API.getToken()) {
+      _user = JSON.parse(stored);
+      await loadConfig();
+      await checkCaja();
+      showApp();
+    } else {
+      showLogin();
+    }
+
+    document.getElementById('login-form').addEventListener('submit', async e => {
+      e.preventDefault();
+      const username = document.getElementById('l-user').value.trim();
+      const password = document.getElementById('l-pass').value;
+      const errEl    = document.getElementById('login-error');
+      errEl.style.display = 'none';
+      try {
+        const data = await API.post('/api/auth/login', { username, password });
+        API.setToken(data.token);
+        _user = data.user;
+        localStorage.setItem('cb_user', JSON.stringify(_user));
+        await loadConfig();
+        await checkCaja();
+        showApp();
+      } catch(err) {
+        errEl.textContent = err.message;
+        errEl.style.display = 'block';
+      }
+    });
+  }
+
+  async function loadConfig() {
+    try { _config = await API.get('/api/config'); } catch {}
+    applyConfig();
+  }
+
+  async function checkCaja() {
+    try {
+      const r = await API.get('/api/caja/estado');
+      _cajaAbierta = r.abierta;
+    } catch {}
+  }
+
+  function applyConfig() {
+    const name       = _config.nombre_local || 'Comedor & Bar';
+    const mostrar    = _config.mostrar_nombre !== '0';
+    const displayName = mostrar ? name : '';
+    document.title = name;  // título de la pestaña siempre muestra el nombre
+    document.getElementById('sidebar-local-name').textContent  = displayName;
+    document.getElementById('sidebar-local-name').style.display = mostrar ? '' : 'none';
+    document.getElementById('login-local-name').textContent    = displayName;
+    document.getElementById('login-local-name').style.display  = mostrar ? '' : 'none';
+
+    // Logo sidebar
+    const sw = document.getElementById('sidebar-logo-wrap');
+    const lw = document.getElementById('login-logo-img');
+    if (_config.logo) {
+      sw.innerHTML = `<img src="${_config.logo}" style="width:100%;height:auto;max-height:160px;object-fit:contain;display:block;margin-bottom:6px">`;
+      lw.innerHTML = `<img src="${_config.logo}" style="height:56px;width:auto;object-fit:contain;margin-bottom:8px">`;
+    }
+  }
+
+  /* ── Login / App ───────────────────────────────── */
+  function showLogin() {
+    document.getElementById('login-screen').style.display = 'flex';
+    document.getElementById('app').style.display = 'none';
+  }
+
+  function showApp() {
+    document.getElementById('login-screen').style.display = 'none';
+    document.getElementById('app').style.display = 'flex';
+
+    // Usuario en sidebar
+    document.getElementById('user-name').textContent   = _user.nombre;
+    document.getElementById('user-role').textContent   = { admin:'Administrador', caja:'Cajero', mesero:'Mesero' }[_user.rol];
+    document.getElementById('user-avatar').textContent = _user.nombre[0].toUpperCase();
+
+    // Permisos de menú (sidebar)
+    document.querySelectorAll('.admin-only').forEach(el => {
+      el.style.display = _user.rol === 'admin' ? '' : 'none';
+    });
+    if (_user.rol === 'mesero') {
+      document.getElementById('nav-section-admin').style.display = 'none';
+      document.querySelectorAll('[data-page="caja"],[data-page="gastos"],[data-page="reporte"],[data-page="delivery"]').forEach(el => el.style.display = 'none');
+      // Ocultar items del nav móvil restringidos a mesero
+      document.querySelectorAll('.mnav-no-mesero').forEach(el => el.style.display = 'none');
+    }
+
+    // Navegación sidebar
+    document.querySelectorAll('.nav-item[data-page]').forEach(el => {
+      el.addEventListener('click', () => navigate(el.dataset.page));
+    });
+
+    // Navegación mobile nav
+    document.querySelectorAll('#mobile-nav .mnav-item[data-page]').forEach(el => {
+      el.addEventListener('click', () => navigate(el.dataset.page));
+    });
+
+    UI.startClock();
+    navigate('mesas');
+    startPoll();
+    ActivityLog.init();
+  }
+
+  function logout() {
+    API.post('/api/auth/logout').catch(() => {});
+    API.setToken('');
+    localStorage.removeItem('cb_token');
+    localStorage.removeItem('cb_user');
+    _user = null;
+    stopPoll();
+    showLogin();
+  }
+
+  /* ── Navegación ────────────────────────────────── */
+  async function navigate(page) {
+    _page = page;
+
+    // Sidebar activo
+    document.querySelectorAll('.nav-item').forEach(el => el.classList.toggle('active', el.dataset.page === page));
+
+    // Mobile nav activo (solo botones con data-page, no el "Más")
+    document.querySelectorAll('#mobile-nav .mnav-item[data-page]').forEach(el => {
+      el.classList.toggle('active', el.dataset.page === page);
+    });
+    // Si la página activa no es ninguno de los tabs, quitar el active del botón Más también
+    const mnavMore = document.getElementById('mnav-more');
+    if (mnavMore) mnavMore.classList.remove('active');
+
+    const titles = { mesas:'Mesas', reservas:'Reservas', bar:'Barra', delivery:'Delivery', caja:'Caja del Día', gastos:'Gastos', reporte:'Reporte', productos:'Productos & Menú', config:'Configuración' };
+    document.getElementById('page-title').textContent = titles[page] || page;
+    document.getElementById('header-actions').innerHTML = '';
+
+    // Restaurar overflow/padding de #content al navegar
+    const contentEl = document.getElementById('content');
+    contentEl.style.overflow = '';
+    contentEl.style.padding  = '';
+
+    // Refrescar estado de caja antes de renderizar (evita que páginas
+    // muestren contenido si la caja fue cerrada desde otra sesión o tras un reload)
+    await checkCaja();
+
+    const pages = { mesas: Pages.mesas, reservas: Pages.reservas, bar: Pages.bar, delivery: Pages.delivery, caja: Pages.caja, gastos: Pages.gastos, reporte: Pages.reporte, productos: Pages.productos, config: Pages.config };
+    const render = pages[page];
+    if (render) render();
+    else document.getElementById('content').innerHTML = `<div class="empty-state"><div class="empty-icon">🚧</div><p>En construcción</p></div>`;
+  }
+
+  /* ── Polling ────────────────────────────────────── */
+  const _alertedDelivery = new Set();
+
+  async function _checkDeliveryAlerts() {
+    try {
+      const pedidos = await API.get('/api/delivery');
+      const pendientes = pedidos.filter(p => p.estado === 'pendiente');
+      const now = new Date();
+
+      let badge = 0;
+      for (const p of pendientes) {
+        badge++;
+        const [h, m] = (p.hora_entrega || '00:00').split(':').map(Number);
+        const eta  = new Date(); eta.setHours(h, m, 0, 0);
+        const diff = Math.round((eta - now) / 60000);
+
+        const k30 = `${p.id}-30`;
+        const k0  = `${p.id}-0`;
+
+        if (diff <= 30 && diff > 3 && !_alertedDelivery.has(k30)) {
+          _alertedDelivery.add(k30);
+          UI.toast(`🛵 Delivery #${p.id} (${p.nombre}) en ${diff} min`, 'warn', 8000);
+        }
+        if (diff <= 3 && diff >= -20 && !_alertedDelivery.has(k0)) {
+          _alertedDelivery.add(k0);
+          UI.toast(`🛵 ¡Delivery #${p.id} (${p.nombre}) ahora!`, 'warn', 10000);
+        }
+      }
+
+      // Badge sidebar
+      const badgeEl = document.getElementById('badge-delivery');
+      if (badgeEl) {
+        if (badge > 0) { badgeEl.textContent = badge; badgeEl.classList.remove('hidden'); }
+        else badgeEl.classList.add('hidden');
+      }
+      // Badge mobile nav
+      const pipDv = document.getElementById('mnav-pip-delivery');
+      if (pipDv) {
+        if (badge > 0) { pipDv.textContent = badge; pipDv.classList.remove('hidden'); }
+        else pipDv.classList.add('hidden');
+      }
+    } catch {}
+  }
+
+  function _updateMesasBadge(abiertas) {
+    // Sidebar badge
+    const badge = document.getElementById('badge-mesas');
+    if (badge) {
+      if (abiertas > 0) { badge.textContent = abiertas; badge.classList.remove('hidden'); }
+      else badge.classList.add('hidden');
+    }
+    // Mobile nav pip
+    const pip = document.getElementById('mnav-pip-mesas');
+    if (pip) {
+      if (abiertas > 0) { pip.textContent = abiertas; pip.classList.remove('hidden'); }
+      else pip.classList.add('hidden');
+    }
+  }
+
+  function startPoll() {
+    _pollTimer = setInterval(async () => {
+      await checkCaja();
+
+      if (_page === 'mesas') {
+        try {
+          const hoy = new Date().toLocaleDateString('sv');
+          const [mesas, reservas, delivery] = await Promise.all([
+            API.get('/api/mesas'),
+            API.get(`/api/reservas?fecha=${hoy}`).catch(() => []),
+            API.get('/api/delivery').catch(() => [])
+          ]);
+
+          // Preservar zona activa antes de re-render
+          const activeZona = document.querySelector('.zona-tab.active')?.dataset?.zona || 'todas';
+
+          Pages.mesas._mesas    = mesas;
+          Pages.mesas._reservas = reservas;
+          Pages.mesas._render(mesas, reservas, delivery);
+
+          // Re-aplicar filtro de zona
+          if (activeZona !== 'todas') {
+            const tab = document.querySelector(`.zona-tab[data-zona="${activeZona}"]`);
+            if (tab) window.filterZona(tab, activeZona);
+          }
+
+          _updateMesasBadge(mesas.filter(m => m.orden_id).length);
+        } catch {}
+      } else {
+        // Cuando no estamos en mesas, igual actualizamos el badge
+        try {
+          const mesas = await API.get('/api/mesas');
+          _updateMesasBadge(mesas.filter(m => m.orden_id).length);
+        } catch {}
+      }
+    }, 15000);
+
+    // Alertas de delivery cada 60 segundos
+    _checkDeliveryAlerts();
+    setInterval(_checkDeliveryAlerts, 60000);
+  }
+
+  function stopPoll() { clearInterval(_pollTimer); }
+
+  /* ── Getters ────────────────────────────────────── */
+  function user()              { return _user; }
+  function config()            { return _config; }
+  function reloadConfig()      { return loadConfig(); }
+  function cajaAbierta()       { return _cajaAbierta; }
+  function setCajaAbierta(v)   { _cajaAbierta = v; }
+
+  function shutdown() {
+    UI.confirm('¿Apagar el sistema? Se cerrará el servidor.', async () => {
+      try {
+        await API.post('/api/shutdown');
+      } catch {}
+      document.body.innerHTML = `
+        <div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:100vh;gap:16px;background:var(--bg)">
+          <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="var(--red)" stroke-width="1.5"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
+          <p style="color:var(--text2);font-size:16px">Sistema apagado. Podés cerrar esta ventana.</p>
+        </div>`;
+    });
+  }
+
+  function setActivePage(page) { _page = page; }
+
+  return { init, logout, navigate, setActivePage, toggleTheme, user, config, reloadConfig, cajaAbierta, setCajaAbierta, checkCaja, shutdown };
+})();
+
+document.addEventListener('DOMContentLoaded', () => App.init());
+
+/* ── Mobile Nav: menú "Más" ─────────────────────────────── */
+const MobileNav = {
+  more() {
+    const rol = App.user().rol;
+    const items = [
+      { page:'mesas',     label:'Mesas',      icon:'🪑' },
+      { page:'reservas',  label:'Reservas',   icon:'📅' },
+      { page:'bar',       label:'Barra',      icon:'🍺' },
+      ...(rol !== 'mesero' ? [
+        { page:'delivery',  label:'Delivery',   icon:'🛵' },
+        { page:'caja',      label:'Caja',       icon:'💳' },
+        { page:'gastos',    label:'Gastos',     icon:'💸' },
+        { page:'reporte',   label:'Reporte',    icon:'📊' },
+      ] : []),
+      ...(rol === 'admin' ? [
+        { page:'productos', label:'Productos',  icon:'🛒' },
+        { page:'config',    label:'Config',     icon:'⚙️' },
+      ] : []),
+    ];
+    UI.modal({
+      title: 'Ir a…', size: 'modal-sm',
+      body: `<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;padding-bottom:4px">
+        ${items.map(i => `
+          <button onclick="UI.closeAllModals();App.navigate('${i.page}')"
+            style="display:flex;flex-direction:column;align-items:center;gap:8px;padding:16px 8px;
+                   background:var(--bg3);border:1.5px solid var(--border);border-radius:var(--radius-lg);
+                   cursor:pointer;font-family:var(--font);transition:border-color .15s"
+            onmouseenter="this.style.borderColor='var(--amber)'"
+            onmouseleave="this.style.borderColor='var(--border)'">
+            <span style="font-size:26px;line-height:1">${i.icon}</span>
+            <span style="font-size:12px;font-weight:600;color:var(--text2)">${i.label}</span>
+          </button>`).join('')}
+      </div>`
+    });
+  }
+};
+
+/* Helper compartido: pantalla de caja cerrada */
+Pages._cajaCerrada = function(content, hdrAct) {
+  if (hdrAct) hdrAct.innerHTML = '';
+  content.innerHTML = `
+    <div class="empty-state" style="padding-top:80px">
+      <div style="font-size:56px;margin-bottom:12px">🔒</div>
+      <h3 style="margin-bottom:8px">Caja cerrada</h3>
+      <p style="color:var(--text3);margin-bottom:24px">Reabrí la caja para comenzar a operar.</p>
+      <button class="btn btn-primary" onclick="App.navigate('caja')">Ir a Caja</button>
+    </div>`;
+};
