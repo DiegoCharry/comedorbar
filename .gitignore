@@ -12,6 +12,9 @@ public/img/logos/
 _restart.bat
 actualizacion_*.zip
 
+# Herramientas solo para el desarrollador (no distribuir a clientes)
+Publicar version.bat
+
 # Archivos de cliente (datos/accesos directos/íconos)
 *.xlsx
 *.xls
