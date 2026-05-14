@@ -100,6 +100,10 @@ Pages.mesas._renderCard = function(m, sym, adminMode, reserva) {
 
 Pages.mesas._render = function(mesas, reservas, delivery) {
   const content   = document.getElementById('content');
+  if (!App.cajaAbierta()) {
+    Pages._cajaCerrada(content, document.getElementById('header-actions'));
+    return;
+  }
   const sym       = App.config().moneda || '$';
   const adminMode = Pages.mesas._adminMode;
   const zonas     = [...new Set(mesas.map(m => m.zona))];
