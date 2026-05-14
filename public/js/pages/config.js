@@ -193,7 +193,7 @@ Pages.config = async function() {
         ${_secHdr('categorias', 'Categorías de Productos', '<button class="btn btn-primary btn-sm" onclick="Pages.config._nuevaCat()">+ Categoría</button>')}
           <div class="table-wrap">
             <table>
-              <thead><tr><th>Nombre</th><th>Color</th><th>Orden</th><th>Sector</th><th></th></tr></thead>
+              <thead><tr><th>Nombre</th><th style="text-align:center">Color</th><th style="text-align:center">Orden</th><th style="text-align:center">Sector</th><th></th></tr></thead>
               <tbody id="cats-tbody">${Pages.config._renderCats(cats)}</tbody>
             </table>
           </div>
@@ -229,7 +229,7 @@ Pages.config = async function() {
 
       <!-- ── Carta QR ───────────────────────────────────── -->
       <div class="card mb-16">
-        ${_secHdr('qr', '📱 Carta digital (QR)')}
+        ${_secHdr('qr', 'Carta digital (QR)')}
           <p style="font-size:13px;color:var(--text2);margin-bottom:14px;line-height:1.5">
             URL pública sin contraseña. Compartila por WhatsApp o imprimí el QR.
           </p>
@@ -254,7 +254,7 @@ Pages.config = async function() {
 
       <!-- ── Sistema ────────────────────────────────────── -->
       <div class="card mb-16">
-        ${_secHdr('sistema', '⚙️ Sistema')}
+        ${_secHdr('sistema', 'Sistema')}
           <p style="font-size:13px;color:var(--text2);margin-bottom:14px;line-height:1.5">
             Acceso directo en el escritorio para abrir el sistema con doble clic.
           </p>
@@ -311,14 +311,14 @@ Pages.config._renderCats = function(cats) {
   return cats.map(c => `
     <tr>
       <td style="font-weight:600">${c.nombre}</td>
-      <td>
-        <div style="display:flex;align-items:center;gap:8px">
+      <td style="text-align:center">
+        <div style="display:inline-flex;align-items:center;gap:8px">
           <span style="width:14px;height:14px;border-radius:50%;background:${c.color};display:inline-block;flex-shrink:0"></span>
           <span class="text-muted text-sm font-mono">${c.color}</span>
         </div>
       </td>
-      <td class="text-muted">${c.orden}</td>
-      <td>${sectorBadge(c.sector)}</td>
+      <td class="text-muted" style="text-align:center">${c.orden}</td>
+      <td style="text-align:center">${sectorBadge(c.sector)}</td>
       <td>
         <div class="flex gap-8">
           <button class="btn btn-ghost btn-sm" onclick="Pages.config._editCat(${c.id})">${UI.icons.edit}</button>
