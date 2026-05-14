@@ -198,6 +198,28 @@ def init_db():
         db.commit()
     except Exception:
         pass
+    # Migración: agregar rol 'owner' al CHECK constraint de usuarios
+    try:
+        chk = db.execute("SELECT sql FROM sqlite_master WHERE name='usuarios'").fetchone()
+        if chk and "'owner'" not in chk[0]:
+            db.execute("PRAGMA foreign_keys=OFF")
+            db.execute("""CREATE TABLE usuarios_mig (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT UNIQUE NOT NULL,
+                password TEXT NOT NULL,
+                nombre TEXT NOT NULL,
+                rol TEXT NOT NULL CHECK(rol IN ('admin','caja','mesero','owner')),
+                activo INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL DEFAULT 'now',
+                eliminado INTEGER NOT NULL DEFAULT 0
+            )""")
+            db.execute("INSERT INTO usuarios_mig SELECT * FROM usuarios")
+            db.execute("DROP TABLE usuarios")
+            db.execute("ALTER TABLE usuarios_mig RENAME TO usuarios")
+            db.execute("PRAGMA foreign_keys=ON")
+            db.commit()
+    except Exception:
+        pass
     db.execute("""CREATE TABLE IF NOT EXISTS zonas (
         id      INTEGER PRIMARY KEY AUTOINCREMENT,
         nombre  TEXT NOT NULL UNIQUE
@@ -526,7 +548,7 @@ document.querySelectorAll('.cat-section').forEach(s=>observer.observe(s));
 @app.post("/api/shutdown")
 @auth_required
 def shutdown():
-    if g.user["rol"] != "admin": return jsonify({"error":"Sin permiso"}), 403
+    if g.user["rol"] not in ("admin","owner"): return jsonify({"error":"Sin permiso"}), 403
     import threading, os
     threading.Thread(target=lambda: (time.sleep(0.5), os._exit(0))).start()
     return jsonify({"ok":True})
@@ -538,13 +560,13 @@ def me(): return jsonify(g.user)
 @app.get("/api/auth")
 @auth_required
 def list_users():
-    if g.user["rol"] != "admin": return jsonify({"error":"Sin permiso"}), 403
+    if g.user["rol"] not in ("admin","owner"): return jsonify({"error":"Sin permiso"}), 403
     return jsonify(rows_to_list(q("SELECT id,username,nombre,rol,activo FROM usuarios WHERE eliminado=0 ORDER BY id")))
 
 @app.post("/api/auth")
 @auth_required
 def create_user():
-    if g.user["rol"] != "admin": return jsonify({"error":"Sin permiso"}), 403
+    if g.user["rol"] not in ("admin","owner"): return jsonify({"error":"Sin permiso"}), 403
     d = request.json or {}
     username = d.get("username","").strip()
     if not username: return jsonify({"error":"Usuario requerido"}), 400
@@ -564,8 +586,15 @@ def create_user():
 @app.put("/api/auth/<int:uid>")
 @auth_required
 def update_user(uid):
-    if g.user["rol"] != "admin": return jsonify({"error":"Sin permiso"}), 403
+    if g.user["rol"] not in ("admin","owner"): return jsonify({"error":"Sin permiso"}), 403
+    target = row_to_dict(qone("SELECT * FROM usuarios WHERE id=? AND eliminado=0", (uid,)))
+    if not target: return jsonify({"error":"Usuario no encontrado"}), 404
+    # Solo owner puede editar a otro owner o asignar rol owner
+    if target["rol"] == "owner" and g.user["rol"] != "owner":
+        return jsonify({"error":"Sin permiso para modificar este usuario"}), 403
     d = request.json or {}
+    if d.get("rol") == "owner" and g.user["rol"] != "owner":
+        return jsonify({"error":"Solo un owner puede asignar el rol owner"}), 403
     if d.get("password"):
         q("UPDATE usuarios SET password=? WHERE id=?", (hash_pw(d["password"]), uid))
     q("UPDATE usuarios SET nombre=?,rol=?,activo=? WHERE id=?",
@@ -575,9 +604,11 @@ def update_user(uid):
 @app.delete("/api/auth/<int:uid>")
 @auth_required
 def delete_user(uid):
-    if g.user["rol"] != "admin": return jsonify({"error":"Sin permiso"}), 403
+    if g.user["rol"] not in ("admin","owner"): return jsonify({"error":"Sin permiso"}), 403
     target = row_to_dict(qone("SELECT * FROM usuarios WHERE id=? AND eliminado=0", (uid,)))
     if not target: return jsonify({"error":"Usuario no encontrado"}), 404
+    if target["rol"] == "owner":
+        return jsonify({"error":"No se puede eliminar un usuario owner"}), 403
     if target["rol"] == "admin":
         d = request.json or {}
         me = row_to_dict(qone("SELECT password FROM usuarios WHERE id=?", (g.user["id"],)))
@@ -646,7 +677,7 @@ def get_zonas():
 @app.post("/api/zonas")
 @auth_required
 def create_zona():
-    if g.user["rol"] != "admin": return jsonify({"error":"Sin permiso"}), 403
+    if g.user["rol"] not in ("admin","owner"): return jsonify({"error":"Sin permiso"}), 403
     nombre = (request.json or {}).get("nombre","").strip()
     if not nombre: return jsonify({"error":"Nombre requerido"}), 400
     try:
@@ -658,7 +689,7 @@ def create_zona():
 @app.put("/api/zonas")
 @auth_required
 def rename_zona():
-    if g.user["rol"] != "admin": return jsonify({"error":"Sin permiso"}), 403
+    if g.user["rol"] not in ("admin","owner"): return jsonify({"error":"Sin permiso"}), 403
     d = request.json or {}
     old = d.get("old","").strip()
     new = d.get("new","").strip()
@@ -673,7 +704,7 @@ def rename_zona():
 @app.delete("/api/zonas/<path:nombre>")
 @auth_required
 def delete_zona(nombre):
-    if g.user["rol"] != "admin": return jsonify({"error":"Sin permiso"}), 403
+    if g.user["rol"] not in ("admin","owner"): return jsonify({"error":"Sin permiso"}), 403
     q("DELETE FROM zonas WHERE nombre=?", (nombre,))
     q("UPDATE mesas SET zona=NULL WHERE zona=?", (nombre,))
     return jsonify({"ok":True})
@@ -823,7 +854,7 @@ def update_cat(cid):
 @app.delete("/api/productos/categorias/<int:cid>")
 @auth_required
 def delete_cat(cid):
-    if g.user["rol"] != "admin": return jsonify({"error":"Sin permiso"}), 403
+    if g.user["rol"] not in ("admin","owner"): return jsonify({"error":"Sin permiso"}), 403
     count = qone("SELECT COUNT(*) FROM productos WHERE categoria_id=? AND activo=1", (cid,))[0]
     if count > 0:
         sin = qone("SELECT id FROM categorias WHERE nombre='Sin Categoría'")
@@ -865,7 +896,7 @@ def get_productos():
 @app.post("/api/productos")
 @auth_required
 def create_producto():
-    if g.user["rol"] != "admin": return jsonify({"error":"Sin permiso"}), 403
+    if g.user["rol"] not in ("admin","owner"): return jsonify({"error":"Sin permiso"}), 403
     f     = request.files.get("imagen")
     fname = save_upload(f, IMG_PROD)
     imagen = f"/img/productos/{fname}" if fname else ""
@@ -879,7 +910,7 @@ def create_producto():
 @app.put("/api/productos/<int:pid>")
 @auth_required
 def update_producto(pid):
-    if g.user["rol"] != "admin": return jsonify({"error":"Sin permiso"}), 403
+    if g.user["rol"] not in ("admin","owner"): return jsonify({"error":"Sin permiso"}), 403
     old = row_to_dict(qone("SELECT * FROM productos WHERE id=?", (pid,)))
     if not old: return jsonify({"error":"No encontrado"}), 404
     f     = request.files.get("imagen")
@@ -901,14 +932,14 @@ def update_producto(pid):
 @app.delete("/api/productos/<int:pid>")
 @auth_required
 def delete_producto(pid):
-    if g.user["rol"] != "admin": return jsonify({"error":"Sin permiso"}), 403
+    if g.user["rol"] not in ("admin","owner"): return jsonify({"error":"Sin permiso"}), 403
     q("UPDATE productos SET activo=0 WHERE id=?", (pid,))
     return jsonify({"ok":True})
 
 @app.get("/api/productos/export")
 @auth_required
 def export_productos():
-    if g.user["rol"] != "admin": return jsonify({"error":"Sin permiso"}), 403
+    if g.user["rol"] not in ("admin","owner"): return jsonify({"error":"Sin permiso"}), 403
     import openpyxl, io
     from openpyxl.styles import Font, PatternFill, Alignment
     cats = rows_to_list(q("SELECT * FROM categorias WHERE activa=1 ORDER BY orden,nombre"))
@@ -944,7 +975,7 @@ def export_productos():
 @app.post("/api/productos/import")
 @auth_required
 def import_productos():
-    if g.user["rol"] != "admin": return jsonify({"error":"Sin permiso"}), 403
+    if g.user["rol"] not in ("admin","owner"): return jsonify({"error":"Sin permiso"}), 403
     import openpyxl, io
     f = request.files.get("archivo")
     if not f: return jsonify({"error":"No se recibió archivo"}), 400
@@ -1007,7 +1038,7 @@ def import_productos():
 @app.post("/api/productos/logo")
 @auth_required
 def upload_logo():
-    if g.user["rol"] != "admin": return jsonify({"error":"Sin permiso"}), 403
+    if g.user["rol"] not in ("admin","owner"): return jsonify({"error":"Sin permiso"}), 403
     f = request.files.get("logo")
     if not f: return jsonify({"error":"Sin archivo"}), 400
     ext   = Path(f.filename).suffix or ".png"
@@ -1022,7 +1053,7 @@ def upload_logo():
 @app.post("/api/productos/logo-ticket")
 @auth_required
 def upload_logo_ticket():
-    if g.user["rol"] != "admin": return jsonify({"error":"Sin permiso"}), 403
+    if g.user["rol"] not in ("admin","owner"): return jsonify({"error":"Sin permiso"}), 403
     f = request.files.get("logo")
     if not f: return jsonify({"error":"Sin archivo"}), 400
     ext   = Path(f.filename).suffix or ".png"
@@ -1046,7 +1077,7 @@ def get_gastos():
 @auth_required
 def create_gasto():
     d = request.json or {}
-    if g.user["rol"] not in ("caja","admin"): return jsonify({"error":"Sin permiso"}), 403
+    if g.user["rol"] not in ("caja","admin","owner"): return jsonify({"error":"Sin permiso"}), 403
     uid = insert("INSERT INTO gastos (categoria,descripcion,monto,usuario_id) VALUES (?,?,?,?)",
                  (d.get("categoria","General"), d["descripcion"], float(d["monto"]), g.user["id"]))
     return jsonify({"id":uid})
@@ -1054,7 +1085,7 @@ def create_gasto():
 @app.delete("/api/gastos/<int:gid>")
 @auth_required
 def delete_gasto(gid):
-    if g.user["rol"] != "admin": return jsonify({"error":"Sin permiso"}), 403
+    if g.user["rol"] not in ("admin","owner"): return jsonify({"error":"Sin permiso"}), 403
     q("DELETE FROM gastos WHERE id=?", (gid,))
     return jsonify({"ok":True})
 
@@ -1274,7 +1305,7 @@ def entregar_delivery(pid):
 @app.get("/api/resumen")
 @auth_required
 def resumen():
-    if g.user["rol"] not in ("caja","admin"): return jsonify({"error":"Sin permiso"}), 403
+    if g.user["rol"] not in ("caja","admin","owner"): return jsonify({"error":"Sin permiso"}), 403
     fecha = request.args.get("fecha") or date.today().isoformat()
     ventas     = qone("SELECT COUNT(*) AS cnt, COALESCE(SUM(total),0) AS tot FROM ordenes WHERE estado='pagada' AND date(cerrada_at)=?", (fecha,))
     ventas_del = qone("SELECT COUNT(*) AS cnt, COALESCE(SUM(total),0) AS tot FROM pedidos_delivery WHERE estado='entregado' AND date(entregado_at)=?", (fecha,))
@@ -1315,7 +1346,7 @@ def caja_estado():
 @app.post("/api/cierre")
 @auth_required
 def cierre_caja():
-    if g.user["rol"] not in ("caja","admin"): return jsonify({"error":"Sin permiso"}), 403
+    if g.user["rol"] not in ("caja","admin","owner"): return jsonify({"error":"Sin permiso"}), 403
     mesas_ocupadas = q("SELECT m.nombre FROM mesas m JOIN ordenes o ON o.mesa_id=m.id WHERE o.estado='abierta' AND m.activa=1")
     if mesas_ocupadas:
         nombres = ", ".join(r["nombre"] for r in mesas_ocupadas)
@@ -1344,7 +1375,7 @@ def cierre_caja():
 @app.delete("/api/cierre/<fecha>")
 @auth_required
 def reabrir_caja(fecha):
-    if g.user["rol"] not in ("admin", "caja"): return jsonify({"error":"Sin permiso para reabrir la caja"}), 403
+    if g.user["rol"] not in ("admin","caja","owner"): return jsonify({"error":"Sin permiso para reabrir la caja"}), 403
     ultimo = qone("SELECT id FROM cierres_caja WHERE fecha=? ORDER BY id DESC LIMIT 1", (fecha,))
     if ultimo:
         q("UPDATE cierres_caja SET reabierta=1 WHERE id=?", (ultimo[0],))
@@ -1354,13 +1385,13 @@ def reabrir_caja(fecha):
 @app.get("/api/cierres")
 @auth_required
 def get_cierres():
-    if g.user["rol"] not in ("caja","admin"): return jsonify({"error":"Sin permiso"}), 403
+    if g.user["rol"] not in ("caja","admin","owner"): return jsonify({"error":"Sin permiso"}), 403
     return jsonify(rows_to_list(q("SELECT cc.*,u.nombre FROM cierres_caja cc JOIN usuarios u ON u.id=cc.usuario_id ORDER BY cc.fecha DESC LIMIT 30")))
 
 @app.get("/api/cierres/historial")
 @auth_required
 def get_cierres_historial():
-    if g.user["rol"] not in ("caja","admin"): return jsonify({"error":"Sin permiso"}), 403
+    if g.user["rol"] not in ("caja","admin","owner"): return jsonify({"error":"Sin permiso"}), 403
     hoy   = date.today().isoformat()
     desde = request.args.get("desde") or date.today().replace(day=1).isoformat()
     hasta = request.args.get("hasta") or hoy
@@ -1382,7 +1413,7 @@ def get_cierres_historial():
 @app.get("/api/reporte")
 @auth_required
 def get_reporte():
-    if g.user["rol"] not in ("caja","admin"): return jsonify({"error":"Sin permiso"}), 403
+    if g.user["rol"] not in ("caja","admin","owner"): return jsonify({"error":"Sin permiso"}), 403
     # Soporte rango desde/hasta  (backward-compat: ?fecha= sigue funcionando)
     desde = request.args.get("desde") or request.args.get("fecha") or date.today().isoformat()
     hasta = request.args.get("hasta") or desde
@@ -1436,7 +1467,7 @@ def _gh_headers(token: str = "") -> dict:
 @app.get("/api/update/check")
 @auth_required
 def update_check():
-    if g.user["rol"] != "admin": return jsonify({"error": "Sin permiso"}), 403
+    if g.user["rol"] not in ("admin","owner"): return jsonify({"error": "Sin permiso"}), 403
     cfg   = get_config_dict()
     repo  = cfg.get("github_repo", "").strip()
     token = cfg.get("github_token", "").strip()
@@ -1465,7 +1496,7 @@ def update_check():
 @app.post("/api/update/apply")
 @auth_required
 def update_apply():
-    if g.user["rol"] != "admin": return jsonify({"error": "Sin permiso"}), 403
+    if g.user["rol"] not in ("admin","owner"): return jsonify({"error": "Sin permiso"}), 403
     cfg      = get_config_dict()
     token    = cfg.get("github_token", "").strip()
     d        = request.json or {}
@@ -1548,7 +1579,7 @@ def get_config():
 @app.put("/api/config")
 @auth_required
 def set_config():
-    if g.user["rol"] != "admin": return jsonify({"error":"Sin permiso"}), 403
+    if g.user["rol"] not in ("admin","owner"): return jsonify({"error":"Sin permiso"}), 403
     for k, v in (request.json or {}).items():
         q("INSERT OR REPLACE INTO config (clave,valor) VALUES (?,?)", (k, v))
     return jsonify({"ok":True})
@@ -1561,7 +1592,7 @@ def get_local_ip():
 @app.post("/api/shortcut")
 @auth_required
 def create_shortcut():
-    if g.user["rol"] != "admin": return jsonify({"error":"Sin permiso"}), 403
+    if g.user["rol"] not in ("admin","owner"): return jsonify({"error":"Sin permiso"}), 403
     cfg    = get_config_dict()
     nombre = cfg.get("nombre_local", "Comedor & Bar")
 

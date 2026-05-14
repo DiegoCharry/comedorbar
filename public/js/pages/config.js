@@ -355,6 +355,7 @@ Pages.config._renderZonas = function(zonas) {
 Pages.config._renderUsers = function(users) {
   if (!users.length) return '<tr><td colspan="5" style="text-align:center;color:var(--text3);padding:20px">Sin usuarios</td></tr>';
   const rolBadge = r => ({
+    owner:  '<span class="badge" style="background:var(--purple);color:#fff">owner</span>',
     admin:  '<span class="badge badge-red">admin</span>',
     caja:   '<span class="badge badge-amber">caja</span>',
     mesero: '<span class="badge badge-blue">mesero</span>',
@@ -368,9 +369,9 @@ Pages.config._renderUsers = function(users) {
       <td>
         <div class="flex gap-8">
           <button class="btn btn-ghost btn-sm" onclick="Pages.config._editUsuario(${u.id})">${UI.icons.edit}</button>
-          <button class="btn btn-ghost btn-sm" style="color:var(--red)" onclick="Pages.config._delUsuario(${u.id},'${u.username.replace(/'/g,"\\'")}')">
+          ${u.rol !== 'owner' ? `<button class="btn btn-ghost btn-sm" style="color:var(--red)" onclick="Pages.config._delUsuario(${u.id},'${u.username.replace(/'/g,"\\'")}')">
             ${UI.icons.trash}
-          </button>
+          </button>` : ''}
         </div>
       </td>
     </tr>`).join('');
@@ -724,10 +725,11 @@ Pages.config._userModal = function(u = null) {
       </div>
       <div class="form-row">
         <div class="form-group"><label>Rol</label>
-          <select class="form-control" id="usr-rol">
+          <select class="form-control" id="usr-rol" ${u?.rol==='owner' && App.user().rol!=='owner' ? 'disabled' : ''}>
             <option value="mesero" ${u?.rol==='mesero'?'selected':''}>Mesero</option>
             <option value="caja"   ${u?.rol==='caja'  ?'selected':''}>Cajero</option>
             <option value="admin"  ${u?.rol==='admin' ?'selected':''}>Administrador</option>
+            ${App.user().rol==='owner' ? `<option value="owner" ${u?.rol==='owner'?'selected':''}>Owner</option>` : ''}
           </select>
         </div>
         ${u ? `<div class="form-group"><label>Estado</label>
