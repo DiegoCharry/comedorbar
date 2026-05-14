@@ -368,7 +368,7 @@ Pages.config._renderUsers = function(users) {
       <td>${u.activo ? '<span class="badge badge-green">Activo</span>' : '<span class="badge badge-red">Inactivo</span>'}</td>
       <td>
         <div class="flex gap-8">
-          <button class="btn btn-ghost btn-sm" onclick="Pages.config._editUsuario(${u.id})">${UI.icons.edit}</button>
+          ${(u.rol !== 'owner' || App.user().rol === 'owner') ? `<button class="btn btn-ghost btn-sm" onclick="Pages.config._editUsuario(${u.id})">${UI.icons.edit}</button>` : ''}
           ${u.rol !== 'owner' ? `<button class="btn btn-ghost btn-sm" style="color:var(--red)" onclick="Pages.config._delUsuario(${u.id},'${u.username.replace(/'/g,"\\'")}')">
             ${UI.icons.trash}
           </button>` : ''}
@@ -725,11 +725,12 @@ Pages.config._userModal = function(u = null) {
       </div>
       <div class="form-row">
         <div class="form-group"><label>Rol</label>
-          <select class="form-control" id="usr-rol" ${u?.rol==='owner' && App.user().rol!=='owner' ? 'disabled' : ''}>
+          <select class="form-control" id="usr-rol" data-original-rol="${u?.rol||'mesero'}"
+            ${u?.rol==='owner' && App.user().rol!=='owner' ? 'disabled' : ''}>
             <option value="mesero" ${u?.rol==='mesero'?'selected':''}>Mesero</option>
             <option value="caja"   ${u?.rol==='caja'  ?'selected':''}>Cajero</option>
             <option value="admin"  ${u?.rol==='admin' ?'selected':''}>Administrador</option>
-            ${App.user().rol==='owner' ? `<option value="owner" ${u?.rol==='owner'?'selected':''}>Owner</option>` : ''}
+            ${(App.user().rol==='owner' || u?.rol==='owner') ? `<option value="owner" ${u?.rol==='owner'?'selected':''}>Owner</option>` : ''}
           </select>
         </div>
         ${u ? `<div class="form-group"><label>Estado</label>
@@ -754,7 +755,8 @@ Pages.config._editUsuario  = function(id) {
 Pages.config._saveUser = async function(id) {
   const nombre   = document.getElementById('usr-nombre').value.trim();
   const password = document.getElementById('usr-pass').value;
-  const rol      = document.getElementById('usr-rol').value;
+  const rolEl    = document.getElementById('usr-rol');
+  const rol      = rolEl.disabled ? (rolEl.dataset.originalRol || rolEl.value) : rolEl.value;
   const activo   = id ? parseInt(document.getElementById('usr-activo')?.value ?? '1') : 1;
   if (!nombre) return UI.toast('Nombre requerido', 'warn');
   if (!id && !password) return UI.toast('Contraseña requerida', 'warn');
