@@ -26,9 +26,12 @@ Pages.config = async function() {
     const _isOpen = id => { const s = _st(); return s[id] !== undefined ? s[id] : (id === 'local'); };
     const _secHdr = (id, title, actionBtn = '') => `
       <div class="card-header cfg-section-header ${_isOpen(id) ? 'cfg-section-open' : ''}" onclick="Pages.config._toggle('${id}')">
+        <div></div>
         <div class="card-title">${title}</div>
-        ${actionBtn ? `<span class="cfg-action-btn" onclick="event.stopPropagation()" style="margin-left:auto;margin-right:8px">${actionBtn}</span>` : ''}
-        <svg class="cfg-chevron ${_isOpen(id) ? 'open' : ''}" id="cfg-chv-${id}" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+        <div class="cfg-sec-right">
+          ${actionBtn ? `<span class="cfg-action-btn" onclick="event.stopPropagation()">${actionBtn}</span>` : ''}
+          <svg class="cfg-chevron ${_isOpen(id) ? 'open' : ''}" id="cfg-chv-${id}" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+        </div>
       </div>
       <div class="cfg-section-body" id="cfg-body-${id}" style="max-height:${_isOpen(id) ? '3000px' : '0'}">
         <div style="padding:0 16px 16px">`;
@@ -296,7 +299,8 @@ Pages.config._toggle = function(id) {
   const opening = body.style.maxHeight === '0px' || body.style.maxHeight === '0';
   body.style.maxHeight = opening ? '3000px' : '0';
   if (chv) chv.classList.toggle('open', opening);
-  body.previousElementSibling.classList.toggle('cfg-section-open', opening);
+  const hdr = body.previousElementSibling;
+  if (hdr) hdr.classList.toggle('cfg-section-open', opening);
   const st = JSON.parse(localStorage.getItem('cfg-sections') || '{}');
   st[id] = opening;
   localStorage.setItem('cfg-sections', JSON.stringify(st));

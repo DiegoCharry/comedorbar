@@ -351,17 +351,26 @@ thead th { background:var(--bg3); padding:10px 14px; text-align:left; font-size:
   cursor: pointer;
   user-select: none;
   transition: background .15s;
+  display: grid !important;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
 }
 .cfg-section-header:hover { background: var(--bg3); border-radius: var(--radius) var(--radius) 0 0; }
+.cfg-section-header .card-title { text-align: center; }
+.cfg-sec-right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
 .cfg-chevron {
   transition: transform .25s ease;
   color: var(--text3);
   flex-shrink: 0;
-  margin-left: auto;
 }
 .cfg-chevron.open { transform: rotate(90deg); }
-.cfg-section-header .cfg-action-btn { display: none; }
-.cfg-section-header.cfg-section-open .cfg-action-btn { display: inline-flex; }
+.cfg-action-btn { display: none; }
+.cfg-section-open .cfg-action-btn { display: inline-flex; }
 .cfg-section-body {
   overflow: hidden;
   transition: max-height .3s ease;
