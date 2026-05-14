@@ -345,6 +345,25 @@ table  { width:100%; border-collapse:collapse; }
 thead th { background:var(--bg3); padding:10px 14px; text-align:left; font-size:11px; font-weight:600; color:var(--text3); text-transform:uppercase; letter-spacing:.7px; }
 /* sticky header dentro de table-wrap scrollable */
 .table-wrap thead th { position:sticky; top:0; z-index:1; background:var(--bg3); }
+
+/* ── Secciones colapsables en Configuración ─────────────── */
+.cfg-section-header {
+  cursor: pointer;
+  user-select: none;
+  transition: background .15s;
+}
+.cfg-section-header:hover { background: var(--bg3); border-radius: var(--radius) var(--radius) 0 0; }
+.cfg-chevron {
+  transition: transform .25s ease;
+  color: var(--text3);
+  flex-shrink: 0;
+  margin-left: auto;
+}
+.cfg-chevron.open { transform: rotate(90deg); }
+.cfg-section-body {
+  overflow: hidden;
+  transition: max-height .3s ease;
+}
 tbody td { padding:10px 14px; border-top:1px solid var(--border); font-size:13px; }
 tbody tr:hover td { background:var(--bg3); }
 

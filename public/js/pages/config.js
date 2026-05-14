@@ -21,214 +21,215 @@ Pages.config = async function() {
     const cartaUrl = netInfo.url || `${location.origin}/carta`;
     const qrSrc    = `https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(cartaUrl)}`;
 
+    const CHV = `<svg class="cfg-chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>`;
+    const _st = () => JSON.parse(localStorage.getItem('cfg-sections') || '{}');
+    const _isOpen = id => { const s = _st(); return s[id] !== undefined ? s[id] : (id === 'local'); };
+    const _secHdr = (id, title, actionBtn = '') => `
+      <div class="card-header cfg-section-header" onclick="Pages.config._toggle('${id}')">
+        <div class="card-title">${title}</div>
+        ${actionBtn ? `<span onclick="event.stopPropagation()" style="margin-left:auto;margin-right:8px">${actionBtn}</span>` : ''}
+        <svg class="cfg-chevron ${_isOpen(id) ? 'open' : ''}" id="cfg-chv-${id}" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+      </div>
+      <div class="cfg-section-body" id="cfg-body-${id}" style="max-height:${_isOpen(id) ? '3000px' : '0'}">
+        <div style="padding:0 16px 16px">`;
+
     content.innerHTML = `
 
       <!-- ── Info del local ─────────────────────────── -->
       <div class="card mb-16">
-        <div class="card-header"><div class="card-title">Información del local</div></div>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
-          <div class="form-group"><label>Nombre del local</label>
-            <input class="form-control" id="cfg-nombre" value="${cfg.nombre_local || ''}">
+        ${_secHdr('local', 'Información del local')}
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+            <div class="form-group"><label>Nombre del local</label>
+              <input class="form-control" id="cfg-nombre" value="${cfg.nombre_local || ''}">
+            </div>
+            <div class="form-group"><label>Teléfono</label>
+              <input class="form-control" id="cfg-tel" value="${cfg.telefono || ''}">
+            </div>
+            <div class="form-group"><label>Dirección</label>
+              <input class="form-control" id="cfg-dir" value="${cfg.direccion || ''}">
+            </div>
+            <div class="form-group"><label>Moneda (símbolo)</label>
+              <input class="form-control" id="cfg-moneda" value="${cfg.moneda || '$'}">
+            </div>
+            <div class="form-group" style="grid-column:1/-1"><label>Pie de ticket</label>
+              <input class="form-control" id="cfg-pie" value="${cfg.ticket_pie || ''}">
+            </div>
           </div>
-          <div class="form-group"><label>Teléfono</label>
-            <input class="form-control" id="cfg-tel" value="${cfg.telefono || ''}">
+          <div style="display:flex;align-items:center;gap:12px;margin-top:12px;padding:10px 12px;background:var(--bg3);border-radius:var(--radius);border:1px solid var(--border)">
+            <label class="cfg-toggle" style="margin:0">
+              <input type="checkbox" id="cfg-mostrar-nombre" ${cfg.mostrar_nombre !== '0' ? 'checked' : ''}>
+              <span class="cfg-toggle-track"></span>
+            </label>
+            <div>
+              <div style="font-size:13px;font-weight:600;color:var(--text)">Mostrar nombre del local</div>
+              <div style="font-size:11px;color:var(--text3);margin-top:2px">Visible en el sistema, tickets, carta y reportes</div>
+            </div>
           </div>
-          <div class="form-group"><label>Dirección</label>
-            <input class="form-control" id="cfg-dir" value="${cfg.direccion || ''}">
-          </div>
-          <div class="form-group"><label>Moneda (símbolo)</label>
-            <input class="form-control" id="cfg-moneda" value="${cfg.moneda || '$'}">
-          </div>
-          <div class="form-group" style="grid-column:1/-1"><label>Pie de ticket</label>
-            <input class="form-control" id="cfg-pie" value="${cfg.ticket_pie || ''}">
-          </div>
+          <button class="btn btn-primary mt-8" onclick="Pages.config._guardarLocal()">Guardar</button>
         </div>
-        <div style="display:flex;align-items:center;gap:12px;margin-top:12px;padding:10px 12px;background:var(--bg3);border-radius:var(--radius);border:1px solid var(--border)">
-          <label class="cfg-toggle" style="margin:0">
-            <input type="checkbox" id="cfg-mostrar-nombre" ${cfg.mostrar_nombre !== '0' ? 'checked' : ''}>
-            <span class="cfg-toggle-track"></span>
-          </label>
-          <div>
-            <div style="font-size:13px;font-weight:600;color:var(--text)">Mostrar nombre del local</div>
-            <div style="font-size:11px;color:var(--text3);margin-top:2px">Visible en el sistema, tickets, carta y reportes</div>
-          </div>
-        </div>
-        <button class="btn btn-primary mt-8" onclick="Pages.config._guardarLocal()">Guardar</button>
+      </div>
       </div>
 
       <!-- ── Logos ────────────────────────────────────── -->
       <div class="card mb-16">
-        <div class="card-header"><div class="card-title">Logos</div></div>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:24px">
-
-          <div>
-            <p style="font-size:12px;font-weight:600;color:var(--text2);text-transform:uppercase;letter-spacing:.5px;margin-bottom:10px">Logo del sistema</p>
-            <div style="display:flex;align-items:center;gap:12px">
-              <img id="prev-logo" src="${cfg.logo || '/img/no-image.svg'}"
-                style="width:72px;height:72px;object-fit:contain;border-radius:8px;border:1px solid var(--border);background:var(--bg3)"
-                onerror="this.src='/img/no-image.svg'">
-              <div>
-                <input type="file" id="file-logo" accept="image/*" style="display:none"
-                  onchange="Pages.config._uploadLogo('logo')">
-                <button class="btn btn-ghost btn-sm" onclick="document.getElementById('file-logo').click()">Seleccionar logo</button>
+        ${_secHdr('logos', 'Logos')}
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:24px">
+            <div>
+              <p style="font-size:12px;font-weight:600;color:var(--text2);text-transform:uppercase;letter-spacing:.5px;margin-bottom:10px">Logo del sistema</p>
+              <div style="display:flex;align-items:center;gap:12px">
+                <img id="prev-logo" src="${cfg.logo || '/img/no-image.svg'}"
+                  style="width:72px;height:72px;object-fit:contain;border-radius:8px;border:1px solid var(--border);background:var(--bg3)"
+                  onerror="this.src='/img/no-image.svg'">
+                <div>
+                  <input type="file" id="file-logo" accept="image/*" style="display:none"
+                    onchange="Pages.config._uploadLogo('logo')">
+                  <button class="btn btn-ghost btn-sm" onclick="document.getElementById('file-logo').click()">Seleccionar logo</button>
+                </div>
+              </div>
+            </div>
+            <div>
+              <p style="font-size:12px;font-weight:600;color:var(--text2);text-transform:uppercase;letter-spacing:.5px;margin-bottom:10px">Logo del ticket</p>
+              <div style="display:flex;align-items:center;gap:12px">
+                <img id="prev-logo-ticket" src="${cfg.logo_ticket || '/img/no-image.svg'}"
+                  style="width:72px;height:72px;object-fit:contain;border-radius:8px;border:1px solid var(--border);background:var(--bg3)"
+                  onerror="this.src='/img/no-image.svg'">
+                <div>
+                  <input type="file" id="file-logo-ticket" accept="image/*" style="display:none"
+                    onchange="Pages.config._uploadLogo('logo_ticket')">
+                  <button class="btn btn-ghost btn-sm" onclick="document.getElementById('file-logo-ticket').click()">Seleccionar logo</button>
+                  <p style="font-size:11px;color:var(--text3);margin-top:6px;line-height:1.4">
+                    Logo exclusivo para el <strong>ticket de impresión</strong>.<br>Si no se define, se usa el logo del local.
+                  </p>
+                </div>
               </div>
             </div>
           </div>
-
-          <div>
-            <p style="font-size:12px;font-weight:600;color:var(--text2);text-transform:uppercase;letter-spacing:.5px;margin-bottom:10px">Logo del ticket</p>
-            <div style="display:flex;align-items:center;gap:12px">
-              <img id="prev-logo-ticket" src="${cfg.logo_ticket || '/img/no-image.svg'}"
-                style="width:72px;height:72px;object-fit:contain;border-radius:8px;border:1px solid var(--border);background:var(--bg3)"
-                onerror="this.src='/img/no-image.svg'">
-              <div>
-                <input type="file" id="file-logo-ticket" accept="image/*" style="display:none"
-                  onchange="Pages.config._uploadLogo('logo_ticket')">
-                <button class="btn btn-ghost btn-sm" onclick="document.getElementById('file-logo-ticket').click()">Seleccionar logo</button>
-                <p style="font-size:11px;color:var(--text3);margin-top:6px;line-height:1.4">
-                  Logo exclusivo para el <strong>ticket de impresión</strong>.<br>Si no se define, se usa el logo del local.
-                </p>
-              </div>
-            </div>
-          </div>
-
         </div>
+      </div>
       </div>
 
       <!-- ── Sectores de Comanda ───────────────────────── -->
       <div class="card mb-16">
-        <div class="card-header"><div class="card-title">Sectores de Comanda</div></div>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px">
-
-          <!-- Cocina -->
-          <div style="background:var(--bg3);border:1px solid var(--border);border-radius:var(--radius);padding:16px">
-            <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px">
-              <label class="cfg-toggle">
-                <input type="checkbox" id="cfg-cocina-activa" ${cfg.cocina_activa !== '0' ? 'checked' : ''}
-                  onchange="Pages.config._toggleSector('cocina',this.checked)">
-                <span class="cfg-toggle-track"></span>
-              </label>
-              <span style="font-size:15px;font-weight:700">Cocina</span>
+        ${_secHdr('sectores', 'Sectores de Comanda')}
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px">
+            <div style="background:var(--bg3);border:1px solid var(--border);border-radius:var(--radius);padding:16px">
+              <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px">
+                <label class="cfg-toggle">
+                  <input type="checkbox" id="cfg-cocina-activa" ${cfg.cocina_activa !== '0' ? 'checked' : ''}
+                    onchange="Pages.config._toggleSector('cocina',this.checked)">
+                  <span class="cfg-toggle-track"></span>
+                </label>
+                <span style="font-size:15px;font-weight:700">Cocina</span>
+              </div>
+              <div class="form-group"><label>IP DE RED (VACÍO = USB)</label>
+                <input class="form-control" id="cfg-printer-ip" value="${cfg.printer_ip || ''}" placeholder="192.168.1.100">
+              </div>
+              <div class="form-group"><label>NOMBRE IMPRESORA WINDOWS</label>
+                <input class="form-control" id="cfg-printer-nom" value="${cfg.printer_nombre || ''}" placeholder="POS-80C">
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <button class="btn btn-ghost btn-sm" onclick="Pages.config._testImpresora('cocina')">Imprimir prueba</button>
+                <button class="btn btn-ghost btn-sm" onclick="Pages.config._verImpresoras()">Ver impresoras</button>
+                <button class="btn btn-primary btn-sm" onclick="Pages.config._guardarSector('cocina')">Guardar</button>
+              </div>
             </div>
-            <div class="form-group"><label>IP DE RED (VACÍO = USB)</label>
-              <input class="form-control" id="cfg-printer-ip" value="${cfg.printer_ip || ''}" placeholder="192.168.1.100">
-            </div>
-            <div class="form-group"><label>NOMBRE IMPRESORA WINDOWS</label>
-              <input class="form-control" id="cfg-printer-nom" value="${cfg.printer_nombre || ''}" placeholder="POS-80C">
-            </div>
-            <div style="display:flex;gap:8px;flex-wrap:wrap">
-              <button class="btn btn-ghost btn-sm" onclick="Pages.config._testImpresora('cocina')">Imprimir prueba</button>
-              <button class="btn btn-ghost btn-sm" onclick="Pages.config._verImpresoras()">Ver impresoras</button>
-              <button class="btn btn-primary btn-sm" onclick="Pages.config._guardarSector('cocina')">Guardar</button>
-            </div>
-          </div>
-
-          <!-- Barra -->
-          <div style="background:var(--bg3);border:1px solid var(--border);border-radius:var(--radius);padding:16px">
-            <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px">
-              <label class="cfg-toggle">
-                <input type="checkbox" id="cfg-barra-activa" ${cfg.barra_activa !== '0' ? 'checked' : ''}
-                  onchange="Pages.config._toggleSector('barra',this.checked)">
-                <span class="cfg-toggle-track"></span>
-              </label>
-              <span style="font-size:15px;font-weight:700">Barra</span>
-            </div>
-            <div class="form-group"><label>IP DE RED (VACÍO = MISMA QUE COCINA)</label>
-              <input class="form-control" id="cfg-printer-ip-barra" value="${cfg.printer_ip_barra || ''}" placeholder="192.168.1.101">
-            </div>
-            <div class="form-group"><label>NOMBRE IMPRESORA WINDOWS (VACÍO = MISMA QUE COCINA)</label>
-              <input class="form-control" id="cfg-printer-nom-barra" value="${cfg.printer_nombre_barra || ''}" placeholder="POS-80C">
-            </div>
-            <div style="display:flex;gap:8px;flex-wrap:wrap">
-              <button class="btn btn-ghost btn-sm" onclick="Pages.config._testImpresora('barra')">Imprimir prueba</button>
-              <button class="btn btn-primary btn-sm" onclick="Pages.config._guardarSector('barra')">Guardar</button>
+            <div style="background:var(--bg3);border:1px solid var(--border);border-radius:var(--radius);padding:16px">
+              <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px">
+                <label class="cfg-toggle">
+                  <input type="checkbox" id="cfg-barra-activa" ${cfg.barra_activa !== '0' ? 'checked' : ''}
+                    onchange="Pages.config._toggleSector('barra',this.checked)">
+                  <span class="cfg-toggle-track"></span>
+                </label>
+                <span style="font-size:15px;font-weight:700">Barra</span>
+              </div>
+              <div class="form-group"><label>IP DE RED (VACÍO = MISMA QUE COCINA)</label>
+                <input class="form-control" id="cfg-printer-ip-barra" value="${cfg.printer_ip_barra || ''}" placeholder="192.168.1.101">
+              </div>
+              <div class="form-group"><label>NOMBRE IMPRESORA WINDOWS (VACÍO = MISMA QUE COCINA)</label>
+                <input class="form-control" id="cfg-printer-nom-barra" value="${cfg.printer_nombre_barra || ''}" placeholder="POS-80C">
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <button class="btn btn-ghost btn-sm" onclick="Pages.config._testImpresora('barra')">Imprimir prueba</button>
+                <button class="btn btn-primary btn-sm" onclick="Pages.config._guardarSector('barra')">Guardar</button>
+              </div>
             </div>
           </div>
-
         </div>
+      </div>
       </div>
 
       <!-- ── Productos: Importar / Exportar ────────────── -->
       <div class="card mb-16">
-        <div class="card-header"><div class="card-title">Productos — Importar / Exportar</div></div>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:20px">
-          <div>
-            <a href="/api/productos/export" class="btn btn-ghost" download>
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-              Exportar a Excel
-            </a>
-            <p style="font-size:12px;color:var(--text2);margin-top:8px;line-height:1.5">
-              Descarga el listado actual de productos ordenado por categoría.
-            </p>
-          </div>
-          <div>
-            <input type="file" id="import-excel" accept=".xlsx" style="display:none"
-              onchange="Pages.config._importarExcel(this)">
-            <button class="btn btn-ghost" onclick="document.getElementById('import-excel').click()">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-              Importar desde Excel
-            </button>
-            <p style="font-size:12px;color:var(--text2);margin-top:8px;line-height:1.5">
-              Cada hoja = una categoría. Columnas: <strong>Nombre | Precio | Descripción | Imagen</strong>.<br>
-              Los productos existentes (mismo nombre) se actualizan. Imagen: nombre de archivo en <code>/img/productos/</code>.
-            </p>
+        ${_secHdr('importexport', 'Productos — Importar / Exportar')}
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:20px">
+            <div>
+              <a href="/api/productos/export" class="btn btn-ghost" download>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                Exportar a Excel
+              </a>
+              <p style="font-size:12px;color:var(--text2);margin-top:8px;line-height:1.5">
+                Descarga el listado actual de productos ordenado por categoría.
+              </p>
+            </div>
+            <div>
+              <input type="file" id="import-excel" accept=".xlsx" style="display:none"
+                onchange="Pages.config._importarExcel(this)">
+              <button class="btn btn-ghost" onclick="document.getElementById('import-excel').click()">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                Importar desde Excel
+              </button>
+              <p style="font-size:12px;color:var(--text2);margin-top:8px;line-height:1.5">
+                Cada hoja = una categoría. Columnas: <strong>Nombre | Precio | Descripción | Imagen</strong>.<br>
+                Los productos existentes (mismo nombre) se actualizan. Imagen: nombre de archivo en <code>/img/productos/</code>.
+              </p>
+            </div>
           </div>
         </div>
+      </div>
       </div>
 
       <!-- ── Categorías de Productos ───────────────────── -->
       <div class="card mb-16">
-        <div class="card-header">
-          <div class="card-title">Categorías de Productos</div>
-          <button class="btn btn-primary btn-sm" onclick="Pages.config._nuevaCat()">+ Categoría</button>
+        ${_secHdr('categorias', 'Categorías de Productos', '<button class="btn btn-primary btn-sm" onclick="Pages.config._nuevaCat()">+ Categoría</button>')}
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Nombre</th><th>Color</th><th>Orden</th><th>Sector</th><th></th></tr></thead>
+              <tbody id="cats-tbody">${Pages.config._renderCats(cats)}</tbody>
+            </table>
+          </div>
         </div>
-        <div class="table-wrap">
-          <table>
-            <thead><tr><th>Nombre</th><th>Color</th><th>Orden</th><th>Sector</th><th></th></tr></thead>
-            <tbody id="cats-tbody">
-              ${Pages.config._renderCats(cats)}
-            </tbody>
-          </table>
-        </div>
+      </div>
       </div>
 
       <!-- ── Zonas de Mesas ─────────────────────────────── -->
       <div class="card mb-16">
-        <div class="card-header">
-          <div class="card-title">Zonas de Mesas</div>
-          <button class="btn btn-primary btn-sm" onclick="Pages.config._nuevaZona()">+ Zona</button>
+        ${_secHdr('zonas', 'Zonas de Mesas', '<button class="btn btn-primary btn-sm" onclick="Pages.config._nuevaZona()">+ Zona</button>')}
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Nombre</th><th></th></tr></thead>
+              <tbody id="zonas-tbody">${Pages.config._renderZonas(zonas)}</tbody>
+            </table>
+          </div>
         </div>
-        <div class="table-wrap">
-          <table>
-            <thead><tr><th>Nombre</th><th></th></tr></thead>
-            <tbody id="zonas-tbody">
-              ${Pages.config._renderZonas(zonas)}
-            </tbody>
-          </table>
-        </div>
+      </div>
       </div>
 
       <!-- ── Usuarios ───────────────────────────────────── -->
       <div class="card mb-16">
-        <div class="card-header">
-          <div class="card-title">Usuarios</div>
-          <button class="btn btn-primary btn-sm" onclick="Pages.config._nuevoUsuario()">+ Usuario</button>
-        </div>
-        <div class="table-wrap">
-          <table>
-            <thead><tr><th>Usuario</th><th>Nombre</th><th>Rol</th><th>Estado</th><th></th></tr></thead>
-            <tbody id="users-tbody">
-              ${Pages.config._renderUsers(users)}
-            </tbody>
-          </table>
+        ${_secHdr('usuarios', 'Usuarios', '<button class="btn btn-primary btn-sm" onclick="Pages.config._nuevoUsuario()">+ Usuario</button>')}
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Usuario</th><th>Nombre</th><th>Rol</th><th>Estado</th><th></th></tr></thead>
+              <tbody id="users-tbody">${Pages.config._renderUsers(users)}</tbody>
+            </table>
+          </div>
         </div>
       </div>
+      </div>
 
-      <!-- ── Carta QR + Sistema ─────────────────────────── -->
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:16px">
-
-        <div class="card">
-          <div class="card-header"><div class="card-title">📱 Carta digital (QR)</div></div>
+      <!-- ── Carta QR ───────────────────────────────────── -->
+      <div class="card mb-16">
+        ${_secHdr('qr', '📱 Carta digital (QR)')}
           <p style="font-size:13px;color:var(--text2);margin-bottom:14px;line-height:1.5">
             URL pública sin contraseña. Compartila por WhatsApp o imprimí el QR.
           </p>
@@ -248,9 +249,12 @@ Pages.config = async function() {
             </div>
           </div>
         </div>
+      </div>
+      </div>
 
-        <div class="card">
-          <div class="card-header"><div class="card-title">⚙️ Sistema</div></div>
+      <!-- ── Sistema ────────────────────────────────────── -->
+      <div class="card mb-16">
+        ${_secHdr('sistema', '⚙️ Sistema')}
           <p style="font-size:13px;color:var(--text2);margin-bottom:14px;line-height:1.5">
             Acceso directo en el escritorio para abrir el sistema con doble clic.
           </p>
@@ -258,11 +262,8 @@ Pages.config = async function() {
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 9l9-7 9 7v11a2 2 0 01-2 2H5a2 2 0 01-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
             Crear acceso directo en escritorio
           </button>
-
-          <!-- ── Actualizaciones ── -->
           <hr style="border:none;border-top:1px solid var(--border);margin:18px 0">
           <div style="font-size:13px;font-weight:600;color:var(--text1);margin-bottom:12px">🔄 Actualizaciones</div>
-
           <div class="form-group" style="margin-bottom:8px">
             <label style="font-size:11px">Repositorio GitHub <span style="color:var(--text3)">(usuario/repo)</span></label>
             <input class="form-control" id="cfg-gh-repo" value="${cfg.github_repo || ''}" placeholder="miusuario/comedorbar" style="font-family:monospace;font-size:13px">
@@ -279,12 +280,25 @@ Pages.config = async function() {
           </div>
           <div id="update-status"></div>
         </div>
-
+      </div>
       </div>`;
 
   } catch(e) {
     content.innerHTML = `<div class="empty-state"><p class="text-red">${e.message}</p></div>`;
   }
+};
+
+/* ── Toggle secciones colapsables ──────────────────────── */
+Pages.config._toggle = function(id) {
+  const body = document.getElementById('cfg-body-' + id);
+  const chv  = document.getElementById('cfg-chv-' + id);
+  if (!body) return;
+  const opening = body.style.maxHeight === '0px' || body.style.maxHeight === '0';
+  body.style.maxHeight = opening ? '3000px' : '0';
+  if (chv) chv.classList.toggle('open', opening);
+  const st = JSON.parse(localStorage.getItem('cfg-sections') || '{}');
+  st[id] = opening;
+  localStorage.setItem('cfg-sections', JSON.stringify(st));
 };
 
 /* ── Render helpers ─────────────────────────────────────── */
