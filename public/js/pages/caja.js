@@ -21,13 +21,30 @@ Pages.caja = async function() {
     const totalMesas    = (res.detalle || []).reduce((s, d) => s + parseFloat(d.total || 0), 0);
     const totalDelivery = (res.detalle_delivery || []).reduce((s, d) => s + parseFloat(d.total || 0), 0);
     const totalDia      = totalMesas + totalBar + totalDelivery;
+    Pages.caja._detalle = res.detalle || [];
+
+    // Si no hay apertura para hoy, mostrar pantalla de abrir turno
+    if (App.cajaSinApertura()) {
+      const rol        = App.user().rol;
+      const puedeAbrir = ['admin','caja','owner'].includes(rol);
+      content.innerHTML = `
+        <div class="empty-state" style="padding-top:80px">
+          <div style="font-size:56px;margin-bottom:12px">🔒</div>
+          <h3 style="margin-bottom:8px">Turno sin abrir</h3>
+          ${puedeAbrir
+            ? `<p style="color:var(--text3);margin-bottom:24px">Abrí el turno para comenzar a operar.</p>
+               <button class="btn btn-primary" onclick="App.abrirCaja()">Abrir Turno</button>`
+            : `<p style="color:var(--text3)">El cajero aún no abrió el turno del día.</p>`}
+        </div>`;
+      return;
+    }
 
     // Si ya hay un cierre para hoy, mostrar estado cerrado
     if (res.cierre) {
       App.setCajaAbierta(false);   // sincronizar estado local inmediatamente
       const c          = res.cierre;
       const rol        = App.user().rol;
-      const puedeReabrir = rol === 'admin' || rol === 'caja';
+      const puedeReabrir = rol === 'admin' || rol === 'caja' || rol === 'owner';
       content.innerHTML = `
         <div class="empty-state" style="padding-top:60px">
           <div class="empty-icon" style="font-size:48px">🔒</div>
@@ -98,12 +115,19 @@ Pages.caja = async function() {
                 <tbody>
                   ${(res.detalle||[]).length === 0
                     ? '<tr><td colspan="4" style="text-align:center;color:var(--text3);padding:24px">Sin movimientos</td></tr>'
-                    : (res.detalle||[]).map(d => `<tr>
-                        <td>${d.mesa}</td>
-                        <td class="text-muted">${UI.fmtTime(d.cerrada_at)}</td>
-                        <td><span class="badge badge-green">${d.forma_pago || '—'}</span></td>
-                        <td class="font-mono" style="color:var(--amber);font-weight:700;text-align:right">${UI.money(d.total, sym)}</td>
-                      </tr>`).join('')}
+                    : (res.detalle||[]).map(d => {
+                        const fp2  = d.forma_pago2 && d.monto_pago2 > 0;
+                        const badge = fp2
+                          ? `<span class="badge badge-green">${d.forma_pago}</span> <span style="color:var(--text3);font-size:11px">+</span> <span class="badge badge-green">${d.forma_pago2}</span>`
+                          : `<span class="badge badge-green">${d.forma_pago || '—'}</span>`;
+                        return `<tr style="cursor:pointer" title="Clic para editar pago"
+                                     onclick="Pages.caja._editPago(${d.id},'${sym}')">
+                          <td>${d.mesa}</td>
+                          <td class="text-muted">${UI.fmtTime(d.cerrada_at)}</td>
+                          <td>${badge}</td>
+                          <td class="font-mono" style="color:var(--amber);font-weight:700;text-align:right">${UI.money(d.total, sym)}</td>
+                        </tr>`;
+                      }).join('')}
                 </tbody>
               </table>
             </div>
@@ -186,6 +210,106 @@ Pages.caja = async function() {
   } catch(e) {
     content.innerHTML = `<div class="empty-state"><p class="text-red">${e.message}</p></div>`;
   }
+};
+
+Pages.caja._editPago = function(id, sym) {
+  const detalleArr = Pages.caja._detalle || [];
+  const d = detalleArr.find(x => x.id === id);
+  if (!d) return;
+
+  const split0 = !!(d.forma_pago2 && parseFloat(d.monto_pago2 || 0) > 0);
+  const m2_0   = parseFloat(d.monto_pago2 || 0);
+  const m1_0   = d.total - m2_0;
+  const metodos = ['efectivo','tarjeta','transferencia','qr'];
+  const opts = (sel) => metodos.map(m =>
+    `<option value="${m}"${m===sel?' selected':''}>${m.charAt(0).toUpperCase()+m.slice(1)}</option>`
+  ).join('');
+
+  const tot = d.total;
+  // valores iniciales al activar split: mitad/mitad redondeado
+  const _halfA = split0 ? m1_0.toFixed(2) : (Math.floor(tot / 2 * 100) / 100).toFixed(2);
+  const _halfB = split0 ? m2_0.toFixed(2) : (tot - Math.floor(tot / 2 * 100) / 100).toFixed(2);
+
+  UI.modal({
+    title: `${d.mesa} — Modificar pago`,
+    size: 'modal-sm',
+    body: `
+      <p style="color:var(--text3);margin-bottom:16px">
+        Total: <strong>${UI.money(tot, sym)}</strong>&nbsp;&nbsp;${UI.fmtTime(d.cerrada_at)}
+      </p>
+      <div id="ep-single" style="${split0?'display:none':''}">
+        <div class="form-group">
+          <label>Método de pago</label>
+          <select class="form-control" id="ep-m1">${opts(d.forma_pago||'efectivo')}</select>
+        </div>
+      </div>
+      <div id="ep-splitrow" style="${split0?'display:flex;flex-direction:column;gap:8px':'display:none'}">
+        <div class="form-group" style="margin:0">
+          <label style="font-size:12px">Método 1</label>
+          <select class="form-control" id="ep-m1b">${opts(d.forma_pago||'efectivo')}</select>
+        </div>
+        <div class="form-group" style="margin:0">
+          <label style="font-size:12px">Monto método 1</label>
+          <input class="form-control font-mono" type="number" step="0.01" id="ep-mm1"
+                 value="${_halfA}"
+                 oninput="(function(v){var r=Math.max(0,${tot}-parseFloat(v||0));document.getElementById('ep-mm2').value=r.toFixed(2);document.getElementById('ep-resto').textContent=r<=0?'':'Resta: ${sym}'+r.toLocaleString('es-AR')})(this.value)">
+        </div>
+        <div class="form-group" style="margin:0">
+          <label style="font-size:12px">Método 2</label>
+          <select class="form-control" id="ep-m2">${opts(d.forma_pago2||'transferencia')}</select>
+        </div>
+        <div class="form-group" style="margin:0">
+          <label style="font-size:12px">Monto método 2</label>
+          <input class="form-control font-mono" type="number" step="0.01" id="ep-mm2"
+                 value="${_halfB}"
+                 oninput="(function(v){var r=Math.max(0,${tot}-parseFloat(v||0));document.getElementById('ep-mm1').value=r.toFixed(2);document.getElementById('ep-resto').textContent=r<=0?'':'Resta: ${sym}'+r.toLocaleString('es-AR')})(this.value)">
+        </div>
+        <div id="ep-resto" style="font-size:11px;color:var(--text3);text-align:right;min-height:14px"></div>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;margin-top:14px">
+        <input type="checkbox" id="ep-chk" ${split0?'checked':''}
+          onchange="(function(on){
+            document.getElementById('ep-single').style.display=on?'none':'';
+            var sr=document.getElementById('ep-splitrow');
+            sr.style.cssText=on?'display:flex;flex-direction:column;gap:8px':'display:none';
+            if(on){
+              document.getElementById('ep-m1b').value=document.getElementById('ep-m1').value;
+              var half=Math.floor(${tot}/2*100)/100;
+              document.getElementById('ep-mm1').value=half.toFixed(2);
+              document.getElementById('ep-mm2').value=(${tot}-half).toFixed(2);
+              document.getElementById('ep-mm1').focus();
+            }
+          })(this.checked)">
+        <label for="ep-chk" style="margin:0;cursor:pointer;color:var(--text2);font-size:14px">Pago dividido (dos métodos)</label>
+      </div>`,
+    footer: `
+      <button class="btn btn-ghost" onclick="UI.closeModal(this)">Cancelar</button>
+      <button class="btn btn-primary" onclick="Pages.caja._guardarPago(${d.id},${d.total})">Guardar</button>`
+  });
+};
+
+Pages.caja._guardarPago = async function(id, total) {
+  const split = document.getElementById('ep-chk')?.checked;
+  let   fp1, fp2 = '', mp2 = 0;
+  if (split) {
+    fp1 = document.getElementById('ep-m1b')?.value || 'efectivo';
+    fp2 = document.getElementById('ep-m2')?.value  || '';
+    mp2 = parseFloat(document.getElementById('ep-mm2')?.value || 0);
+    if (mp2 <= 0 || mp2 >= total) {
+      UI.toast('El segundo monto debe ser mayor a 0 y menor al total', 'error'); return;
+    }
+    if (fp1 === fp2) {
+      UI.toast('Los dos métodos deben ser diferentes', 'error'); return;
+    }
+  } else {
+    fp1 = document.getElementById('ep-m1')?.value || 'efectivo';
+  }
+  try {
+    await API.put(`/api/ordenes/${id}/pago`, { forma_pago: fp1, forma_pago2: fp2, monto_pago2: mp2 });
+    UI.closeAllModals();
+    UI.toast('Pago actualizado');
+    Pages.caja();
+  } catch(e) { UI.toast(e.message, 'error'); }
 };
 
 Pages.caja._reabrir = function(fecha) {

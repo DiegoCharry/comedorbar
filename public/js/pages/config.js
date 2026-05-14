@@ -362,7 +362,12 @@ Pages.config._renderUsers = function(users) {
   }[r] || r);
   return users.map(u => `
     <tr>
-      <td class="font-mono text-sm">${u.username}</td>
+      <td class="font-mono text-sm">
+        <div style="display:flex;align-items:center;gap:7px">
+          <span style="width:22px;height:22px;border-radius:50%;background:${u.color||'#e67e22'};flex-shrink:0;display:inline-flex;align-items:center;justify-content:center;font-size:10px;font-weight:700;color:#fff">${(u.nombre||u.username||'?')[0].toUpperCase()}</span>
+          ${u.username}
+        </div>
+      </td>
       <td style="font-weight:500">${u.nombre}</td>
       <td>${rolBadge(u.rol)}</td>
       <td>${u.activo ? '<span class="badge badge-green">Activo</span>' : '<span class="badge badge-red">Inactivo</span>'}</td>
@@ -711,6 +716,13 @@ Pages.config._eliminarZona = function(nombre) {
 
 /* ── Usuarios ───────────────────────────────────────────── */
 Pages.config._userModal = function(u = null) {
+  const _SWATCHES = ['#e67e22','#e74c3c','#e91e63','#9b59b6','#3498db','#1abc9c','#2ecc71','#f1c40f','#00bcd4','#34495e','#795548','#607d8b'];
+  const swatchHtml = _SWATCHES.map(c =>
+    `<span onclick="document.getElementById('usr-color').value='${c}';this.parentNode.querySelectorAll('.usr-swatch').forEach(s=>s.style.outline='none');this.style.outline='2px solid #fff'"
+      class="usr-swatch"
+      style="width:20px;height:20px;border-radius:50%;background:${c};cursor:pointer;display:inline-block;flex-shrink:0;outline:${(u?.color||'#e67e22')===c?'2px solid #fff':'none'};outline-offset:2px"
+      title="${c}"></span>`
+  ).join('');
   UI.modal({
     title: u ? `Editar ${u.username}` : 'Nuevo Usuario', size: 'modal-sm',
     body: `
@@ -739,6 +751,15 @@ Pages.config._userModal = function(u = null) {
             <option value="0" ${!u.activo?'selected':''}>Inactivo</option>
           </select>
         </div>` : ''}
+      </div>
+      <div class="form-group">
+        <label>Color de avatar</label>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <input type="color" id="usr-color" value="${u?.color||'#e67e22'}"
+            style="width:32px;height:32px;border:2px solid var(--border);border-radius:50%;padding:2px;cursor:pointer;background:none;flex-shrink:0"
+            oninput="this.parentNode.querySelectorAll('.usr-swatch').forEach(s=>s.style.outline='none')">
+          <div style="display:flex;gap:6px;flex-wrap:wrap">${swatchHtml}</div>
+        </div>
       </div>`,
     footer: `<button class="btn btn-ghost" onclick="UI.closeModal(this)">Cancelar</button>
              <button class="btn btn-primary" onclick="Pages.config._saveUser(${u?.id||'null'})">${u ? 'Guardar' : 'Crear'}</button>`
@@ -758,17 +779,18 @@ Pages.config._saveUser = async function(id) {
   const rolEl    = document.getElementById('usr-rol');
   const rol      = rolEl.disabled ? (rolEl.dataset.originalRol || rolEl.value) : rolEl.value;
   const activo   = id ? parseInt(document.getElementById('usr-activo')?.value ?? '1') : 1;
+  const color    = document.getElementById('usr-color')?.value || '#e67e22';
   if (!nombre) return UI.toast('Nombre requerido', 'warn');
   if (!id && !password) return UI.toast('Contraseña requerida', 'warn');
   try {
     if (id) {
-      const body = { nombre, rol, activo };
+      const body = { nombre, rol, activo, color };
       if (password) body.password = password;
       await API.put(`/api/auth/${id}`, body);
     } else {
       const username = document.getElementById('usr-username').value.trim();
       if (!username) return UI.toast('Usuario requerido', 'warn');
-      await API.post('/api/auth', { username, nombre, password, rol });
+      await API.post('/api/auth', { username, nombre, password, rol, color });
     }
     UI.closeAllModals();
     UI.toast(id ? 'Usuario actualizado' : 'Usuario creado');

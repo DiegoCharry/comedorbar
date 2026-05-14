@@ -250,7 +250,7 @@ Pages.pedido.cobrar = function(ordenId) {
         <div class="pago-tab active" data-pago="efectivo" onclick="selectPago(this)">Efectivo</div>
         <div class="pago-tab" data-pago="tarjeta" onclick="selectPago(this)">Tarjeta</div>
         <div class="pago-tab" data-pago="transferencia" onclick="selectPago(this)">Transferencia</div>
-        <div class="pago-tab" data-pago="mixto" onclick="selectPago(this)">Mixto</div>
+        <div class="pago-tab" data-pago="qr" onclick="selectPago(this)">QR</div>
       </div>
       <div id="cobro-detalle">
         <div class="form-group"><label>Total a cobrar</label>
@@ -265,6 +265,27 @@ Pages.pedido.cobrar = function(ordenId) {
         </div>
         <div id="cobro-total-final" style="font-size:13px;color:var(--text2)"></div>
       </div>
+      <div style="display:flex;align-items:center;gap:8px;margin:12px 0 8px">
+        <input type="checkbox" id="cobro-split" onchange="toggleSplit(this.checked,${ord.total})">
+        <label for="cobro-split" style="margin:0;cursor:pointer;color:var(--text2);font-size:14px">Pago dividido (dos métodos)</label>
+      </div>
+      <div id="cobro-split-row" style="display:none;background:var(--bg3);padding:12px;border-radius:var(--radius);gap:10px;flex-direction:column">
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+          <div class="form-group" style="margin:0"><label style="font-size:12px">Método 2</label>
+            <select class="form-control" id="cobro-m2">
+              <option value="tarjeta">Tarjeta</option>
+              <option value="transferencia">Transferencia</option>
+              <option value="qr">QR</option>
+              <option value="efectivo">Efectivo</option>
+            </select>
+          </div>
+          <div class="form-group" style="margin:0"><label style="font-size:12px">Monto método 2</label>
+            <input class="form-control font-mono" type="number" step="0.01" id="cobro-mm2" placeholder="0.00"
+                   oninput="document.getElementById('cobro-mm2-resto').textContent='Método 1: '+UI.money(Math.max(0,${ord.total}-parseFloat(this.value||0)),'${sym}')">
+          </div>
+        </div>
+        <div id="cobro-mm2-resto" style="font-size:12px;color:var(--text3)"></div>
+      </div>
       <div class="form-group mt-8"><label>Observaciones</label>
         <input class="form-control" id="cobro-obs" placeholder="Opcional">
       </div>`,
@@ -277,6 +298,20 @@ Pages.pedido.cobrar = function(ordenId) {
 window.selectPago = function(el) {
   document.querySelectorAll('.pago-tab').forEach(t => t.classList.remove('active'));
   el.classList.add('active');
+};
+
+window.toggleSplit = function(on, total) {
+  const row = document.getElementById('cobro-split-row');
+  if (!row) return;
+  row.style.display = on ? 'flex' : 'none';
+  if (on) {
+    document.getElementById('cobro-mm2').value = '';
+    document.getElementById('cobro-mm2-resto').textContent = 'Método 1: ' + UI.money(total, App.config().moneda || '$');
+    document.getElementById('cobro-recibido').closest('.form-group').style.display = 'none';
+    document.getElementById('cobro-vuelto').style.display = 'none';
+  } else {
+    document.getElementById('cobro-recibido').closest('.form-group').style.display = '';
+  }
 };
 
 window.calcVuelto = function() {
@@ -309,8 +344,18 @@ Pages.pedido._confirmarCobro = async function(ordenId) {
   const formaPago = document.querySelector('.pago-tab.active')?.dataset.pago || 'efectivo';
   const descuento = parseFloat(document.getElementById('cobro-desc').value) || 0;
   const obs       = document.getElementById('cobro-obs').value;
+  const split     = document.getElementById('cobro-split')?.checked;
+  let   fp2 = '', mp2 = 0;
+  if (split) {
+    fp2 = document.getElementById('cobro-m2')?.value || '';
+    mp2 = parseFloat(document.getElementById('cobro-mm2')?.value || 0);
+    if (mp2 <= 0) { UI.toast('Ingresá el monto del segundo método', 'error'); return; }
+    const ord = Pages.pedido._orden;
+    const totalFinal = Math.max(0, (ord?.total || 0) - descuento);
+    if (mp2 >= totalFinal) { UI.toast('El segundo monto debe ser menor al total', 'error'); return; }
+  }
   try {
-    await API.post(`/api/ordenes/${ordenId}/cobrar`, { descuento, forma_pago: formaPago, observaciones: obs });
+    await API.post(`/api/ordenes/${ordenId}/cobrar`, { descuento, forma_pago: formaPago, forma_pago2: fp2, monto_pago2: mp2, observaciones: obs });
     await API.post(`/api/ordenes/${ordenId}/enviar-cocina`, {});
     UI.closeAllModals();
     UI.toast('Mesa cobrada ✓', 'ok', 2500);

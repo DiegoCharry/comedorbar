@@ -1,33 +1,53 @@
 @echo off
-title Comedor-Bar
+chcp 65001 > nul
+cd /d "%~dp0"
+
 echo.
-echo  ==========================================
-echo   Sistema Comedor-Bar
-echo  ==========================================
+echo =============================================
+echo   Comedor ^& Bar  -  Iniciar servidor
+echo =============================================
 echo.
 
-:: Verificar Python
-python --version >nul 2>&1
+REM Regla de Firewall (una sola vez)
+netsh advfirewall firewall show rule name="ComerdorBar Puerto 3000" >nul 2>&1
 if errorlevel 1 (
-    echo  ERROR: Python no está instalado.
-    echo  Instalar desde https://www.python.org
-    pause
-    exit /b
+    netsh advfirewall firewall add rule name="ComerdorBar Puerto 3000" protocol=TCP dir=in localport=3000 action=allow >nul 2>&1
+    if errorlevel 1 (
+        echo [firewall] ADVERTENCIA: ejecuta como Administrador para acceso desde celulares.
+    ) else (
+        echo [firewall] Puerto 3000 habilitado OK
+    )
+) else (
+    echo [firewall] OK
 )
 
-:: Instalar dependencias si hace falta
-echo  Verificando dependencias...
-pip install flask flask-cors --quiet
+REM Cerrar procesos anteriores
+echo [1/2] Cerrando procesos anteriores en puerto 3000...
+for /f "tokens=5" %%P in ('netstat -ano ^| findstr ":3000.*LISTENING" 2^>nul') do (
+    taskkill /PID %%P /F >nul 2>&1
+)
+timeout /t 1 /nobreak >nul
+echo        OK
 
-:: Abrir navegador después de 2 segundos
-timeout /t 2 >nul
-start "" http://localhost:3000
+REM Iniciar servidor
+echo [2/2] Iniciando servidor...
+wscript.exe "%~dp0iniciar_oculto.vbs"
+echo        OK
 
-:: Iniciar servidor
+REM Mostrar IPs
 echo.
-echo  Servidor iniciado en http://localhost:3000
-echo  Para detener: cerrar esta ventana
+echo =============================================
+echo   Listo! Navegador abriendo...
+echo =============================================
 echo.
-python app.py
-
-pause
+echo   Desde esta PC:   http://localhost:3000
+for /f "tokens=2 delims=:" %%A in ('ipconfig ^| findstr /R "IPv4.*192\." 2^>nul') do (
+    for /f "tokens=1" %%B in ("%%A") do (
+        echo   Desde celular:   http://%%B:3000
+        echo   Carta ^(QR^):      http://%%B:3000/carta
+    )
+)
+echo.
+echo   Podes cerrar esta ventana.
+echo.
+timeout /t 5 /nobreak >nul

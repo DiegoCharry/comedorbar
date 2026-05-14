@@ -11,7 +11,8 @@ CREATE TABLE IF NOT EXISTS usuarios (
   username   TEXT    UNIQUE NOT NULL,
   password   TEXT    NOT NULL,
   nombre     TEXT    NOT NULL,
-  rol        TEXT    NOT NULL CHECK(rol IN ('admin','caja','mesero')),
+  rol        TEXT    NOT NULL CHECK(rol IN ('admin','caja','mesero','owner')),
+  color      TEXT    NOT NULL DEFAULT '#e67e22',
   activo     INTEGER NOT NULL DEFAULT 1,
   created_at TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
 );
@@ -61,6 +62,8 @@ CREATE TABLE IF NOT EXISTS ordenes (
   descuento    REAL    NOT NULL DEFAULT 0,
   total        REAL    NOT NULL DEFAULT 0,
   forma_pago   TEXT    DEFAULT '',
+  forma_pago2  TEXT    DEFAULT '',
+  monto_pago2  REAL    DEFAULT 0,
   observaciones TEXT   DEFAULT ''
 );
 
@@ -103,6 +106,14 @@ CREATE TABLE IF NOT EXISTS cierres_caja (
   observaciones   TEXT    DEFAULT '',
   backup_file     TEXT    DEFAULT '',
   created_at      TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
+);
+
+-- ── APERTURAS DE CAJA ───────────────────────────────────────
+CREATE TABLE IF NOT EXISTS aperturas_caja (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  usuario_id INTEGER NOT NULL REFERENCES usuarios(id),
+  fecha      TEXT    NOT NULL DEFAULT (date('now','localtime')),
+  created_at TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
 );
 
 -- ── RESERVAS ────────────────────────────────────────────────

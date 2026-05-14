@@ -121,12 +121,14 @@ def rows_to_list(rows):
     return [dict(r) for r in rows]
 
 # ─── Activity log ─────────────────────────────────────────────────────────────
-def log_action(accion, detalle='', nombre=None):
+def log_action(accion, detalle='', nombre=None, color=None):
     try:
         if nombre is None:
             nombre = g.user.get('nombre', '') if hasattr(g, 'user') else ''
-        q("INSERT INTO activity_log (usuario_nombre,accion,detalle) VALUES (?,?,?)",
-          (nombre, accion, detalle or ''))
+        if color is None:
+            color = g.user.get('color', '') if hasattr(g, 'user') else ''
+        q("INSERT INTO activity_log (usuario_nombre,usuario_color,accion,detalle) VALUES (?,?,?,?)",
+          (nombre, color or '', accion, detalle or ''))
     except Exception:
         pass
 
@@ -136,6 +138,7 @@ import hmac, json, base64
 def make_token(user):
     payload = json.dumps({"id": user["id"], "username": user["username"],
                           "nombre": user["nombre"], "rol": user["rol"],
+                          "color": user.get("color") or "#e67e22",
                           "exp": int(time.time()) + 43200})
     b64     = base64.b64encode(payload.encode()).decode()
     sig     = hmac.new(SECRET.encode(), b64.encode(), hashlib.sha256).hexdigest()
@@ -198,6 +201,32 @@ def init_db():
         db.commit()
     except Exception:
         pass
+    # Migración: tabla aperturas_caja
+    db.execute("""CREATE TABLE IF NOT EXISTS aperturas_caja (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        usuario_id INTEGER NOT NULL,
+        fecha TEXT NOT NULL DEFAULT (date('now','localtime')),
+        created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+    )""")
+    db.commit()
+    # Migración: columnas split payment en ordenes
+    try:
+        cols = [r[1] for r in db.execute("PRAGMA table_info(ordenes)").fetchall()]
+        if 'forma_pago2' not in cols:
+            db.execute("ALTER TABLE ordenes ADD COLUMN forma_pago2 TEXT DEFAULT ''")
+        if 'monto_pago2' not in cols:
+            db.execute("ALTER TABLE ordenes ADD COLUMN monto_pago2 REAL DEFAULT 0")
+        db.commit()
+    except Exception:
+        pass
+    # Migración: columna color en usuarios
+    try:
+        ucols = [r[1] for r in db.execute("PRAGMA table_info(usuarios)").fetchall()]
+        if 'color' not in ucols:
+            db.execute("ALTER TABLE usuarios ADD COLUMN color TEXT DEFAULT '#e67e22'")
+        db.commit()
+    except Exception:
+        pass
     # Migración: agregar rol 'owner' al CHECK constraint de usuarios
     try:
         chk = db.execute("SELECT sql FROM sqlite_master WHERE name='usuarios'").fetchone()
@@ -257,7 +286,7 @@ def init_db():
                        (i, f"Mesa {i}", 4, zonas[i-1]))
 
         for k, v in [("nombre_local","Mi Comedor & Bar"),("direccion",""),("telefono",""),
-                      ("logo",""),("logo_ticket",""),("ticket_pie","¡Gracias por su visita!"),
+                      ("logo",""),("logo_ticket",""),("ticket_pie","!Gracias por su visita!"),
                       ("moneda","$"),("printer_ip",""),("printer_nombre","POS")]:
             db.execute("INSERT OR IGNORE INTO config (clave,valor) VALUES (?,?)", (k, v))
         db.commit()
@@ -284,10 +313,19 @@ def init_db():
     db.execute("""CREATE TABLE IF NOT EXISTS activity_log (
         id             INTEGER PRIMARY KEY AUTOINCREMENT,
         usuario_nombre TEXT NOT NULL DEFAULT '',
+        usuario_color  TEXT DEFAULT '',
         accion         TEXT NOT NULL,
         detalle        TEXT DEFAULT '',
         created_at     TEXT NOT NULL DEFAULT (datetime('now','localtime'))
     )""")
+    # Migración: columna usuario_color en activity_log existente
+    try:
+        lcols = [r[1] for r in db.execute("PRAGMA table_info(activity_log)").fetchall()]
+        if 'usuario_color' not in lcols:
+            db.execute("ALTER TABLE activity_log ADD COLUMN usuario_color TEXT DEFAULT ''")
+        db.commit()
+    except Exception:
+        pass
     # Migración: tablas delivery
     db.execute("""CREATE TABLE IF NOT EXISTS pedidos_delivery (
         id             INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -333,8 +371,14 @@ def init_db():
 def get_log():
     limit = min(int(request.args.get("limit", 20)), 100)
     rows  = rows_to_list(q(
-        "SELECT id,usuario_nombre,accion,detalle,created_at FROM activity_log ORDER BY id DESC LIMIT ?",
+        "SELECT id,usuario_nombre,usuario_color,accion,detalle,created_at FROM activity_log ORDER BY id DESC LIMIT ?",
         (limit,)))
+    # Mapa color actual por nombre de usuario (para entradas sin color o con color viejo)
+    color_map = {r["nombre"]: (r["color"] or "#e67e22")
+                 for r in q("SELECT nombre, color FROM usuarios WHERE eliminado=0")}
+    for row in rows:
+        # El color actual del usuario tiene prioridad sobre el guardado en el log
+        row["usuario_color"] = color_map.get(row["usuario_nombre"]) or row.get("usuario_color") or "#e67e22"
     return jsonify(rows)
 
 @app.post("/api/auth/login")
@@ -346,7 +390,7 @@ def login():
     token = make_token(user)
     log_action("Inicio de sesión", "", nombre=user["nombre"])
     resp  = jsonify({"ok":True, "token":token,
-                     "user":{"id":user["id"],"username":user["username"],"nombre":user["nombre"],"rol":user["rol"]}})
+                     "user":{"id":user["id"],"username":user["username"],"nombre":user["nombre"],"rol":user["rol"],"color":user.get("color") or "#e67e22"}})
     resp.set_cookie("token", token, max_age=43200, httponly=True)
     return resp
 
@@ -561,7 +605,7 @@ def me(): return jsonify(g.user)
 @auth_required
 def list_users():
     if g.user["rol"] not in ("admin","owner"): return jsonify({"error":"Sin permiso"}), 403
-    return jsonify(rows_to_list(q("SELECT id,username,nombre,rol,activo FROM usuarios WHERE eliminado=0 ORDER BY id")))
+    return jsonify(rows_to_list(q("SELECT id,username,nombre,rol,activo,color FROM usuarios WHERE eliminado=0 ORDER BY id")))
 
 @app.post("/api/auth")
 @auth_required
@@ -572,13 +616,14 @@ def create_user():
     if not username: return jsonify({"error":"Usuario requerido"}), 400
     # Si existía pero fue eliminado, reutilizar la fila
     old = row_to_dict(qone("SELECT id FROM usuarios WHERE username=? AND eliminado=1", (username,)))
+    color = d.get("color") or "#e67e22"
     if old:
-        q("UPDATE usuarios SET password=?,nombre=?,rol=?,activo=1,eliminado=0 WHERE id=?",
-          (hash_pw(d["password"]), d["nombre"], d["rol"], old["id"]))
+        q("UPDATE usuarios SET password=?,nombre=?,rol=?,activo=1,eliminado=0,color=? WHERE id=?",
+          (hash_pw(d["password"]), d["nombre"], d["rol"], color, old["id"]))
         return jsonify({"id": old["id"]})
     try:
-        uid = insert("INSERT INTO usuarios (username,password,nombre,rol) VALUES (?,?,?,?)",
-                     (username, hash_pw(d["password"]), d["nombre"], d["rol"]))
+        uid = insert("INSERT INTO usuarios (username,password,nombre,rol,color) VALUES (?,?,?,?,?)",
+                     (username, hash_pw(d["password"]), d["nombre"], d["rol"], color))
         return jsonify({"id":uid})
     except Exception:
         return jsonify({"error":"El nombre de usuario ya está en uso"}), 400
@@ -597,8 +642,9 @@ def update_user(uid):
         return jsonify({"error":"Solo un owner puede asignar el rol owner"}), 403
     if d.get("password"):
         q("UPDATE usuarios SET password=? WHERE id=?", (hash_pw(d["password"]), uid))
-    q("UPDATE usuarios SET nombre=?,rol=?,activo=? WHERE id=?",
-      (d.get("nombre"), d.get("rol"), d.get("activo",1), uid))
+    color = d.get("color") or target.get("color") or "#e67e22"
+    q("UPDATE usuarios SET nombre=?,rol=?,activo=?,color=? WHERE id=?",
+      (d.get("nombre"), d.get("rol"), d.get("activo",1), color, uid))
     return jsonify({"ok":True})
 
 @app.delete("/api/auth/<int:uid>")
@@ -811,12 +857,29 @@ def cobrar(oid):
     desc  = float(d.get("descuento",0) or 0)
     total = max(0, float(orden["subtotal"]) - desc)
     now   = datetime.now().isoformat()
-    q("UPDATE ordenes SET estado='pagada',cerrada_at=?,descuento=?,total=?,forma_pago=?,observaciones=? WHERE id=?",
-      (now, desc, total, d.get("forma_pago","efectivo"), d.get("observaciones",""), oid))
+    q("UPDATE ordenes SET estado='pagada',cerrada_at=?,descuento=?,total=?,forma_pago=?,forma_pago2=?,monto_pago2=?,observaciones=? WHERE id=?",
+      (now, desc, total, d.get("forma_pago","efectivo"), d.get("forma_pago2",""), float(d.get("monto_pago2",0) or 0), d.get("observaciones",""), oid))
     mesa = row_to_dict(qone("SELECT nombre FROM mesas WHERE id=?", (orden["mesa_id"],)))
     sym  = get_config_dict().get("moneda","$")
     log_action("Cobró mesa", f"{mesa['nombre'] if mesa else 'Mesa'} — {sym}{int(total):,}".replace(",","."))
     return jsonify({"ok":True,"total":total})
+
+@app.put("/api/ordenes/<int:oid>/pago")
+@auth_required
+def update_orden_pago(oid):
+    if g.user["rol"] not in ("caja","admin","owner"):
+        return jsonify({"error":"Sin permiso"}), 403
+    d      = request.json or {}
+    orden  = row_to_dict(qone("SELECT id FROM ordenes WHERE id=? AND estado='pagada'", (oid,)))
+    if not orden: return jsonify({"error":"Orden no encontrada"}), 404
+    fp1 = d.get("forma_pago","efectivo")
+    fp2 = d.get("forma_pago2","")
+    mp2 = float(d.get("monto_pago2", 0) or 0)
+    q("UPDATE ordenes SET forma_pago=?, forma_pago2=?, monto_pago2=? WHERE id=?",
+      (fp1, fp2, mp2, oid))
+    detalle = fp1 + (f" + {fp2} ${mp2:.0f}" if fp2 and mp2 > 0 else "")
+    log_action("Modificó forma de pago", f"Orden #{oid}: {detalle}")
+    return jsonify({"ok": True})
 
 @app.post("/api/ordenes/<int:oid>/cancelar")
 @auth_required
@@ -1280,7 +1343,7 @@ def delivery_imprimir_ticket(pid):
     e.text("==========================================\n")
     e.text(f"Pago: {pedido.get('forma_pago','').upper()}\n")
     e.text("------------------------------------------\n")
-    pie = cfg.get("ticket_pie","¡Gracias por su visita!")
+    pie = cfg.get("ticket_pie","!Gracias por su visita!")
     if pie: e.text(pie+"\n")
     e.feed(3).cut()
     try:
@@ -1309,10 +1372,20 @@ def resumen():
     fecha = request.args.get("fecha") or date.today().isoformat()
     ventas     = qone("SELECT COUNT(*) AS cnt, COALESCE(SUM(total),0) AS tot FROM ordenes WHERE estado='pagada' AND date(cerrada_at)=?", (fecha,))
     ventas_del = qone("SELECT COUNT(*) AS cnt, COALESCE(SUM(total),0) AS tot FROM pedidos_delivery WHERE estado='entregado' AND date(entregado_at)=?", (fecha,))
-    por_pago   = q("SELECT forma_pago, COALESCE(SUM(total),0) AS total FROM ordenes WHERE estado='pagada' AND date(cerrada_at)=? GROUP BY forma_pago", (fecha,))
+    _ordenes_pago = q("SELECT total, forma_pago, forma_pago2, monto_pago2 FROM ordenes WHERE estado='pagada' AND date(cerrada_at)=?", (fecha,))
+    pago_map_mesas = {}
+    for _o in _ordenes_pago:
+        _fp1 = _o["forma_pago"] or "efectivo"
+        _mp2 = float(_o["monto_pago2"] or 0)
+        _mp1 = float(_o["total"] or 0) - _mp2
+        pago_map_mesas[_fp1] = pago_map_mesas.get(_fp1, 0) + _mp1
+        if _o["forma_pago2"] and _mp2 > 0:
+            _fp2 = _o["forma_pago2"]
+            pago_map_mesas[_fp2] = pago_map_mesas.get(_fp2, 0) + _mp2
+    por_pago = [{"forma_pago": k, "total": v} for k, v in pago_map_mesas.items()]
     por_pago_del = q("SELECT forma_pago, COALESCE(SUM(total),0) AS total FROM pedidos_delivery WHERE estado='entregado' AND date(entregado_at)=? GROUP BY forma_pago", (fecha,))
     gastos     = qone("SELECT COALESCE(SUM(monto),0) AS tot FROM gastos WHERE fecha=?", (fecha,))
-    detalle    = q("""SELECT o.id,m.nombre AS mesa,o.cerrada_at,o.total,o.forma_pago,o.descuento
+    detalle    = q("""SELECT o.id,m.nombre AS mesa,o.cerrada_at,o.total,o.forma_pago,o.forma_pago2,o.monto_pago2,o.descuento
                    FROM ordenes o JOIN mesas m ON m.id=o.mesa_id
                    WHERE o.estado='pagada' AND date(o.cerrada_at)=? ORDER BY o.cerrada_at""", (fecha,))
     detalle_del = q("""SELECT id, nombre AS mesa, entregado_at AS cerrada_at, total, forma_pago, hora_entrega, 0 AS descuento, 1 AS es_delivery
@@ -1339,9 +1412,22 @@ def resumen():
 @auth_required
 def caja_estado():
     hoy = date.today().isoformat()
+    apertura = qone("SELECT id FROM aperturas_caja WHERE fecha=? ORDER BY id DESC LIMIT 1", (hoy,))
+    if not apertura:
+        return jsonify({"abierta": False, "sin_apertura": True})
     ultimo = qone("SELECT reabierta FROM cierres_caja WHERE fecha=? ORDER BY id DESC LIMIT 1", (hoy,))
     abierta = (ultimo is None) or bool(ultimo[0])
-    return jsonify({"abierta": abierta})
+    return jsonify({"abierta": abierta, "sin_apertura": False})
+
+@app.post("/api/caja/abrir")
+@auth_required
+def abrir_caja():
+    if g.user["rol"] not in ("caja","admin","owner"):
+        return jsonify({"error":"Sin permiso"}), 403
+    hoy = date.today().isoformat()
+    q("INSERT INTO aperturas_caja (usuario_id, fecha) VALUES (?,?)", (g.user["id"], hoy))
+    log_action("Apertura de caja", f"Turno abierto para {hoy}")
+    return jsonify({"ok": True})
 
 @app.post("/api/cierre")
 @auth_required
@@ -1417,13 +1503,15 @@ def get_reporte():
     # Soporte rango desde/hasta  (backward-compat: ?fecha= sigue funcionando)
     desde = request.args.get("desde") or request.args.get("fecha") or date.today().isoformat()
     hasta = request.args.get("hasta") or desde
-    mesas = rows_to_list(q("""SELECT o.id, m.nombre AS mesa, o.cerrada_at, o.total, o.forma_pago, o.descuento
+    mesas = rows_to_list(q("""SELECT o.id, m.nombre AS mesa, o.cerrada_at, o.total,
+                              o.forma_pago, o.forma_pago2, o.monto_pago2, o.descuento
                FROM ordenes o JOIN mesas m ON m.id=o.mesa_id
                WHERE o.estado='pagada' AND date(o.cerrada_at) BETWEEN ? AND ?
                ORDER BY o.cerrada_at""", (desde, hasta)))
-    bar = rows_to_list(q("""SELECT producto_nombre, precio, COUNT(*) AS qty, SUM(precio) AS subtotal
+    bar = rows_to_list(q("""SELECT producto_nombre, COUNT(*) AS qty, SUM(precio) AS subtotal,
+               ROUND(SUM(precio)*1.0/COUNT(*),2) AS precio_prom
                FROM bar_ventas WHERE fecha BETWEEN ? AND ?
-               GROUP BY producto_nombre, precio ORDER BY producto_nombre""", (desde, hasta)))
+               GROUP BY producto_nombre ORDER BY qty DESC""", (desde, hasta)))
     delivery = rows_to_list(q("""SELECT id, nombre, total, forma_pago, hora_entrega, entregado_at
                FROM pedidos_delivery WHERE estado='entregado' AND date(entregado_at) BETWEEN ? AND ?
                ORDER BY entregado_at""", (desde, hasta)))
@@ -1431,6 +1519,69 @@ def get_reporte():
     total_mesas    = sum(float(m["total"]    or 0) for m in mesas)
     total_bar      = sum(float(b["subtotal"] or 0) for b in bar)
     total_delivery = sum(float(d["total"]    or 0) for d in delivery)
+
+    # ── Por forma de pago (mesas con split + delivery) ──────────
+    fp_map = {}
+    for m in mesas:
+        mp2 = float(m["monto_pago2"] or 0)
+        fp1 = (m["forma_pago"] or "efectivo").lower()
+        fp_map[fp1] = fp_map.get(fp1, 0) + float(m["total"] or 0) - mp2
+        if m["forma_pago2"] and mp2 > 0:
+            fp2 = m["forma_pago2"].lower()
+            fp_map[fp2] = fp_map.get(fp2, 0) + mp2
+    for d in delivery:
+        fp = (d["forma_pago"] or "efectivo").lower()
+        fp_map[fp] = fp_map.get(fp, 0) + float(d["total"] or 0)
+    order_fp = ["efectivo", "tarjeta", "transferencia", "qr"]
+    por_forma_pago = [{"forma_pago": k, "monto": round(fp_map.pop(k), 2)}
+                      for k in order_fp if k in fp_map]
+    por_forma_pago += [{"forma_pago": k, "monto": round(v, 2)} for k, v in sorted(fp_map.items())]
+
+    # ── Ventas por día ──────────────────────────────────────────
+    dias_mesas_q = rows_to_list(q("""SELECT date(cerrada_at) as fecha,
+               SUM(total) as mesas, COUNT(*) as cant
+               FROM ordenes WHERE estado='pagada' AND date(cerrada_at) BETWEEN ? AND ?
+               GROUP BY date(cerrada_at)""", (desde, hasta)))
+    dias_bar_q   = rows_to_list(q("""SELECT fecha, SUM(precio) as bar_tot
+               FROM bar_ventas WHERE fecha BETWEEN ? AND ?
+               GROUP BY fecha""", (desde, hasta)))
+    dias_del_q   = rows_to_list(q("""SELECT date(entregado_at) as fecha, SUM(total) as del_tot
+               FROM pedidos_delivery WHERE estado='entregado' AND date(entregado_at) BETWEEN ? AND ?
+               GROUP BY date(entregado_at)""", (desde, hasta)))
+    dias_map = {}
+    for r in dias_mesas_q:
+        dias_map.setdefault(r["fecha"], {})["mesas"] = float(r["mesas"] or 0)
+        dias_map[r["fecha"]]["cant"] = int(r["cant"] or 0)
+    for r in dias_bar_q:
+        dias_map.setdefault(r["fecha"], {})["bar"] = float(r["bar_tot"] or 0)
+    for r in dias_del_q:
+        dias_map.setdefault(r["fecha"], {})["delivery"] = float(r["del_tot"] or 0)
+    por_dia = []
+    for fd in sorted(dias_map.keys()):
+        dv = dias_map[fd]
+        m_v = dv.get("mesas", 0); b_v = dv.get("bar", 0); d_v = dv.get("delivery", 0)
+        por_dia.append({"fecha": fd, "mesas": m_v, "bar": b_v, "delivery": d_v,
+                        "total": m_v + b_v + d_v, "cant": dv.get("cant", 0)})
+
+    # ── Top 10 productos más vendidos (mesas + barra) ───────────
+    top_mesas_q = rows_to_list(q("""SELECT oi.nombre_snapshot AS nombre,
+               SUM(oi.cantidad) AS qty, SUM(oi.precio_snapshot * oi.cantidad) AS subtotal
+               FROM orden_items oi JOIN ordenes o ON o.id = oi.orden_id
+               WHERE o.estado='pagada' AND date(o.cerrada_at) BETWEEN ? AND ?
+               GROUP BY oi.nombre_snapshot""", (desde, hasta)))
+    top_bar_q   = rows_to_list(q("""SELECT producto_nombre AS nombre,
+               COUNT(*) AS qty, SUM(precio) AS subtotal
+               FROM bar_ventas WHERE fecha BETWEEN ? AND ?
+               GROUP BY producto_nombre""", (desde, hasta)))
+    top_map = {}
+    for r in top_mesas_q + top_bar_q:
+        k = r["nombre"]
+        if k not in top_map:
+            top_map[k] = {"nombre": k, "qty": 0, "subtotal": 0.0}
+        top_map[k]["qty"]      += int(r["qty"] or 0)
+        top_map[k]["subtotal"] += float(r["subtotal"] or 0)
+    top_productos = sorted(top_map.values(), key=lambda x: x["qty"], reverse=True)[:10]
+
     # Cierre solo aplica a vista de un día exacto
     cierre = None
     if desde == hasta:
@@ -1439,7 +1590,10 @@ def get_reporte():
                     "mesas":mesas, "bar":bar, "delivery":delivery,
                     "total_mesas":total_mesas, "total_bar":total_bar,
                     "total_delivery":total_delivery, "total_gastos":total_gastos,
-                    "total":total_mesas+total_bar+total_delivery, "cierre":cierre})
+                    "total":total_mesas+total_bar+total_delivery, "cierre":cierre,
+                    "por_forma_pago": por_forma_pago,
+                    "por_dia": por_dia,
+                    "top_productos": top_productos})
 
 # ─── ACTUALIZACIONES ─────────────────────────────────────────────────────────
 
@@ -1556,8 +1710,9 @@ def update_apply():
         f"timeout /t 3 /nobreak >nul\r\n"
         f"taskkill /f /pid {pid} >nul 2>&1\r\n"
         f"timeout /t 1 /nobreak >nul\r\n"
-        f'cd /d "{BASE_DIR}"\r\n'
-        f"start \"\" python app.py\r\n"
+        f"for /f \"tokens=5\" %%a in ('netstat -ano ^| findstr \":3000\" ^| findstr \"LISTENING\"') do taskkill /f /pid %%a >nul 2>&1\r\n"
+        f"timeout /t 1 /nobreak >nul\r\n"
+        f'powershell -NoProfile -WindowStyle Hidden -Command "Start-Process python -ArgumentList app.py -WorkingDirectory \\"{BASE_DIR}\\" -WindowStyle Hidden"\r\n'
         f"del \"%~f0\"\r\n",
         encoding="utf-8"
     )
@@ -1706,8 +1861,11 @@ class ESCPOS:
         n = ((min(w,8)-1) << 4) | (min(h,8)-1)
         self._buf += self.GS + b'!' + bytes([n]); return self
 
+    # Caracteres que algunas impresoras no manejan bien (puntuación invertida española)
+    _NORMALIZE = str.maketrans({'¡': '!', '¿': '?'})
+
     def text(self, s):
-        self._buf += s.encode('cp850', errors='replace'); return self
+        self._buf += s.translate(self._NORMALIZE).encode('cp850', errors='replace'); return self
 
     def lf(self, n=1):
         self._buf += b'\n' * n; return self
@@ -2297,7 +2455,7 @@ td.c{{text-align:center;white-space:nowrap;padding:3px 4px}}
 <hr>
 <div class="pago">Pago: <b>{orden.get("forma_pago","—")}</b></div>
 <hr>
-<div class="c pie">{cfg.get("ticket_pie","¡Gracias por su visita!")}</div><br>
+<div class="c pie">{cfg.get("ticket_pie","!Gracias por su visita!")}</div><br>
 <script>window.onload=()=>{{window.print()}}</script></body></html>"""
     return html, 200, {"Content-Type":"text/html;charset=utf-8"}
 

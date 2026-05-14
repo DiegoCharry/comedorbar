@@ -5,7 +5,8 @@ const App = (() => {
   let _page         = 'mesas';
   let _config       = {};
   let _pollTimer    = null;
-  let _cajaAbierta  = true;
+  let _cajaAbierta     = false;
+  let _cajaSinApertura = true;
 
   /* ── Tema día / noche ──────────────────────────── */
   const _iconSun  = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>`;
@@ -74,7 +75,8 @@ const App = (() => {
   async function checkCaja() {
     try {
       const r = await API.get('/api/caja/estado');
-      _cajaAbierta = r.abierta;
+      _cajaAbierta     = r.abierta;
+      _cajaSinApertura = r.sin_apertura || false;
     } catch {}
   }
 
@@ -110,11 +112,16 @@ const App = (() => {
     // Usuario en sidebar
     document.getElementById('user-name').textContent   = _user.nombre;
     document.getElementById('user-role').textContent   = { admin:'Administrador', caja:'Cajero', mesero:'Mesero', owner:'Owner' }[_user.rol] || _user.rol;
-    document.getElementById('user-avatar').textContent = _user.nombre[0].toUpperCase();
+    const _avatarEl = document.getElementById('user-avatar');
+    _avatarEl.textContent = _user.nombre[0].toUpperCase();
+    if (_user.color) _avatarEl.style.background = _user.color;
 
     // Permisos de menú (sidebar)
     document.querySelectorAll('.admin-only').forEach(el => {
       el.style.display = ['admin','owner'].includes(_user.rol) ? '' : 'none';
+    });
+    document.querySelectorAll('.can-shutdown').forEach(el => {
+      el.style.display = ['admin','owner','caja'].includes(_user.rol) ? '' : 'none';
     });
     if (_user.rol === 'mesero') {
       document.getElementById('nav-section-admin').style.display = 'none';
@@ -290,8 +297,18 @@ const App = (() => {
   function user()              { return _user; }
   function config()            { return _config; }
   function reloadConfig()      { return loadConfig(); }
-  function cajaAbierta()       { return _cajaAbierta; }
-  function setCajaAbierta(v)   { _cajaAbierta = v; }
+  function cajaAbierta()        { return _cajaAbierta; }
+  function cajaSinApertura()    { return _cajaSinApertura; }
+  function setCajaAbierta(v)    { _cajaAbierta = v; }
+
+  async function abrirCaja() {
+    try {
+      await API.post('/api/caja/abrir');
+      _cajaAbierta     = true;
+      _cajaSinApertura = false;
+      navigate(_page);
+    } catch(e) { UI.toast(e.message, 'error'); }
+  }
 
   function shutdown() {
     UI.confirm('¿Apagar el sistema? Se cerrará el servidor.', async () => {
@@ -308,7 +325,7 @@ const App = (() => {
 
   function setActivePage(page) { _page = page; }
 
-  return { init, logout, navigate, setActivePage, toggleTheme, user, config, reloadConfig, cajaAbierta, setCajaAbierta, checkCaja, shutdown };
+  return { init, logout, navigate, setActivePage, toggleTheme, user, config, reloadConfig, cajaAbierta, cajaSinApertura, setCajaAbierta, checkCaja, abrirCaja, shutdown };
 })();
 
 document.addEventListener('DOMContentLoaded', () => App.init());
@@ -353,11 +370,30 @@ const MobileNav = {
 /* Helper compartido: pantalla de caja cerrada */
 Pages._cajaCerrada = function(content, hdrAct) {
   if (hdrAct) hdrAct.innerHTML = '';
-  content.innerHTML = `
-    <div class="empty-state" style="padding-top:80px">
-      <div style="font-size:56px;margin-bottom:12px">🔒</div>
-      <h3 style="margin-bottom:8px">Caja cerrada</h3>
-      <p style="color:var(--text3);margin-bottom:24px">Reabrí la caja para comenzar a operar.</p>
-      <button class="btn btn-primary" onclick="App.navigate('caja')">Ir a Caja</button>
-    </div>`;
+  const rol         = App.user().rol;
+  const puedeAbrir  = ['admin','caja','owner'].includes(rol);
+  const sinApertura = App.cajaSinApertura();
+
+  if (sinApertura) {
+    content.innerHTML = puedeAbrir
+      ? `<div class="empty-state" style="padding-top:80px">
+           <div style="font-size:56px;margin-bottom:12px">🔒</div>
+           <h3 style="margin-bottom:8px">Turno sin abrir</h3>
+           <p style="color:var(--text3);margin-bottom:24px">Abrí el turno para comenzar a operar.</p>
+           <button class="btn btn-primary" onclick="App.abrirCaja()">Abrir Turno</button>
+         </div>`
+      : `<div class="empty-state" style="padding-top:80px">
+           <div style="font-size:56px;margin-bottom:12px">🔒</div>
+           <h3 style="margin-bottom:8px">Turno sin abrir</h3>
+           <p style="color:var(--text3)">El cajero aún no abrió el turno del día.</p>
+         </div>`;
+  } else {
+    content.innerHTML = `
+      <div class="empty-state" style="padding-top:80px">
+        <div style="font-size:56px;margin-bottom:12px">🔒</div>
+        <h3 style="margin-bottom:8px">Caja cerrada</h3>
+        <p style="color:var(--text3);margin-bottom:24px">Reabrí la caja para continuar operando.</p>
+        ${puedeAbrir ? `<button class="btn btn-primary" onclick="App.navigate('caja')">Ir a Caja</button>` : ''}
+      </div>`;
+  }
 };

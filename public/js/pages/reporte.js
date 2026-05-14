@@ -23,6 +23,14 @@ Pages.reporte = async function() {
   Pages.reporte._load();
 };
 
+/* ── Helpers ───────────────────────────────────────────────── */
+const _fpCfg = {
+  efectivo:      { color: 'var(--green)',  icon: '💵' },
+  tarjeta:       { color: 'var(--blue)',   icon: '💳' },
+  transferencia: { color: 'var(--amber)',  icon: '🏦' },
+  qr:            { color: '#8b5cf6',       icon: '📱' },
+};
+
 /* ── Carga de datos ────────────────────────────────────────── */
 Pages.reporte._load = async function() {
   const content = document.getElementById('content');
@@ -39,7 +47,8 @@ Pages.reporte._load = async function() {
       API.get(`/api/cierres/historial?desde=${desde}&hasta=${hasta}`)
     ]);
 
-    const { mesas, bar, delivery, total_mesas, total_bar, total_delivery, total, total_gastos, cierre } = rep;
+    const { mesas, bar, delivery, total_mesas, total_bar, total_delivery,
+            total, total_gastos, cierre, por_forma_pago, por_dia, top_productos } = rep;
     const esRango       = desde !== hasta;
     const totalBar      = parseFloat(total_bar      || 0);
     const totalMesas    = parseFloat(total_mesas    || 0);
@@ -48,6 +57,8 @@ Pages.reporte._load = async function() {
     const totalGastos   = parseFloat(total_gastos   || 0);
     const totalNeto     = totalGen - totalGastos;
     const dvList        = delivery || [];
+    const cantCobros    = mesas.length + dvList.length;
+    const ticketProm    = cantCobros > 0 ? totalGen / cantCobros : 0;
 
     /* ── Tarjeta de cierre / estado (solo 1 día) ── */
     let cierreHtml = '';
@@ -64,7 +75,100 @@ Pages.reporte._load = async function() {
            </div>`;
     }
 
-    /* ── Filas historial ── */
+    /* ── Formas de pago ── */
+    const fpCards = (por_forma_pago || []).map(fp => {
+      const cfg = _fpCfg[fp.forma_pago] || { color: 'var(--text2)', icon: '💰' };
+      const label = fp.forma_pago.charAt(0).toUpperCase() + fp.forma_pago.slice(1);
+      const pct = totalGen > 0 ? Math.round(fp.monto / totalGen * 100) : 0;
+      return `<div class="stat-card" style="border-top:3px solid ${cfg.color}">
+        <div class="stat-label">${cfg.icon} ${label}</div>
+        <div class="stat-value" style="color:${cfg.color}">${UI.money(fp.monto, sym)}</div>
+        <div class="stat-sub">${pct}% del total</div>
+      </div>`;
+    }).join('');
+
+    /* ── Ventas por día (solo rango) ── */
+    let porDiaHtml = '';
+    if (esRango && (por_dia || []).length > 0) {
+      const maxTotal = Math.max(...por_dia.map(d => d.total), 1);
+      const filas = por_dia.map(d => {
+        const pct = Math.round(d.total / maxTotal * 100);
+        const fecha = d.fecha.slice(5); // MM-DD
+        return `<tr>
+          <td style="white-space:nowrap;font-weight:600">${d.fecha}</td>
+          <td class="font-mono" style="text-align:right">${UI.money(d.mesas, sym)}</td>
+          <td class="font-mono" style="text-align:right;color:var(--blue)">${UI.money(d.bar, sym)}</td>
+          <td class="font-mono" style="text-align:right;color:var(--green)">${UI.money(d.delivery, sym)}</td>
+          <td class="font-mono" style="text-align:right;color:var(--amber);font-weight:700">${UI.money(d.total, sym)}</td>
+          <td class="text-muted" style="text-align:center;font-size:11px">${d.cant}</td>
+          <td style="width:140px;padding:6px 8px">
+            <div style="background:var(--bg3);height:12px;border-radius:3px;overflow:hidden">
+              <div style="width:${pct}%;background:var(--amber);height:100%;border-radius:3px"></div>
+            </div>
+          </td>
+        </tr>`;
+      }).join('');
+
+      // Fila de totales
+      const sumM = por_dia.reduce((s,d)=>s+d.mesas,0);
+      const sumB = por_dia.reduce((s,d)=>s+d.bar,0);
+      const sumD = por_dia.reduce((s,d)=>s+d.delivery,0);
+      const sumT = por_dia.reduce((s,d)=>s+d.total,0);
+      const sumC = por_dia.reduce((s,d)=>s+d.cant,0);
+
+      porDiaHtml = `
+        <div class="card" style="margin-bottom:14px">
+          <div class="card-header">
+            <div class="card-title">📅 Ventas por día</div>
+            <span class="badge" style="background:var(--bg3);color:var(--text2);border:1px solid var(--border)">${por_dia.length} día${por_dia.length!==1?'s':''}</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr>
+                <th>Fecha</th>
+                <th style="text-align:right">Mesas</th>
+                <th style="text-align:right">Barra</th>
+                <th style="text-align:right">Delivery</th>
+                <th style="text-align:right">Total</th>
+                <th style="text-align:center">Cobros</th>
+                <th style="min-width:140px"></th>
+              </tr></thead>
+              <tbody>${filas}</tbody>
+              <tfoot><tr style="border-top:2px solid var(--border);font-weight:700">
+                <td style="padding-top:8px">Totales</td>
+                <td class="font-mono" style="text-align:right;padding-top:8px">${UI.money(sumM,sym)}</td>
+                <td class="font-mono" style="text-align:right;padding-top:8px;color:var(--blue)">${UI.money(sumB,sym)}</td>
+                <td class="font-mono" style="text-align:right;padding-top:8px;color:var(--green)">${UI.money(sumD,sym)}</td>
+                <td class="font-mono" style="text-align:right;padding-top:8px;color:var(--amber)">${UI.money(sumT,sym)}</td>
+                <td class="font-mono" style="text-align:center;padding-top:8px;color:var(--text2)">${sumC}</td>
+                <td></td>
+              </tr></tfoot>
+            </table>
+          </div>
+        </div>`;
+    }
+
+    /* ── Top productos ── */
+    const topList = top_productos || [];
+    const topFilas = topList.length === 0
+      ? `<tr><td colspan="4" style="text-align:center;color:var(--text3);padding:24px">Sin ventas en el período</td></tr>`
+      : topList.map((p, i) => {
+          const pct = topList[0].qty > 0 ? Math.round(p.qty / topList[0].qty * 100) : 0;
+          const medal = i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : `${i+1}.`;
+          return `<tr>
+            <td style="width:28px;font-size:13px;text-align:center">${medal}</td>
+            <td>
+              <div style="font-size:13px;font-weight:600;margin-bottom:3px">${p.nombre}</div>
+              <div style="background:var(--bg3);height:4px;border-radius:2px">
+                <div style="width:${pct}%;background:var(--amber);height:4px;border-radius:2px"></div>
+              </div>
+            </td>
+            <td class="font-mono" style="text-align:center;color:var(--text2);white-space:nowrap">×${p.qty}</td>
+            <td class="font-mono" style="text-align:right;color:var(--amber);font-weight:700;white-space:nowrap">${UI.money(p.subtotal, sym)}</td>
+          </tr>`;
+        }).join('');
+
+    /* ── Historial de cierres ── */
     const histFilas = historial.length === 0
       ? `<tr><td colspan="9" style="text-align:center;color:var(--text3);padding:20px">Sin cierres registrados en el período</td></tr>`
       : historial.map(c => {
@@ -85,7 +189,6 @@ Pages.reporte._load = async function() {
           </tr>`;
         }).join('');
 
-    /* ── Fila de totales del historial (solo si >1 cierre) ── */
     const histTotales = historial.length > 1 ? (() => {
       const tm = historial.reduce((s,c) => s + parseFloat(c.sub_mesas||0), 0);
       const tb = historial.reduce((s,c) => s + parseFloat(c.sub_bar||0), 0);
@@ -107,7 +210,7 @@ Pages.reporte._load = async function() {
 
     content.innerHTML = `
 
-      <!-- Stats -->
+      <!-- ① Stats principales -->
       <div class="stats-row">
         <div class="stat-card">
           <div class="stat-label">Mesas</div>
@@ -127,6 +230,12 @@ Pages.reporte._load = async function() {
         <div class="stat-card">
           <div class="stat-label">Total ventas</div>
           <div class="stat-value" style="color:var(--amber)">${UI.money(totalGen, sym)}</div>
+          <div class="stat-sub">${cantCobros} cobro${cantCobros!==1?'s':''}</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Ticket promedio</div>
+          <div class="stat-value" style="color:var(--text1)">${UI.money(ticketProm, sym)}</div>
+          <div class="stat-sub">por cobro</div>
         </div>
         <div class="stat-card">
           <div class="stat-label">Gastos</div>
@@ -139,7 +248,17 @@ Pages.reporte._load = async function() {
         ${cierreHtml}
       </div>
 
-      <!-- Historial de Cierres -->
+      <!-- ② Formas de pago -->
+      ${fpCards ? `
+      <div class="card" style="margin-bottom:14px">
+        <div class="card-header"><div class="card-title">💳 Ingresos por forma de pago</div></div>
+        <div class="stats-row" style="margin:0;padding:0 14px 14px">${fpCards}</div>
+      </div>` : ''}
+
+      <!-- ③ Ventas por día (solo rango) -->
+      ${porDiaHtml}
+
+      <!-- ④ Historial de cierres -->
       <div class="card" style="margin-bottom:14px">
         <div class="card-header">
           <div class="card-title">📋 Historial de Cierres</div>
@@ -147,7 +266,7 @@ Pages.reporte._load = async function() {
             ${historial.length} cierre${historial.length !== 1 ? 's' : ''}
           </span>
         </div>
-        <div class="table-wrap">
+        <div class="table-wrap" style="max-height:420px;overflow-y:auto">
           <table>
             <thead><tr>
               <th>Fecha</th>
@@ -166,25 +285,50 @@ Pages.reporte._load = async function() {
         </div>
       </div>
 
-      <!-- Detalle -->
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;align-items:start">
+      <!-- ⑤ Top productos + Barra (2 col) -->
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;align-items:start;margin-bottom:14px">
 
-        <!-- BARRA agrupado -->
+        <!-- Top 10 productos -->
         <div class="card">
           <div class="card-header">
-            <div class="card-title">Barra</div>
-            <span class="badge" style="background:var(--blue);color:#fff">${UI.money(totalBar, sym)}</span>
+            <div class="card-title">🏆 Top productos</div>
+            <span class="badge" style="background:var(--bg3);color:var(--text2);border:1px solid var(--border)">${topList.length}</span>
           </div>
           <div class="table-wrap" style="max-height:380px;overflow-y:auto">
             <table>
-              <thead><tr><th style="position:sticky;top:0;z-index:1">Producto</th><th style="text-align:center;position:sticky;top:0;z-index:1">Qty</th><th style="text-align:right;position:sticky;top:0;z-index:1">P.Unit</th><th style="text-align:right;position:sticky;top:0;z-index:1">Subtotal</th></tr></thead>
+              <thead><tr>
+                <th style="width:28px;position:sticky;top:0;z-index:1">#</th>
+                <th style="position:sticky;top:0;z-index:1">Producto</th>
+                <th style="text-align:center;position:sticky;top:0;z-index:1">Cant.</th>
+                <th style="text-align:right;position:sticky;top:0;z-index:1">Total</th>
+              </tr></thead>
+              <tbody>${topFilas}</tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Barra -->
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">🍺 Barra</div>
+            <span class="badge" style="background:var(--bg3);color:var(--text2);border:1px solid var(--border)">${bar.reduce((s,b)=>s+b.qty,0)} ítems · ${bar.length} prod.</span>
+            <span class="badge" style="background:var(--blue);color:#fff;margin-left:4px">${UI.money(totalBar, sym)}</span>
+          </div>
+          <div class="table-wrap" style="max-height:420px;overflow-y:auto">
+            <table>
+              <thead><tr>
+                <th style="position:sticky;top:0;z-index:1">Producto</th>
+                <th style="text-align:center;position:sticky;top:0;z-index:1">Qty</th>
+                <th style="text-align:right;position:sticky;top:0;z-index:1">P.Unit</th>
+                <th style="text-align:right;position:sticky;top:0;z-index:1">Subtotal</th>
+              </tr></thead>
               <tbody>
                 ${bar.length === 0
-                  ? '<tr><td colspan="4" style="text-align:center;color:var(--text3);padding:24px">Sin ventas de barra</td></tr>'
+                  ? '<tr><td colspan="4" style="text-align:center;color:var(--text3);padding:24px">Sin ventas de barra en el período</td></tr>'
                   : bar.map(b => `<tr>
                       <td>${b.producto_nombre}</td>
-                      <td class="font-mono" style="text-align:center">${b.qty}</td>
-                      <td class="font-mono" style="text-align:right;color:var(--text2)">${UI.money(b.precio, sym)}</td>
+                      <td class="font-mono" style="text-align:center;font-weight:700">${b.qty}</td>
+                      <td class="font-mono" style="text-align:right;color:var(--text2)">${UI.money(b.precio_prom, sym)}</td>
                       <td class="font-mono" style="text-align:right;color:var(--blue);font-weight:700">${UI.money(b.subtotal, sym)}</td>
                     </tr>`).join('')}
               </tbody>
@@ -196,24 +340,65 @@ Pages.reporte._load = async function() {
           </div>
         </div>
 
-        <!-- MESAS -->
+      </div>
+
+      <!-- ⑥ Mesas cobradas + Delivery -->
+      ${esRango ? `
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;align-items:start">
         <div class="card">
           <div class="card-header">
             <div class="card-title">Mesas cobradas</div>
             <span class="badge badge-amber">${UI.money(totalMesas, sym)}</span>
           </div>
-          <div class="table-wrap" style="max-height:380px;overflow-y:auto">
+          <div style="padding:20px;text-align:center;color:var(--text3)">
+            <div style="font-size:28px;margin-bottom:8px">📋</div>
+            <div style="font-size:13px;margin-bottom:4px">${mesas.length} cobro${mesas.length!==1?'s':''} en el período</div>
+            <div style="font-size:11px">Seleccioná un día específico para ver el detalle completo</div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">🛵 Delivery</div>
+            <span class="badge" style="background:var(--green);color:#fff">${UI.money(totalDelivery, sym)}</span>
+          </div>
+          <div style="padding:20px;text-align:center;color:var(--text3)">
+            <div style="font-size:28px;margin-bottom:8px">🛵</div>
+            <div style="font-size:13px;margin-bottom:4px">${dvList.length} pedido${dvList.length!==1?'s':''} en el período</div>
+            <div style="font-size:11px">Seleccioná un día específico para ver el detalle completo</div>
+          </div>
+        </div>
+      </div>` : `
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;align-items:start">
+
+        <!-- Mesas (detalle solo en vista de 1 día) -->
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">Mesas cobradas</div>
+            <span class="badge badge-amber">${UI.money(totalMesas, sym)}</span>
+          </div>
+          <div class="table-wrap" style="max-height:420px;overflow-y:auto">
             <table>
-              <thead><tr><th style="position:sticky;top:0;z-index:1">Mesa</th><th style="position:sticky;top:0;z-index:1">Hora</th><th style="position:sticky;top:0;z-index:1">Pago</th><th style="text-align:right;position:sticky;top:0;z-index:1">Total</th></tr></thead>
+              <thead><tr>
+                <th style="position:sticky;top:0;z-index:1">Mesa</th>
+                <th style="position:sticky;top:0;z-index:1">Hora</th>
+                <th style="position:sticky;top:0;z-index:1">Pago</th>
+                <th style="text-align:right;position:sticky;top:0;z-index:1">Total</th>
+              </tr></thead>
               <tbody>
                 ${mesas.length === 0
                   ? '<tr><td colspan="4" style="text-align:center;color:var(--text3);padding:24px">Sin cobros de mesas</td></tr>'
-                  : mesas.map(m => `<tr>
-                      <td>${m.mesa}</td>
-                      <td class="text-muted">${UI.fmtTime(m.cerrada_at)}</td>
-                      <td><span class="badge badge-green">${m.forma_pago || '—'}</span></td>
-                      <td class="font-mono" style="color:var(--amber);font-weight:700;text-align:right">${UI.money(m.total, sym)}</td>
-                    </tr>`).join('')}
+                  : mesas.map(m => {
+                      const fp2 = m.forma_pago2 && parseFloat(m.monto_pago2||0) > 0;
+                      const badge = fp2
+                        ? `<span class="badge badge-green">${m.forma_pago}</span> <span style="font-size:10px;color:var(--text3)">+</span> <span class="badge badge-green">${m.forma_pago2}</span>`
+                        : `<span class="badge badge-green">${m.forma_pago || '—'}</span>`;
+                      return `<tr>
+                        <td>${m.mesa}</td>
+                        <td class="text-muted">${UI.fmtTime(m.cerrada_at)}</td>
+                        <td>${badge}</td>
+                        <td class="font-mono" style="color:var(--amber);font-weight:700;text-align:right">${UI.money(m.total, sym)}</td>
+                      </tr>`;
+                    }).join('')}
               </tbody>
               ${mesas.length > 0 ? `<tfoot><tr style="border-top:2px solid var(--border)">
                 <td colspan="3" style="padding-top:8px;font-weight:700">Total Mesas</td>
@@ -223,36 +408,42 @@ Pages.reporte._load = async function() {
           </div>
         </div>
 
-        <!-- DELIVERY -->
-        <div class="card" style="grid-column:1/-1">
+        <!-- Delivery (detalle solo en vista de 1 día) -->
+        <div class="card">
           <div class="card-header">
             <div class="card-title">🛵 Delivery</div>
             <span class="badge" style="background:var(--green);color:#fff">${UI.money(totalDelivery, sym)}</span>
           </div>
-          <div class="table-wrap" style="max-height:380px;overflow-y:auto">
+          <div class="table-wrap" style="max-height:420px;overflow-y:auto">
             <table>
-              <thead><tr><th style="position:sticky;top:0;z-index:1">#</th><th style="position:sticky;top:0;z-index:1">Cliente</th><th style="position:sticky;top:0;z-index:1">Entrega</th><th style="position:sticky;top:0;z-index:1">Hora cobro</th><th style="position:sticky;top:0;z-index:1">Pago</th><th style="text-align:right;position:sticky;top:0;z-index:1">Total</th></tr></thead>
+              <thead><tr>
+                <th style="position:sticky;top:0;z-index:1">#</th>
+                <th style="position:sticky;top:0;z-index:1">Cliente</th>
+                <th style="position:sticky;top:0;z-index:1">Hora cobro</th>
+                <th style="position:sticky;top:0;z-index:1">Pago</th>
+                <th style="text-align:right;position:sticky;top:0;z-index:1">Total</th>
+              </tr></thead>
               <tbody>
                 ${dvList.length === 0
-                  ? '<tr><td colspan="6" style="text-align:center;color:var(--text3);padding:24px">Sin deliveries entregados</td></tr>'
+                  ? '<tr><td colspan="5" style="text-align:center;color:var(--text3);padding:24px">Sin deliveries entregados</td></tr>'
                   : dvList.map(d => `<tr>
                       <td class="text-muted">#${d.id}</td>
                       <td style="font-weight:600">${d.nombre}</td>
-                      <td class="text-muted">${d.hora_entrega || '—'}</td>
                       <td class="text-muted">${UI.fmtTime(d.entregado_at)}</td>
                       <td><span class="badge badge-green">${d.forma_pago || '—'}</span></td>
                       <td class="font-mono" style="color:var(--green);font-weight:700;text-align:right">${UI.money(d.total, sym)}</td>
                     </tr>`).join('')}
               </tbody>
               ${dvList.length > 0 ? `<tfoot><tr style="border-top:2px solid var(--border)">
-                <td colspan="5" style="padding-top:8px;font-weight:700">Total Delivery</td>
+                <td colspan="4" style="padding-top:8px;font-weight:700">Total Delivery</td>
                 <td class="font-mono" style="text-align:right;font-weight:700;color:var(--green);padding-top:8px">${UI.money(totalDelivery, sym)}</td>
               </tr></tfoot>` : ''}
             </table>
           </div>
         </div>
 
-      </div>`;
+      </div>`}
+`;
 
     Pages.reporte._desde = desde;
     Pages.reporte._hasta = hasta;

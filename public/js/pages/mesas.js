@@ -4,7 +4,7 @@ const Pages = window.Pages || {};
 Pages.mesas = async function() {
   const content = document.getElementById('content');
   const hdrAct  = document.getElementById('header-actions');
-  const isAdmin = App.user().rol === 'admin';
+  const isAdmin = ['admin','owner'].includes(App.user().rol);
 
   if (!App.cajaAbierta()) return Pages._cajaCerrada(content, hdrAct);
 

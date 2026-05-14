@@ -48,13 +48,14 @@ const ActivityLog = (() => {
       return;
     }
     el.innerHTML = rows.map(r => {
-      const hora = r.created_at ? r.created_at.slice(11, 16) : '';
-      const ini  = (r.usuario_nombre || '?')[0].toUpperCase();
-      const det  = r.detalle ? `<span class="log-det"> — ${r.detalle}</span>` : '';
+      const hora  = r.created_at ? r.created_at.slice(11, 16) : '';
+      const ini   = (r.usuario_nombre || '?')[0].toUpperCase();
+      const color = r.usuario_color || '#e67e22';
+      const det   = r.detalle ? `<span class="log-det"> — ${r.detalle}</span>` : '';
       return `<div class="log-row">
         <span class="log-hora">${hora}</span>
-        <span class="log-avatar">${ini}</span>
-        <span class="log-user">${r.usuario_nombre}</span>
+        <span class="log-avatar" style="background:${color}">${ini}</span>
+        <span class="log-user" style="color:${color}">${r.usuario_nombre}</span>
         <span class="log-accion">${r.accion}${det}</span>
       </div>`;
     }).join('');
