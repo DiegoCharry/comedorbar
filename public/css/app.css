@@ -360,6 +360,8 @@ thead th { background:var(--bg3); padding:10px 14px; text-align:left; font-size:
   margin-left: auto;
 }
 .cfg-chevron.open { transform: rotate(90deg); }
+.cfg-section-header .cfg-action-btn { display: none; }
+.cfg-section-header.cfg-section-open .cfg-action-btn { display: inline-flex; }
 .cfg-section-body {
   overflow: hidden;
   transition: max-height .3s ease;
