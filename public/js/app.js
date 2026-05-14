@@ -109,12 +109,12 @@ const App = (() => {
 
     // Usuario en sidebar
     document.getElementById('user-name').textContent   = _user.nombre;
-    document.getElementById('user-role').textContent   = { admin:'Administrador', caja:'Cajero', mesero:'Mesero' }[_user.rol];
+    document.getElementById('user-role').textContent   = { admin:'Administrador', caja:'Cajero', mesero:'Mesero', owner:'Owner' }[_user.rol] || _user.rol;
     document.getElementById('user-avatar').textContent = _user.nombre[0].toUpperCase();
 
     // Permisos de menú (sidebar)
     document.querySelectorAll('.admin-only').forEach(el => {
-      el.style.display = _user.rol === 'admin' ? '' : 'none';
+      el.style.display = ['admin','owner'].includes(_user.rol) ? '' : 'none';
     });
     if (_user.rol === 'mesero') {
       document.getElementById('nav-section-admin').style.display = 'none';
@@ -327,7 +327,7 @@ const MobileNav = {
         { page:'gastos',    label:'Gastos',     icon:'💸' },
         { page:'reporte',   label:'Reporte',    icon:'📊' },
       ] : []),
-      ...(rol === 'admin' ? [
+      ...(['admin','owner'].includes(rol) ? [
         { page:'productos', label:'Productos',  icon:'🛒' },
         { page:'config',    label:'Config',     icon:'⚙️' },
       ] : []),
