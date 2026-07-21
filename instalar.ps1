@@ -193,10 +193,6 @@ if ($ip) {
 Write-Host "Para apagar: usa el boton de encendido en la barra lateral." -ForegroundColor White
 Write-Host ""
 
-# Preguntar si arrancar ahora
-$resp = Read-Host "Iniciar el servidor ahora? (S/N)"
-if ($resp -match "^[Ss]") {
-    Write-Host ""
-    Write-Host "Iniciando servidor oculto en http://localhost:3000 ..." -ForegroundColor Cyan
-    Start-Process "wscript.exe" -ArgumentList "`"$dir\iniciar_oculto.vbs`""
-}
+# Arrancar el servidor automaticamente, sin preguntar
+Write-Host "Iniciando servidor oculto en http://localhost:3000 ..." -ForegroundColor Cyan
+Start-Process "wscript.exe" -ArgumentList "`"$dir\iniciar_oculto.vbs`""
