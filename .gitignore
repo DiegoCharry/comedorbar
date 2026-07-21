@@ -50,3 +50,5 @@ desktop.ini
 *.pem
 *.key
 instance/
+
+comedorbar.db
