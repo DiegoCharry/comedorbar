@@ -315,8 +315,7 @@ def init_db():
     for k, v in [("logo_ticket",""),("printer_ip",""),("printer_nombre","POS-80C"),
                  ("cocina_activa","1"),("barra_activa","1"),
                  ("printer_ip_barra",""),("printer_nombre_barra",""),
-                 ("mostrar_nombre","1"),
-                 ("github_repo",""),("github_token","")]:
+                 ("mostrar_nombre","1")]:
         db.execute("INSERT OR IGNORE INTO config (clave,valor) VALUES (?,?)", (k, v))
     # Migración: columna sector en categorias
     try:
@@ -1624,6 +1623,12 @@ def get_reporte():
 
 # ─── ACTUALIZACIONES ─────────────────────────────────────────────────────────
 
+# Repo público del que se descargan las actualizaciones. Al ser público no
+# hace falta token de autenticación para leer releases ni descargar zipballs.
+# Si en el futuro hiciera falta apuntar a un repo privado, habría que volver
+# a pedir un token (p.ej. github_token en config) y mandarlo en _gh_headers().
+_GITHUB_REPO = "DiegoCharry/comedorbar"
+
 # Archivos de código que se permiten actualizar (el resto se ignora)
 _UPDATE_EXACT = {
     "app.py", "requirements.txt", "db/schema.sql", "public/index.html",
@@ -1639,25 +1644,17 @@ def _version_local() -> str:
     vf = BASE_DIR / "version.txt"
     return vf.read_text().strip() if vf.exists() else "v0.0.0"
 
-def _gh_headers(token: str = "") -> dict:
-    h = {"User-Agent": "comedorbar-updater/1.0", "Accept": "application/vnd.github+json"}
-    if token:
-        h["Authorization"] = f"Bearer {token}"
-    return h
+def _gh_headers() -> dict:
+    return {"User-Agent": "comedorbar-updater/1.0", "Accept": "application/vnd.github+json"}
 
 @app.get("/api/update/check")
 @auth_required
 def update_check():
     if g.user["rol"] not in ("admin","owner"): return jsonify({"error": "Sin permiso"}), 403
-    cfg   = get_config_dict()
-    repo  = cfg.get("github_repo", "").strip()
-    token = cfg.get("github_token", "").strip()
-    if not repo:
-        return jsonify({"error": "Configurá el repositorio GitHub en Configuración → Sistema"}), 400
     import urllib.request, json as _json
-    url = f"https://api.github.com/repos/{repo}/releases/latest"
+    url = f"https://api.github.com/repos/{_GITHUB_REPO}/releases/latest"
     try:
-        req = urllib.request.Request(url, headers=_gh_headers(token))
+        req = urllib.request.Request(url, headers=_gh_headers())
         with urllib.request.urlopen(req, timeout=10) as resp:
             data = _json.loads(resp.read())
     except Exception as ex:
@@ -1678,8 +1675,6 @@ def update_check():
 @auth_required
 def update_apply():
     if g.user["rol"] not in ("admin","owner"): return jsonify({"error": "Sin permiso"}), 403
-    cfg      = get_config_dict()
-    token    = cfg.get("github_token", "").strip()
     d        = request.json or {}
     zip_url  = d.get("zipball_url", "")
     version  = d.get("version", "")
@@ -1690,7 +1685,7 @@ def update_apply():
 
     # 1 — Descargar ZIP del release
     try:
-        req = urllib.request.Request(zip_url, headers=_gh_headers(token))
+        req = urllib.request.Request(zip_url, headers=_gh_headers())
         with urllib.request.urlopen(req, timeout=60) as resp:
             zip_bytes = resp.read()
     except Exception as ex:

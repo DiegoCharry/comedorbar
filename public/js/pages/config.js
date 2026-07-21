@@ -267,16 +267,7 @@ Pages.config = async function() {
           </button>
           <hr style="border:none;border-top:1px solid var(--border);margin:18px 0">
           <div style="font-size:13px;font-weight:600;color:var(--text1);margin-bottom:12px">🔄 Actualizaciones</div>
-          <div class="form-group" style="margin-bottom:8px">
-            <label style="font-size:11px">Repositorio GitHub <span style="color:var(--text3)">(usuario/repo)</span></label>
-            <input class="form-control" id="cfg-gh-repo" value="${cfg.github_repo || ''}" placeholder="miusuario/comedorbar" style="font-family:monospace;font-size:13px">
-          </div>
-          <div class="form-group" style="margin-bottom:14px">
-            <label style="font-size:11px">Token GitHub <span style="color:var(--text3)">(solo para repos privados)</span></label>
-            <input class="form-control" id="cfg-gh-token" type="password" value="${cfg.github_token || ''}" placeholder="ghp_xxxxxxxxxxxx" style="font-family:monospace;font-size:13px">
-          </div>
           <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px">
-            <button class="btn btn-ghost btn-sm" onclick="Pages.config._guardarGitHub()">Guardar repo</button>
             <button class="btn btn-primary btn-sm" id="btn-check-update" onclick="Pages.config._checkUpdate()">
               Verificar actualizaciones
             </button>
@@ -460,22 +451,10 @@ Pages.config._verImpresoras = async function() {
 };
 
 /* ── GitHub / Actualizaciones ───────────────────────────── */
-Pages.config._guardarGitHub = async function() {
-  const repo  = document.getElementById('cfg-gh-repo')?.value.trim()  || '';
-  const token = document.getElementById('cfg-gh-token')?.value.trim() || '';
-  try {
-    await API.put('/api/config', { github_repo: repo, github_token: token });
-    UI.toast('Configuración GitHub guardada');
-  } catch(e) { UI.toast(e.message, 'error'); }
-};
-
 Pages.config._checkUpdate = async function() {
   const btn = document.getElementById('btn-check-update');
   const box = document.getElementById('update-status');
   if (!box) return;
-
-  // Guardar repo/token antes de verificar
-  await Pages.config._guardarGitHub();
 
   btn.disabled = true;
   box.innerHTML = `<div style="display:flex;align-items:center;gap:8px;color:var(--text2);font-size:13px">
