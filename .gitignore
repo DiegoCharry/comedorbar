@@ -4,7 +4,7 @@ db/comedor.db
 db/backups/
 backups/
 
-# Imágenes subidas por el usuario
+# Imagenes subidas por el usuario
 public/img/productos/
 public/img/logos/
 
@@ -16,7 +16,7 @@ actualizacion_*.zip
 Publicar version.bat
 Publicar version.ps1
 
-# Archivos de cliente (datos/accesos directos/íconos)
+# Archivos de cliente (datos/accesos directos/iconos)
 *.xlsx
 *.xls
 *.lnk
@@ -45,3 +45,8 @@ server.log
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Certificados y claves privadas (agregado julio 2026)
+*.pem
+*.key
+instance/
