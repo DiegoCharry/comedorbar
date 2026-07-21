@@ -61,7 +61,26 @@ DB_PATH   = BASE_DIR / "db" / "comedorbar.db"
 IMG_PROD  = BASE_DIR / "public" / "img" / "productos"
 IMG_LOGO  = BASE_DIR / "public" / "img" / "logos"
 BACKUPS   = BASE_DIR / "backups"
-SECRET    = os.environ.get("CB_SECRET", "comedorbar_flask_2026")
+
+def _load_secret() -> str:
+    # Secreto usado para firmar tokens (HMAC) y salar contraseñas (SHA256).
+    # Se genera al azar en el primer arranque de CADA instalación y se guarda
+    # en instance/secret.key. Ese archivo es local a la máquina: NUNCA debe
+    # subirse a git ni copiarse/compartirse entre instalaciones (ver .gitignore) —
+    # compartirlo permite forjar tokens de sesión y romper el hash de contraseñas
+    # de esa instalación.
+    env_secret = os.environ.get("CB_SECRET")
+    if env_secret:
+        return env_secret
+    secret_file = BASE_DIR / "instance" / "secret.key"
+    if secret_file.exists():
+        return secret_file.read_text().strip()
+    secret_file.parent.mkdir(parents=True, exist_ok=True)
+    new_secret = secrets.token_hex(32)
+    secret_file.write_text(new_secret)
+    return new_secret
+
+SECRET    = _load_secret()
 _PORT     = int(os.environ.get("CB_PORT", 3000))  # accesible desde endpoints
 
 def _local_ip() -> str:
@@ -1155,10 +1174,14 @@ def delete_gasto(gid):
 # ─── DELIVERY ─────────────────────────────────────────────────────────────────
 
 def _caja_esta_abierta():
-    """Retorna True si la caja del día está abierta (sin cierre activo)."""
-    hoy = date.today().isoformat()
-    ultimo = qone("SELECT reabierta FROM cierres_caja WHERE fecha=? ORDER BY id DESC LIMIT 1", (hoy,))
-    return (ultimo is None) or bool(ultimo[0])
+    """Retorna True si la caja está abierta (sin cierre activo desde la última apertura)."""
+    ultima_apertura = qone("SELECT created_at FROM aperturas_caja ORDER BY id DESC LIMIT 1")
+    if not ultima_apertura:
+        return False
+    ultimo_cierre = qone(
+        "SELECT id FROM cierres_caja WHERE reabierta=0 AND created_at >= ? ORDER BY id DESC LIMIT 1",
+        (ultima_apertura[0],))
+    return ultimo_cierre is None
 
 def _recalc_delivery_total(pid):
     t = qone("SELECT COALESCE(SUM(cantidad*precio_snapshot),0) FROM pedido_delivery_items WHERE pedido_id=?", (pid,))[0]
@@ -1411,22 +1434,26 @@ def resumen():
 @app.get("/api/caja/estado")
 @auth_required
 def caja_estado():
-    hoy = date.today().isoformat()
-    apertura = qone("SELECT id FROM aperturas_caja WHERE fecha=? ORDER BY id DESC LIMIT 1", (hoy,))
-    if not apertura:
-        return jsonify({"abierta": False, "sin_apertura": True})
-    ultimo = qone("SELECT reabierta FROM cierres_caja WHERE fecha=? ORDER BY id DESC LIMIT 1", (hoy,))
-    abierta = (ultimo is None) or bool(ultimo[0])
-    return jsonify({"abierta": abierta, "sin_apertura": False})
+    ultima_apertura = qone("SELECT id, created_at FROM aperturas_caja ORDER BY id DESC LIMIT 1")
+    if not ultima_apertura:
+        return jsonify({"abierta": False, "sin_apertura": True, "cierre": None})
+    apertura_ts = ultima_apertura[1]
+    ultimo_cierre = row_to_dict(qone(
+        "SELECT * FROM cierres_caja WHERE reabierta=0 AND created_at >= ? ORDER BY id DESC LIMIT 1",
+        (apertura_ts,)))
+    abierta = ultimo_cierre is None
+    return jsonify({"abierta": abierta, "sin_apertura": False, "cierre": ultimo_cierre})
 
 @app.post("/api/caja/abrir")
 @auth_required
 def abrir_caja():
     if g.user["rol"] not in ("caja","admin","owner"):
         return jsonify({"error":"Sin permiso"}), 403
+    if _caja_esta_abierta():
+        return jsonify({"error": "La caja ya está abierta"}), 409
     hoy = date.today().isoformat()
     q("INSERT INTO aperturas_caja (usuario_id, fecha) VALUES (?,?)", (g.user["id"], hoy))
-    log_action("Apertura de caja", f"Turno abierto para {hoy}")
+    log_action("Apertura de caja", "Turno abierto")
     return jsonify({"ok": True})
 
 @app.post("/api/cierre")
@@ -1438,7 +1465,7 @@ def cierre_caja():
         nombres = ", ".join(r["nombre"] for r in mesas_ocupadas)
         return jsonify({"error": f"Hay mesas ocupadas: {nombres}"}), 409
     d     = request.json or {}
-    fecha = d.get("fecha") or date.today().isoformat()
+    fecha = date.today().isoformat()
     ventas= qone("SELECT COALESCE(SUM(total),0) AS t FROM ordenes WHERE estado='pagada' AND date(cerrada_at)=?", (fecha,))
     ventas_del = qone("SELECT COALESCE(SUM(total),0) AS t FROM pedidos_delivery WHERE estado='entregado' AND date(entregado_at)=?", (fecha,))
     gastos= qone("SELECT COALESCE(SUM(monto),0) AS t FROM gastos WHERE fecha=?", (fecha,))
@@ -1458,14 +1485,14 @@ def cierre_caja():
     log_action("Cerró caja", f"Ventas {sym}{int(tv):,} — Gastos {sym}{int(tg):,}".replace(",","."))
     return jsonify({"id":uid,"total_ventas":tv,"total_gastos":tg,"diferencia":dif})
 
-@app.delete("/api/cierre/<fecha>")
+@app.delete("/api/cierre/<int:cid>")
 @auth_required
-def reabrir_caja(fecha):
+def reabrir_caja(cid):
     if g.user["rol"] not in ("admin","caja","owner"): return jsonify({"error":"Sin permiso para reabrir la caja"}), 403
-    ultimo = qone("SELECT id FROM cierres_caja WHERE fecha=? ORDER BY id DESC LIMIT 1", (fecha,))
-    if ultimo:
-        q("UPDATE cierres_caja SET reabierta=1 WHERE id=?", (ultimo[0],))
-    log_action("Reabrió caja", f"Fecha {fecha}")
+    cierre = qone("SELECT id FROM cierres_caja WHERE id=?", (cid,))
+    if cierre:
+        q("UPDATE cierres_caja SET reabierta=1 WHERE id=?", (cid,))
+    log_action("Reabrió caja", f"Cierre #{cid}")
     return jsonify({"ok":True})
 
 @app.get("/api/cierres")
