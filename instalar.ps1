@@ -1,7 +1,7 @@
 # ============================================================
 #  Comedor & Bar — Script de instalación y arranque
 #  Ejecutar con: powershell -ExecutionPolicy Bypass -File instalar.ps1
-#  Recomendado: ejecutar como Administrador para configurar el firewall
+#  No requiere permisos de Administrador ni dispara UAC.
 # ============================================================
 
 $ErrorActionPreference = "Stop"
@@ -12,18 +12,6 @@ function Write-Step { param($msg) Write-Host "`n>>> $msg" -ForegroundColor Cyan 
 function Write-OK   { param($msg) Write-Host "    OK: $msg" -ForegroundColor Green }
 function Write-Warn { param($msg) Write-Host "    AVISO: $msg" -ForegroundColor Yellow }
 function Write-Fail { param($msg) Write-Host "    ERROR: $msg" -ForegroundColor Red; exit 1 }
-
-# ── Verificar si corre como Administrador ───────────────────
-$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]"Administrator")
-if (-Not $isAdmin) {
-    Write-Host ""
-    Write-Host "  AVISO: Este script no esta corriendo como Administrador." -ForegroundColor Yellow
-    Write-Host "  La regla de firewall (acceso desde celulares) no se podra crear." -ForegroundColor Yellow
-    Write-Host "  Para habilitarla, vuelve a ejecutar el script haciendo clic derecho" -ForegroundColor Yellow
-    Write-Host "  en instalar.ps1 > 'Ejecutar con PowerShell' como Administrador." -ForegroundColor Yellow
-    Write-Host ""
-    Start-Sleep -Seconds 2
-}
 
 Write-Host ""
 Write-Host "============================================" -ForegroundColor Yellow
@@ -86,27 +74,7 @@ if ($faltantes.Count -gt 0) {
 }
 Write-OK "Dependencias instaladas"
 
-# ── 4. Regla de Firewall ─────────────────────────────────────
-Write-Step "Configurando firewall (puerto 3000)..."
-$ruleName = "ComerdorBar Puerto 3000"
-$ruleExists = netsh advfirewall firewall show rule name=$ruleName 2>$null
-if ($LASTEXITCODE -ne 0) {
-    if ($isAdmin) {
-        netsh advfirewall firewall add rule name=$ruleName protocol=TCP dir=in localport=3000 action=allow | Out-Null
-        if ($LASTEXITCODE -eq 0) {
-            Write-OK "Regla de firewall creada — puerto 3000 habilitado para acceso desde celulares"
-        } else {
-            Write-Warn "No se pudo crear la regla de firewall"
-        }
-    } else {
-        Write-Warn "Omitido (se requieren permisos de Administrador)"
-        Write-Warn "Ejecuta instalar.ps1 como Administrador para habilitar acceso desde celulares"
-    }
-} else {
-    Write-OK "Regla de firewall ya existe"
-}
-
-# ── 5. Crear carpetas necesarias ─────────────────────────────
+# ── 4. Crear carpetas necesarias ─────────────────────────────
 Write-Step "Creando carpetas necesarias..."
 $carpetas = @("backups", "uploads", "uploads\img", "uploads\img\productos", "uploads\img\logos")
 foreach ($c in $carpetas) {
@@ -116,12 +84,12 @@ foreach ($c in $carpetas) {
     }
 }
 
-# ── 6. Inicializar base de datos ─────────────────────────────
+# ── 5. Inicializar base de datos ─────────────────────────────
 Write-Step "Inicializando base de datos..."
 & ".venv\Scripts\python.exe" -c "import app; print('Base de datos OK')"
 if ($LASTEXITCODE -ne 0) { Write-Fail "Error inicializando la base de datos" }
 
-# ── 7. Crear lanzadores ──────────────────────────────────────
+# ── 6. Crear lanzadores ──────────────────────────────────────
 Write-Step "Creando archivos de inicio..."
 
 # VBS oculto — inicia el servidor sin ventana visible
@@ -168,7 +136,7 @@ try {
     Write-Host "    No se pudo crear el acceso directo: $_" -ForegroundColor Yellow
 }
 
-# ── 8. Listo ─────────────────────────────────────────────────
+# ── 7. Listo ─────────────────────────────────────────────────
 Write-Host ""
 Write-Host "============================================" -ForegroundColor Green
 Write-Host "   Instalacion completada!" -ForegroundColor Green
@@ -189,6 +157,9 @@ if ($ip) {
     Write-Host "   Carta QR:  http://${ip}:3000/carta" -ForegroundColor Cyan
     Write-Host ""
 }
+
+Write-Host "Para acceso desde celulares, ejecuta 'Habilitar acceso desde celulares.bat' una sola vez." -ForegroundColor White
+Write-Host ""
 
 Write-Host "Para apagar: usa el boton de encendido en la barra lateral." -ForegroundColor White
 Write-Host ""

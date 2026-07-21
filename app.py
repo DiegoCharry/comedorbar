@@ -1634,6 +1634,7 @@ _UPDATE_EXACT = {
     "app.py", "requirements.txt", "db/schema.sql", "public/index.html",
     "instalar.ps1", "exportar_datos.ps1", "importar_datos.ps1",
     "actualizar_codigo.bat", "_actualizar_codigo.ps1",
+    "Habilitar acceso desde celulares.bat",
 }
 _UPDATE_PREFIXES = ("public/css/", "public/js/")
 _UPDATE_BLOCKED  = ("db/comedorbar", "db/comedor.db", "db/backups/",

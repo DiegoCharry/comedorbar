@@ -29,7 +29,8 @@ $archivos = @(
     "exportar_datos.ps1",
     "importar_datos.ps1",
     "actualizar_codigo.bat",
-    "_actualizar_codigo.ps1"
+    "_actualizar_codigo.ps1",
+    "Habilitar acceso desde celulares.bat"
 )
 
 Write-Host "[1/2] Verificando archivos..." -ForegroundColor Cyan
