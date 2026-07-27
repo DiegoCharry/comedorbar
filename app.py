@@ -214,6 +214,25 @@ def role(*roles):
     return dec
 
 # ─── Init DB ──────────────────────────────────────────────────────────────────
+def _check_update_flag():
+    """Si .update_in_progress existe al arrancar, una actualización anterior
+    se cortó a mitad de camino (ver paso 5 de update_apply()) y el sistema
+    puede estar en estado mixto (archivos viejos + nuevos). No se intenta
+    auto-reparar: solo se deja bien visible para diagnosticar a distancia."""
+    flag = BASE_DIR / ".update_in_progress"
+    if not flag.exists():
+        return
+    contenido = flag.read_text(encoding="utf-8", errors="replace").strip()
+    print(f"!!! ATENCION: se encontro .update_in_progress al arrancar — una "
+          f"actualizacion anterior no termino de aplicarse y el sistema puede "
+          f"estar en estado inconsistente (mezcla de archivos viejos y nuevos). "
+          f"Revisar manualmente antes de operar. Detalle: {contenido!r}")
+    try:
+        with app.app_context():
+            log_action("ERROR: actualización incompleta detectada al arrancar", contenido)
+    except Exception:
+        pass
+
 def init_db():
     schema = (BASE_DIR / "db" / "schema.sql").read_text()
     db = sqlite3.connect(DB_PATH)
@@ -354,6 +373,9 @@ def init_db():
         db.commit()
     except Exception:
         pass
+    # Se chequea recién acá (no antes) porque log_action() necesita que la
+    # tabla activity_log ya exista.
+    _check_update_flag()
     # Migración: tablas delivery
     db.execute("""CREATE TABLE IF NOT EXISTS pedidos_delivery (
         id             INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1705,17 +1727,35 @@ def update_apply():
 
     import urllib.request, zipfile, io as _io
 
+    version_slug = version or time.strftime("%Y%m%d_%H%M%S")
+    staging      = BASE_DIR / "_update_staging" / version_slug
+    backup_dir   = BASE_DIR / "backups" / f"pre_update_{version_slug}"
+    flag_file    = BASE_DIR / ".update_in_progress"
+
+    # 0 — Marcar que hay una actualización en curso. Si el proceso se corta
+    #     antes de que este archivo se borre (paso final), queda como evidencia
+    #     de que la actualización anterior no terminó de aplicarse (ver
+    #     _check_update_flag(), llamado al arrancar en init_db()).
+    flag_file.write_text(f"version={version}\ninicio={datetime.now().isoformat()}\n", encoding="utf-8")
+
     # 1 — Descargar ZIP del release
     try:
         req = urllib.request.Request(zip_url, headers=_gh_headers())
         with urllib.request.urlopen(req, timeout=60) as resp:
             zip_bytes = resp.read()
     except Exception as ex:
+        flag_file.unlink(missing_ok=True)
         return jsonify({"error": f"Error al descargar: {ex}"}), 503
 
-    # 2 — Extraer solo archivos permitidos
-    actualizados = []
+    # 2 — Extraer solo archivos permitidos a una carpeta de STAGING (no al
+    #     destino final todavía). Si el proceso se corta acá a la mitad, el
+    #     destino final (BASE_DIR) ni se toca — sigue intacto con la versión
+    #     anterior completa.
+    staged = []
     try:
+        if staging.exists():
+            shutil.rmtree(staging)
+        staging.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(_io.BytesIO(zip_bytes)) as zf:
             names  = zf.namelist()
             # El ZIP de GitHub tiene prefijo "owner-repo-sha123/"
@@ -1735,16 +1775,46 @@ def update_apply():
                            any(rel_norm.startswith(p) for p in _UPDATE_PREFIXES))
                 if not allowed:
                     continue
-                target = BASE_DIR / Path(rel_norm)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(zf.read(entry))
-                actualizados.append(rel_norm)
+                stage_target = staging / Path(rel_norm)
+                stage_target.parent.mkdir(parents=True, exist_ok=True)
+                stage_target.write_bytes(zf.read(entry))
+                staged.append(rel_norm)
     except Exception as ex:
+        # Extracción a staging falló de forma controlada (no un corte de proceso):
+        # el destino final nunca se tocó, así que es seguro limpiar todo acá.
+        shutil.rmtree(staging, ignore_errors=True)
+        flag_file.unlink(missing_ok=True)
         return jsonify({"error": f"Error al extraer: {ex}"}), 500
 
-    # 3 — Guardar nueva versión
+    # 3 — Extracción completa y verificada en staging: recién ahora se copia al
+    #     destino final, respaldando primero cada archivo que se va a
+    #     sobreescribir. Esta es la única ventana donde un corte deja el
+    #     destino en estado mixto — y queda evidencia (.update_in_progress +
+    #     backups ya hechos) para diagnosticar y revertir a mano.
+    actualizados = []
+    try:
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        for rel_norm in staged:
+            target = BASE_DIR / Path(rel_norm)
+            if target.exists():
+                backup_target = backup_dir / Path(rel_norm)
+                backup_target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(target, backup_target)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(staging / Path(rel_norm), target)
+            actualizados.append(rel_norm)
+    except Exception as ex:
+        # No se borra flag_file ni staging: el destino quedó parcialmente
+        # actualizado y hace falta poder diagnosticarlo/revertirlo a mano.
+        return jsonify({"error": f"Error al copiar al destino final: {ex}"}), 500
+
+    # 3b — Guardar nueva versión
     if version:
         (BASE_DIR / "version.txt").write_text(version + "\n")
+
+    # 3c — Todo terminó bien: recién acá se limpia el staging y la bandera.
+    shutil.rmtree(staging, ignore_errors=True)
+    flag_file.unlink(missing_ok=True)
 
     # 4 — Reiniciar el servidor (script PowerShell independiente, se ejecuta unos
     #     segundos después). Se usa .ps1 en vez de .bat porque la lógica ahora
