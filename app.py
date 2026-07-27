@@ -1746,22 +1746,81 @@ def update_apply():
     if version:
         (BASE_DIR / "version.txt").write_text(version + "\n")
 
-    # 4 — Reiniciar el servidor (batch independiente, se ejecuta 3 s después)
-    pid = os.getpid()
-    bat = BASE_DIR / "_restart.bat"
-    bat.write_text(
-        f"@echo off\r\n"
-        f"timeout /t 3 /nobreak >nul\r\n"
-        f"taskkill /f /pid {pid} >nul 2>&1\r\n"
-        f"timeout /t 1 /nobreak >nul\r\n"
-        f"for /f \"tokens=5\" %%a in ('netstat -ano ^| findstr \":3000\" ^| findstr \"LISTENING\"') do taskkill /f /pid %%a >nul 2>&1\r\n"
-        f"timeout /t 1 /nobreak >nul\r\n"
-        f'powershell -NoProfile -WindowStyle Hidden -Command "Start-Process python -ArgumentList app.py -WorkingDirectory \\"{BASE_DIR}\\" -WindowStyle Hidden"\r\n'
-        f"del \"%~f0\"\r\n",
-        encoding="utf-8"
-    )
+    # 4 — Reiniciar el servidor (script PowerShell independiente, se ejecuta unos
+    #     segundos después). Se usa .ps1 en vez de .bat porque la lógica ahora
+    #     necesita reintentos y control de flujo real (try/catch, for, funciones)
+    #     para el health-check — expresar eso en cmd anidado dentro de un .bat
+    #     ya era ilegible con el for/findstr original, y hubiera sido peor con
+    #     reintentos. El disparo sigue siendo el mismo subprocess.Popen detached.
+    pid          = os.getpid()
+    python_exe   = BASE_DIR / ".venv" / "Scripts" / "python.exe"
+    restart_ps1  = BASE_DIR / "_restart.ps1"
+    restart_log  = BASE_DIR / "restart_log.txt"
+    stdout_tmp   = BASE_DIR / "_restart_stdout.tmp"
+    stderr_tmp   = BASE_DIR / "_restart_stderr.tmp"
+
+    ps1 = f"""$logFile   = "{restart_log}"
+$pythonExe = "{python_exe}"
+$workDir   = "{BASE_DIR}"
+$outFile   = "{stdout_tmp}"
+$errFile   = "{stderr_tmp}"
+$oldPid    = {pid}
+
+function Log($msg) {{
+    $ts = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
+    Add-Content -Path $logFile -Value "[$ts] $msg" -Encoding utf8
+}}
+
+Log "Actualizacion aplicada. Reiniciando servidor (pid viejo: $oldPid)..."
+
+Start-Sleep -Seconds 3
+Stop-Process -Id $oldPid -Force -ErrorAction SilentlyContinue
+Start-Sleep -Seconds 1
+Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue |
+    ForEach-Object {{ Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }}
+Start-Sleep -Seconds 1
+
+Log "Lanzando nuevo proceso: $pythonExe app.py"
+Start-Process -FilePath $pythonExe -ArgumentList "app.py" -WorkingDirectory $workDir `
+    -WindowStyle Hidden -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+
+$ok = $false
+for ($i = 1; $i -le 5; $i++) {{
+    Start-Sleep -Seconds 2
+    try {{
+        Invoke-WebRequest -Uri "http://localhost:3000" -TimeoutSec 5 -UseBasicParsing | Out-Null
+        $ok = $true
+        break
+    }} catch {{
+        # Cualquier respuesta HTTP (incluso 4xx/5xx) cuenta como "el servidor respondio":
+        # Invoke-WebRequest tira excepcion en esos codigos igual que en connection-refused.
+        if ($_.Exception.Response) {{ $ok = $true; break }}
+    }}
+}}
+
+if ($ok) {{
+    Log "Servidor nuevo respondio OK en localhost:3000. Restart exitoso."
+    # $outFile/$errFile NO se borran: el proceso nuevo los sigue teniendo abiertos
+    # (son la redireccion en vivo de su stdout/stderr) y quedan como log corriente.
+    Remove-Item -Path $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue
+}} else {{
+    Log "=== RESTART FALLIDO: el servidor nuevo NO respondio en http://localhost:3000 tras varios intentos. ==="
+    Log "=== El proceso viejo (pid $oldPid) YA FUE TERMINADO. EL SISTEMA ESTA CAIDO. Revisar este log para diagnosticar. ==="
+    if (Test-Path $outFile) {{
+        Log "--- stdout del proceso nuevo ---"
+        Get-Content $outFile | ForEach-Object {{ Add-Content -Path $logFile -Value $_ -Encoding utf8 }}
+    }}
+    if (Test-Path $errFile) {{
+        Log "--- stderr del proceso nuevo ---"
+        Get-Content $errFile | ForEach-Object {{ Add-Content -Path $logFile -Value $_ -Encoding utf8 }}
+    }}
+    # No se borran _restart.ps1 ni los .tmp: quedan como evidencia para diagnosticar.
+}}
+"""
+    restart_ps1.write_text(ps1, encoding="utf-8")
+
     subprocess.Popen(
-        ["cmd", "/c", str(bat)],
+        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", str(restart_ps1)],
         creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
         close_fds=True,
     )
