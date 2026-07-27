@@ -179,6 +179,16 @@ def hash_pw(pw):
 def check_pw(pw, hsh):
     return hash_pw(pw) == hsh
 
+# SECRET viejo, hardcodeado, usado antes de que cada instalación generara el
+# suyo propio en instance/secret.key. Se mantiene solo para poder migrar en
+# caliente los hashes de contraseña de instalaciones existentes (ver login()).
+# No borrar hasta estar seguro de que ninguna instalación en producción sigue
+# teniendo usuarios con contraseñas hasheadas con este valor.
+_SECRET_LEGACY = "comedorbar_flask_2026"
+
+def check_pw_legacy(pw, hsh):
+    return hashlib.sha256((_SECRET_LEGACY + pw).encode()).hexdigest() == hsh
+
 def auth_required(f):
     @wraps(f)
     def wrapper(*a, **kw):
@@ -402,9 +412,20 @@ def get_log():
 @app.post("/api/auth/login")
 def login():
     data = request.json or {}
+    password = data.get("password", "")
     user = row_to_dict(qone("SELECT * FROM usuarios WHERE username=? AND activo=1 AND eliminado=0", (data.get("username",""),)))
-    if not user or not check_pw(data.get("password",""), user["password"]):
+    if not user:
         return jsonify({"error":"Usuario o contraseña incorrectos"}), 401
+    if not check_pw(password, user["password"]):
+        if not check_pw_legacy(password, user["password"]):
+            return jsonify({"error":"Usuario o contraseña incorrectos"}), 401
+        # Cuenta creada con el SECRET viejo hardcodeado: re-hashear con el
+        # SECRET actual (por instalación) y dejarla migrada silenciosamente.
+        nuevo_hash = hash_pw(password)
+        q("UPDATE usuarios SET password=? WHERE id=?", (nuevo_hash, user["id"]))
+        user["password"] = nuevo_hash
+        log_action("Migración de contraseña (SECRET legacy)", "", nombre=user["nombre"])
+        print(f"[auth] usuario '{user['username']}' (id={user['id']}) migrado de SECRET legacy a SECRET de instalación")
     token = make_token(user)
     log_action("Inicio de sesión", "", nombre=user["nombre"])
     resp  = jsonify({"ok":True, "token":token,
