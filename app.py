@@ -1680,8 +1680,14 @@ _UPDATE_EXACT = {
     "Habilitar acceso desde celulares.bat",
 }
 _UPDATE_PREFIXES = ("public/css/", "public/js/")
+# Nada de esto debería poder venir nunca en un ZIP de release legítimo (son
+# archivos generados en runtime por el propio actualizador/restart, no
+# versionados) — bloqueados igual como defensa en profundidad, para que el
+# mecanismo de actualización nunca pueda pisar o extraer sus propios archivos
+# de control aunque alguien los commitee por error o arme un ZIP malicioso.
 _UPDATE_BLOCKED  = ("db/comedorbar", "db/comedor.db", "db/backups/",
-                    "public/img/", "_restart",
+                    "public/img/", "_restart", "restart_log.txt",
+                    "_update_staging/", ".update_in_progress", "backups/",
                     "publicar version.bat", "Publicar version.bat")
 
 def _version_local() -> str:
