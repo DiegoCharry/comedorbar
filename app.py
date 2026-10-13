@@ -2097,8 +2097,9 @@ class ESCPOS:
                 right = full_bw - pad_bw - img_bw
                 data += b'\x00' * right
             self._buf += header + bytes(data)
-        except Exception:
-            pass
+        except Exception as ex:
+            print(f"ERROR en image_raster(): no se pudo generar el logo desde '{path}': {ex}")
+            log_action("ERROR: fallo al generar logo de ticket", f"{path}: {ex}")
         return self
 
     def image_pil(self, img):
