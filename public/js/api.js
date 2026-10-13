@@ -22,6 +22,13 @@ const API = (() => {
 
     const res = await fetch(url, { method, headers, body, credentials: 'include' });
 
+    // Login con usuario/clave incorrectos: mostrar el mensaje del servidor,
+    // no "Sesión expirada".
+    if (res.status === 401 && url === '/api/auth/login') {
+      const json = await res.json().catch(() => ({}));
+      throw new Error(json.error || 'Usuario o contraseña incorrectos');
+    }
+
     if (res.status === 401) {
       setToken('');
       App?.logout?.();
@@ -32,6 +39,9 @@ const API = (() => {
     if (ct.includes('text/html')) return res.text();
 
     const json = await res.json().catch(() => ({}));
+    if (res.status === 403 && json.must_change_password) {
+      ForzarPassword.pedir().then(ok => { if (ok) location.reload(); });
+    }
     if (!res.ok) throw new Error(json.error || `Error ${res.status}`);
     return json;
   }

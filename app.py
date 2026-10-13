@@ -179,6 +179,17 @@ def hash_pw(pw):
 def check_pw(pw, hsh):
     return hash_pw(pw) == hsh
 
+# Contraseñas que siembra init_db() y que figuran en el README (repo público).
+# Una cuenta que todavía use cualquiera de ellas debe cambiarla antes de operar.
+_DEFAULT_PWS = ("admin123", "caja123", "mozo123")
+
+def _tiene_clave_por_defecto(hsh):
+    return any(check_pw(pw, hsh) for pw in _DEFAULT_PWS)
+
+# Endpoints accesibles aunque el usuario tenga una clave por defecto
+# (nombres de función, comparados contra request.endpoint).
+_ENDPOINTS_SIN_CAMBIO_CLAVE = ("me", "logout", "cambiar_password")
+
 # SECRET viejo, hardcodeado, usado antes de que cada instalación generara el
 # suyo propio en instance/secret.key. Se mantiene solo para poder migrar en
 # caliente los hashes de contraseña de instalaciones existentes (ver login()).
@@ -200,6 +211,11 @@ def auth_required(f):
         user = verify_token(token)
         if not user: return jsonify({"error":"No autenticado"}), 401
         g.user = user
+        if request.endpoint not in _ENDPOINTS_SIN_CAMBIO_CLAVE:
+            row = qone("SELECT password FROM usuarios WHERE id=?", (user["id"],))
+            if row and _tiene_clave_por_defecto(row["password"]):
+                return jsonify({"error": "Debés cambiar la contraseña por defecto antes de continuar",
+                                "must_change_password": True}), 403
         return f(*a, **kw)
     return wrapper
 
@@ -451,7 +467,8 @@ def login():
     token = make_token(user)
     log_action("Inicio de sesión", "", nombre=user["nombre"])
     resp  = jsonify({"ok":True, "token":token,
-                     "user":{"id":user["id"],"username":user["username"],"nombre":user["nombre"],"rol":user["rol"],"color":user.get("color") or "#e67e22"}})
+                     "user":{"id":user["id"],"username":user["username"],"nombre":user["nombre"],"rol":user["rol"],"color":user.get("color") or "#e67e22"},
+                     "must_change_password": password in _DEFAULT_PWS})
     resp.set_cookie("token", token, max_age=43200, httponly=True)
     return resp
 
@@ -661,6 +678,30 @@ def shutdown():
 @app.get("/api/auth/me")
 @auth_required
 def me(): return jsonify(g.user)
+
+@app.post("/api/auth/cambiar-password")
+@auth_required
+def cambiar_password():
+    """Cambio de la propia contraseña, para cualquier rol. Es el único camino
+    para salir de una clave por defecto (ver auth_required)."""
+    d = request.json or {}
+    actual = d.get("actual", "")
+    nueva  = d.get("nueva", "")
+    user = row_to_dict(qone("SELECT id,username,password FROM usuarios WHERE id=? AND eliminado=0", (g.user["id"],)))
+    if not user: return jsonify({"error":"Usuario no encontrado"}), 404
+    if not check_pw(actual, user["password"]):
+        return jsonify({"error":"La contraseña actual es incorrecta"}), 400
+    if len(nueva) < 6:
+        return jsonify({"error":"La nueva contraseña debe tener al menos 6 caracteres"}), 400
+    if nueva == actual:
+        return jsonify({"error":"La nueva contraseña debe ser distinta de la actual"}), 400
+    if nueva in _DEFAULT_PWS:
+        return jsonify({"error":"La nueva contraseña no puede ser una de las contraseñas por defecto"}), 400
+    if nueva == user["username"]:
+        return jsonify({"error":"La nueva contraseña no puede ser igual al nombre de usuario"}), 400
+    q("UPDATE usuarios SET password=? WHERE id=?", (hash_pw(nueva), user["id"]))
+    log_action("Cambió su contraseña")
+    return jsonify({"ok":True})
 
 @app.get("/api/auth")
 @auth_required

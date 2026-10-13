@@ -55,6 +55,7 @@ const App = (() => {
       try {
         const data = await API.post('/api/auth/login', { username, password });
         API.setToken(data.token);
+        if (data.must_change_password && !(await ForzarPassword.pedir())) return;
         _user = data.user;
         localStorage.setItem('cb_user', JSON.stringify(_user));
         await loadConfig();

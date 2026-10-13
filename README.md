@@ -23,6 +23,10 @@ Luego abrir http://localhost:3000
 | caja    | caja123   | Cajero        |
 | mozo    | mozo123   | Mesero        |
 
+> **Importante:** estas contraseñas son públicas y deben cambiarse obligatoriamente
+> en el primer ingreso. Hasta que se cambien, el sistema solo muestra la pantalla
+> de cambio de contraseña.
+
 ## Estructura de carpetas
 ```
 comedorbar/
