@@ -52,3 +52,8 @@ desktop.ini
 instance/
 
 comedorbar.db
+
+# Archivos de trabajo locales del desarrollador (pruebas y diffs)
+scratchpad/
+diff_*.txt
+test_restart_completo.txt

@@ -1799,7 +1799,10 @@ _UPDATE_BLOCKED  = ("db/comedorbar", "db/comedor.db", "db/backups/",
 
 def _version_local() -> str:
     vf = BASE_DIR / "version.txt"
-    return vf.read_text().strip() if vf.exists() else "v0.0.0"
+    # utf-8-sig: "Publicar version.ps1" (Set-Content -Encoding utf8 en PS 5.1)
+    # escribe version.txt con BOM; sin esto la versión local empezaría con U+FEFF
+    # y nunca coincidiría con el tag del release.
+    return vf.read_text(encoding="utf-8-sig").strip() if vf.exists() else "v0.0.0"
 
 def _gh_headers() -> dict:
     return {"User-Agent": "comedorbar-updater/1.0", "Accept": "application/vnd.github+json"}
