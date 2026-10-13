@@ -1101,6 +1101,24 @@ def delete_producto(pid):
     q("UPDATE productos SET activo=0 WHERE id=?", (pid,))
     return jsonify({"ok":True})
 
+# Hoja con los metadatos de categorías (orden, color, sector) en el Excel de
+# productos. Permite migrar el menú completo a una instalación nueva.
+_HOJA_CATEGORIAS = "_categorias"
+
+def _titulo_hoja(nombre, usados):
+    """Título de hoja válido para Excel a partir del nombre de la categoría:
+    sin / \\ ? * [ ] :, sin apóstrofes en los bordes, máximo 31 caracteres y
+    único (sin distinguir mayúsculas). Registra el título en `usados`."""
+    import re
+    base = re.sub(r"[/\\?*\[\]:]", "-", nombre).strip().strip("'").strip() or "Hoja"
+    titulo, n = base[:31].rstrip(), 2
+    while titulo.lower() in usados:
+        suf    = f" ({n})"
+        titulo = base[:31 - len(suf)].rstrip() + suf
+        n += 1
+    usados.add(titulo.lower())
+    return titulo
+
 @app.get("/api/productos/export")
 @auth_required
 def export_productos():
@@ -1110,12 +1128,16 @@ def export_productos():
     cats = rows_to_list(q("SELECT * FROM categorias WHERE activa=1 ORDER BY orden,nombre"))
     wb   = openpyxl.Workbook()
     wb.remove(wb.active)
+    hdr_font = Font(bold=True, color="FFFFFF")
+    hdr_fill = PatternFill("solid", fgColor="1a3a5c")
+    usados   = {_HOJA_CATEGORIAS.lower()}
+    filas_cat = []
     for cat in cats:
-        ws = wb.create_sheet(title=cat["nombre"][:31])
+        titulo = _titulo_hoja(cat["nombre"], usados)
+        filas_cat.append([titulo, cat["nombre"], cat["orden"], cat["color"] or "", cat.get("sector") or "cocina"])
+        ws = wb.create_sheet(title=titulo)
         # Cabecera con estilo
         ws.append(["Nombre", "Precio", "Descripcion", "Imagen"])
-        hdr_font = Font(bold=True, color="FFFFFF")
-        hdr_fill = PatternFill("solid", fgColor="1a3a5c")
         for cell in ws[1]:
             cell.font      = hdr_font
             cell.fill      = hdr_fill
@@ -1131,6 +1153,16 @@ def export_productos():
             # Guardar solo el nombre del archivo (ej: prod_123.webp), sin la ruta
             img_file = Path(p["imagen"]).name if p["imagen"] else ""
             ws.append([p["nombre"], float(p["precio"]), p["descripcion"] or "", img_file])
+    # Hoja de metadatos al final: Hoja -> nombre real, orden, color, sector
+    ws = wb.create_sheet(title=_HOJA_CATEGORIAS)
+    ws.append(["Hoja", "Nombre", "Orden", "Color", "Sector"])
+    for cell in ws[1]:
+        cell.font = hdr_font
+        cell.fill = hdr_fill
+    for fila in filas_cat:
+        ws.append(fila)
+    ws.column_dimensions["A"].width = 32
+    ws.column_dimensions["B"].width = 40
     buf = io.BytesIO()
     wb.save(buf)
     buf.seek(0)
@@ -1149,16 +1181,48 @@ def import_productos():
     except Exception as e:
         return jsonify({"error":f"Archivo inválido: {e}"}), 400
 
-    creados = actualizados = errores = 0
+    import re
+    # Metadatos de categorías (Excel exportado con la hoja _categorias).
+    # Sin esa hoja (Excel viejo): nombre de hoja = nombre de categoría.
+    meta_cats = {}
+    if _HOJA_CATEGORIAS in wb.sheetnames:
+        for row in wb[_HOJA_CATEGORIAS].iter_rows(min_row=2, values_only=True):
+            row = list(row) + [None] * 5
+            hoja = str(row[0]).strip() if row[0] is not None else ""
+            if not hoja: continue
+            nombre = str(row[1]).strip() if row[1] is not None else ""
+            try:
+                orden = float(row[2])
+                orden = int(orden) if orden.is_integer() and not isinstance(row[2], bool) else 99
+            except (TypeError, ValueError):
+                orden = 99
+            color  = str(row[3]).strip() if row[3] is not None else ""
+            if not re.fullmatch(r"#[0-9A-Fa-f]{6}", color): color = "#6b7280"
+            sector = str(row[4]).strip().lower() if row[4] is not None else ""
+            if sector not in ("cocina", "barra"): sector = "cocina"
+            meta_cats[hoja] = {"nombre": nombre or hoja, "orden": orden, "color": color, "sector": sector}
+
+    creados = actualizados = errores = imagenes_faltantes = 0
     for sheet_name in wb.sheetnames:
-        ws = wb[sheet_name]
-        cat_nombre = sheet_name.strip()
+        if sheet_name == _HOJA_CATEGORIAS: continue
+        ws   = wb[sheet_name]
+        meta = meta_cats.get(sheet_name.strip())
+        cat_nombre = meta["nombre"] if meta else sheet_name.strip()
         if not cat_nombre: continue
 
-        # Obtener o crear categoría
+        # Obtener o crear categoría. Orden/color/sector del Excel se aplican al
+        # crearla, o a una existente que todavía no tiene productos activos
+        # (p. ej. las sembradas por init_db en una instalación nueva). Una
+        # categoría existente con productos no se modifica.
         cat = qone("SELECT id FROM categorias WHERE LOWER(nombre)=LOWER(?)", (cat_nombre,))
         if cat:
             cat_id = cat["id"]
+            if meta and qone("SELECT COUNT(*) FROM productos WHERE categoria_id=? AND activo=1", (cat_id,))[0] == 0:
+                q("UPDATE categorias SET orden=?,color=?,sector=? WHERE id=?",
+                  (meta["orden"], meta["color"], meta["sector"], cat_id))
+        elif meta:
+            cat_id = insert("INSERT INTO categorias (nombre,orden,color,sector) VALUES (?,?,?,?)",
+                            (cat_nombre, meta["orden"], meta["color"], meta["sector"]))
         else:
             cat_id = insert("INSERT INTO categorias (nombre,orden,color) VALUES (?,?,?)", (cat_nombre, 99, "#6b7280"))
 
@@ -1179,25 +1243,27 @@ def import_productos():
                     img_disk = IMG_PROD / img_name
                     if not img_disk.exists():
                         imagen = ""
+                        imagenes_faltantes += 1
                 else:
                     imagen = ""
             except Exception:
                 errores += 1
                 continue
 
-            existente = qone("SELECT id FROM productos WHERE LOWER(nombre)=LOWER(?) AND categoria_id=? AND activo=1", (nombre, cat_id))
+            existente = row_to_dict(qone("SELECT id,imagen FROM productos WHERE LOWER(nombre)=LOWER(?) AND categoria_id=? AND activo=1", (nombre, cat_id)))
             if existente:
-                update_img = imagen if imagen else existente.get("imagen", "")
                 q("UPDATE productos SET precio=?,descripcion=?,imagen=? WHERE id=?",
-                  (precio, descripcion, update_img or existente.get("imagen",""), existente["id"]))
+                  (precio, descripcion, imagen or existente["imagen"] or "", existente["id"]))
                 actualizados += 1
             else:
                 insert("INSERT INTO productos (nombre,categoria_id,precio,descripcion,imagen) VALUES (?,?,?,?,?)",
                        (nombre, cat_id, precio, descripcion, imagen))
                 creados += 1
 
-    log_action("Importó productos", f"{creados} creados, {actualizados} actualizados")
-    return jsonify({"creados":creados, "actualizados":actualizados, "errores":errores})
+    log_action("Importó productos", f"{creados} creados, {actualizados} actualizados"
+               + (f", {imagenes_faltantes} imágenes no encontradas" if imagenes_faltantes else ""))
+    return jsonify({"creados":creados, "actualizados":actualizados, "errores":errores,
+                    "imagenes_faltantes":imagenes_faltantes})
 
 # Logo
 @app.post("/api/productos/logo")

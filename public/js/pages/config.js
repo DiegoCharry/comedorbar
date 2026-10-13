@@ -567,7 +567,11 @@ Pages.config._importarExcel = async function(input) {
   fd.append('archivo', file);
   try {
     const res = await API.upload('/api/productos/import', fd, 'POST');
-    UI.toast(`Importados: ${res.creados} nuevos, ${res.actualizados} actualizados`);
+    if (res.imagenes_faltantes > 0) {
+      UI.toast(`Importados: ${res.creados} nuevos, ${res.actualizados} actualizados — ${res.imagenes_faltantes} imágenes no encontradas`, 'warn', 6000);
+    } else {
+      UI.toast(`Importados: ${res.creados} nuevos, ${res.actualizados} actualizados`);
+    }
     input.value = '';
     Pages.config();   // recargar para mostrar categorías y productos nuevos
   } catch(e) { UI.toast(e.message, 'error'); input.value = ''; }
