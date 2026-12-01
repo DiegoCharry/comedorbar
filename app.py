@@ -1366,8 +1366,13 @@ def _recalc_delivery_total(pid):
 @auth_required
 def list_delivery():
     fecha   = request.args.get("fecha") or date.today().isoformat()
+    # Los del dia + TODOS los pendientes, sin importar su fecha de creacion: un pedido
+    # cargado antes de la medianoche no debe desaparecer de la pantalla a las 00:00
+    # (si no, no se puede entregar/cobrar desde la UI).
     pedidos = rows_to_list(q(
-        "SELECT * FROM pedidos_delivery WHERE fecha=? ORDER BY hora_entrega, created_at", (fecha,)))
+        """SELECT * FROM pedidos_delivery
+           WHERE fecha=? OR COALESCE(estado,'pendiente') NOT IN ('entregado','cancelado')
+           ORDER BY fecha, hora_entrega, created_at""", (fecha,)))
     for p in pedidos:
         p["items"] = rows_to_list(q(
             "SELECT * FROM pedido_delivery_items WHERE pedido_id=? ORDER BY created_at", (p["id"],)))
