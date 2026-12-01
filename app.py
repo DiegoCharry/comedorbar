@@ -1826,6 +1826,7 @@ _UPDATE_PREFIXES = ("public/css/", "public/js/")
 _UPDATE_BLOCKED  = ("db/comedorbar", "db/comedor.db", "db/backups/",
                     "public/img/", "_restart", "restart_log.txt",
                     "_update_staging/", ".update_in_progress", "backups/",
+                    "pip_update_log.txt",
                     "publicar version.bat", "Publicar version.bat")
 
 def _version_local() -> str:
@@ -1880,6 +1881,437 @@ def _urlopen(req, timeout):
 
 _MSG_ERROR_SSL = ("No se pudo verificar el certificado de GitHub. "
                   "Revisá la fecha y hora de la PC y la conexión.")
+
+# ── Version en ejecucion vs version en disco ─────────────────────────────────
+# version.txt se lee del disco en cada pedido; RUNNING_VERSION es la que tenia
+# version.txt cuando ESTE proceso arranco. Si difieren, se aplico una
+# actualizacion pero el servidor sigue corriendo el codigo viejo en memoria.
+RUNNING_VERSION = _version_local()
+
+@app.get("/api/version")
+def api_version():
+    # Publico (como /api/local-ip): lo usa el auxiliar de reinicio y el sondeo
+    # de la UI mientras el servidor vuelve. Solo expone el numero de version.
+    return jsonify({"running": RUNNING_VERSION, "disk": _version_local()})
+
+# ── Reinicio del servidor ───────────────────────────────────────────────────
+# Lo hace un proceso auxiliar de Python (_restarter.py), no PowerShell oculto:
+# en una Windows limpia _restart.ps1 quedo en disco sin ejecutarse y el
+# servidor siguio con el codigo viejo sin que nada lo registrara.
+# El auxiliar se GENERA desde _RESTARTER_SRC (codigo del app.py que esta
+# corriendo, que se sabe que funciona) y no importa app.py: asi puede hacer
+# rollback aunque el app.py nuevo este roto.
+_RESTART_LOG    = BASE_DIR / "restart_log.txt"
+_RESTARTER      = BASE_DIR / "_restarter.py"
+# Parametros, marcador y cancelacion llevan un nonce en el nombre
+# (_restart_<nonce>.json/.started/.cancel): si un auxiliar anterior todavia esta
+# terminando, su limpieza no puede borrar los archivos del reinicio siguiente.
+_PIP_LOG        = BASE_DIR / "pip_update_log.txt"
+_NO_WINDOW      = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+
+_RESTARTER_SRC = r'''# _restarter.py - auxiliar de reinicio de Comedor & Bar.
+# Lo GENERA app.py (update_apply y /api/restart) en cada reinicio a partir de
+# _RESTARTER_SRC: no se versiona ni se edita a mano. Usa solo la biblioteca
+# estandar y NO importa app.py, asi funciona aunque el app.py nuevo este roto.
+#
+# Uso:   pythonw.exe _restarter.py _restart_params.json
+# Pasos: 1. log + marcador "auxiliar iniciado"  2. esperar que el servidor viejo
+#        salga  3. liberar el puerto  4. lanzar el servidor nuevo  5. health-check
+#        (20 x 2 s)  6. si falla y hay backup: rollback, relanzar, health-check.
+import ctypes, json, os, shutil, subprocess, sys, time, traceback
+import urllib.error, urllib.request
+from datetime import datetime
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+LOG  = os.path.join(BASE, "restart_log.txt")
+OUT  = os.path.join(BASE, "_restart_stdout.tmp")
+ERR  = os.path.join(BASE, "_restart_stderr.tmp")
+
+DETACHED_PROCESS          = 0x00000008
+CREATE_NEW_PROCESS_GROUP  = 0x00000200
+CREATE_BREAKAWAY_FROM_JOB = 0x01000000
+CREATE_NO_WINDOW          = 0x08000000
+
+def log(msg):
+    try:
+        with open(LOG, "a", encoding="utf-8") as f:
+            f.write("[%s] %s\n" % (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), msg))
+    except Exception:
+        pass
+
+_k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+_k32.OpenProcess.restype  = ctypes.c_void_p
+_k32.OpenProcess.argtypes = (ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32)
+_k32.WaitForSingleObject.argtypes = (ctypes.c_void_p, ctypes.c_uint32)
+_k32.CloseHandle.argtypes = (ctypes.c_void_p,)
+
+def pid_vivo(pid):
+    h = _k32.OpenProcess(0x00100000 | 0x1000, False, int(pid))  # SYNCHRONIZE | QUERY_LIMITED
+    if not h:
+        return ctypes.get_last_error() != 87          # 87: el proceso no existe
+    try:
+        return _k32.WaitForSingleObject(h, 0) == 0x102  # WAIT_TIMEOUT: sigue vivo
+    finally:
+        _k32.CloseHandle(h)
+
+def matar(pid):
+    # Sin /T: este auxiliar es hijo del servidor viejo y /T lo mataria tambien.
+    r = subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True,
+                       creationflags=CREATE_NO_WINDOW)
+    return r.returncode == 0
+
+def escuchando(port):
+    """PIDs con un socket TCP en escucha en el puerto. Se reconoce la escucha
+    por la direccion remota 0.0.0.0:0 / [::]:0, no por la palabra LISTENING
+    (que cambia con el idioma de Windows)."""
+    try:
+        out = subprocess.run(["netstat", "-ano"], capture_output=True, text=True,
+                             errors="replace", creationflags=CREATE_NO_WINDOW).stdout
+    except Exception as ex:
+        log("netstat fallo: %r" % ex)
+        return set()
+    pids = set()
+    for linea in out.splitlines():
+        p = linea.split()
+        if (len(p) >= 5 and p[0] == "TCP" and p[1].endswith(":%d" % port)
+                and p[2] in ("0.0.0.0:0", "[::]:0") and p[-1].isdigit() and p[-1] != "0"):
+            pids.add(int(p[-1]))
+    return pids
+
+def liberar_puerto(port, seg=10):
+    t0 = time.time()
+    while True:
+        pids = escuchando(port) - {os.getpid()}
+        if not pids:
+            return True
+        if time.time() - t0 > seg:
+            log("ERROR: el puerto %d sigue ocupado por %s" % (port, sorted(pids)))
+            return False
+        for p in pids:
+            log("Puerto %d ocupado por pid %d: se termina" % (port, p))
+            matar(p)
+        time.sleep(0.5)
+
+def lanzar(P):
+    env = dict(os.environ)
+    env["CB_PORT"] = str(P["port"])
+    out, err = open(OUT, "wb"), open(ERR, "wb")
+    kw = dict(cwd=BASE, stdin=subprocess.DEVNULL, stdout=out, stderr=err, env=env, close_fds=True)
+    flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+    cmd = [P["server_python"], "app.py"]
+    try:
+        try:
+            proc = subprocess.Popen(cmd, creationflags=flags | CREATE_BREAKAWAY_FROM_JOB, **kw)
+        except OSError:
+            proc = subprocess.Popen(cmd, creationflags=flags, **kw)
+    finally:
+        out.close()
+        err.close()
+    log("Servidor lanzado: pid %d (%s app.py, puerto %s)" % (proc.pid, P["server_python"], P["port"]))
+    return proc
+
+def responde(port):
+    try:
+        urllib.request.urlopen("http://127.0.0.1:%d/api/local-ip" % port, timeout=5).close()
+        return True
+    except urllib.error.HTTPError:
+        return True                                   # cualquier respuesta HTTP sirve
+    except Exception:
+        return False
+
+def version_en_ejecucion(port):
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:%d/api/version" % port, timeout=5) as r:
+            return json.loads(r.read()).get("running", "?")
+    except Exception as ex:
+        return "? (%s)" % ex
+
+def health(proc, port, intentos=20, espera=2):
+    for i in range(1, intentos + 1):
+        time.sleep(espera)
+        if proc.poll() is not None:
+            log("El servidor nuevo termino solo (codigo %s) en el intento %d" % (proc.returncode, i))
+            return False
+        if responde(port):
+            time.sleep(1)
+            if proc.poll() is not None:
+                log("El puerto respondio pero el servidor nuevo termino (codigo %s)" % proc.returncode)
+                return False
+            log("Health-check OK en el intento %d/%d" % (i, intentos))
+            return True
+    log("Health-check: sin respuesta tras %d intentos de %d s" % (intentos, espera))
+    return False
+
+def volcar_salida():
+    for nombre, ruta in (("stdout", OUT), ("stderr", ERR)):
+        try:
+            with open(ruta, encoding="utf-8", errors="replace") as f:
+                txt = f.read()[-4000:]
+            log("--- %s del servidor nuevo ---\n%s" % (nombre, txt.rstrip() or "(vacio)"))
+        except Exception as ex:
+            log("--- %s del servidor nuevo: no se pudo leer (%r)" % (nombre, ex))
+
+def rollback(P):
+    bk, ok, n = P["backup_dir"], True, 0
+    for rel in list(P.get("actualizados", [])) + ["version.txt"]:
+        src = os.path.join(bk, *rel.split("/"))
+        dst = os.path.join(BASE, *rel.split("/"))
+        try:
+            if os.path.isfile(src):
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                shutil.copy2(src, dst)
+                n += 1
+            elif os.path.exists(dst):
+                os.remove(dst)        # archivo que trajo la actualizacion y antes no existia
+                n += 1
+        except Exception as ex:
+            ok = False
+            log("ERROR restaurando %s: %r" % (rel, ex))
+    log("Rollback: %d archivos restaurados/quitados desde %s%s" % (n, bk, "" if ok else " (CON ERRORES)"))
+    return ok
+
+def limpiar(P):
+    """Borra SOLO los archivos de este reinicio. El script se borra solo si no
+    quedo otro reinicio pendiente (otro _restart_<nonce>.json)."""
+    for ruta in (P.get("params_file"), P.get("marker")):
+        try:
+            if ruta and os.path.exists(ruta):
+                os.remove(ruta)
+        except Exception as ex:
+            log("No se pudo borrar %s: %r" % (ruta, ex))
+    otros = [f for f in os.listdir(BASE) if f.startswith("_restart_") and f.endswith(".json")]
+    if not otros:
+        try:
+            os.remove(os.path.abspath(__file__))
+        except Exception:
+            pass
+
+def main():
+    log("=== Auxiliar de reinicio iniciado (pid %d, %s) ===" % (os.getpid(), sys.executable))
+    try:
+        with open(sys.argv[1], encoding="utf-8") as f:
+            P = json.load(f)
+    except Exception as ex:
+        log("ERROR: no se pudieron leer los parametros (%r). No se hace nada." % ex)
+        return 2
+    try:
+        with open(P["marker"], "w", encoding="utf-8") as f:
+            f.write(P["nonce"])
+    except Exception as ex:
+        log("ERROR: no se pudo escribir el marcador (%r). No se hace nada." % ex)
+        return 2
+    log("auxiliar iniciado. Motivo: %s. Version en ejecucion: %s -> esperada: %s"
+        % (P.get("motivo"), P.get("version_anterior"), P.get("version_nueva")))
+    port, old = int(P["port"]), int(P["old_pid"])
+
+    # 2. Esperar que el servidor viejo salga (se cierra solo al ver el marcador).
+    t0 = time.time()
+    while pid_vivo(old):
+        if os.path.exists(P["cancel"]):
+            log("CANCELADO: el servidor no vio el marcador a tiempo y sigue en marcha "
+                "con la version anterior. No se reinicia nada.")
+            limpiar(P)
+            try:
+                os.remove(P["cancel"])
+            except Exception:
+                pass
+            return 3
+        if time.time() - t0 > 20:
+            log("El servidor viejo (pid %d) no salio en 20 s: se termina a la fuerza" % old)
+            matar(old)
+            time.sleep(1)
+            break
+        time.sleep(0.25)
+    log("Servidor viejo (pid %d) terminado" % old)
+
+    # 3-5. Liberar el puerto, lanzar el nuevo y verificar.
+    liberar_puerto(port)
+    proc = lanzar(P)
+    if health(proc, port):
+        log("=== REINICIO OK. Version en ejecucion: %s ===" % version_en_ejecucion(port))
+        limpiar(P)
+        return 0
+
+    log("=== El servidor nuevo NO arranco ===")
+    volcar_salida()
+    if proc.poll() is None:
+        matar(proc.pid)
+    liberar_puerto(port)
+    bk = P.get("backup_dir")
+    if not bk:
+        log("=== SISTEMA CAIDO: reinicio sin actualizacion, no hay version anterior para "
+            "restaurar. Revisar este log y abrir el sistema con INICIAR.bat. ===")
+        return 1
+
+    # 6. Rollback.
+    log("Iniciando ROLLBACK desde %s" % bk)
+    rollback(P)
+    proc = lanzar(P)
+    if health(proc, port):
+        log("=== ROLLBACK APLICADO: el sistema volvio a la version %s. La actualizacion a %s "
+            "NO quedo instalada. ===" % (version_en_ejecucion(port), P.get("version_nueva")))
+        limpiar(P)
+        return 4
+    volcar_salida()
+    log("=== SISTEMA CAIDO: tampoco arranco la version restaurada. Los archivos previos "
+        "estan en %s. Revisar este log. ===" % bk)
+    return 1
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except SystemExit:
+        raise
+    except Exception:
+        log("ERROR inesperado en el auxiliar:\n" + traceback.format_exc())
+        sys.exit(9)
+'''
+
+def _update_log(msg: str):
+    """Agrega una linea a restart_log.txt (log del actualizador). Nunca falla."""
+    try:
+        with open(_RESTART_LOG, "a", encoding="utf-8") as f:
+            f.write(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] {msg}\n")
+    except Exception:
+        pass
+    print(f"[update] {msg}")
+
+def _venv_python(sin_ventana: bool = False) -> Path:
+    scripts = BASE_DIR / ".venv" / "Scripts"
+    if sin_ventana and (scripts / "pythonw.exe").exists():
+        return scripts / "pythonw.exe"
+    if (scripts / "python.exe").exists():
+        return scripts / "python.exe"
+    return Path(sys.executable)
+
+def _rmtree_con_reintento(ruta: Path, que: str) -> bool:
+    """Borra una carpeta reintentando (antivirus/indexador pueden tener archivos
+    abiertos un momento). Si no se puede, lo deja registrado en el log."""
+    ultimo = None
+    for intento in range(1, 4):
+        if not ruta.exists():
+            return True
+        try:
+            shutil.rmtree(ruta)
+            return True
+        except Exception as ex:
+            ultimo = ex
+            time.sleep(0.5 * intento)
+    if not ruta.exists():
+        return True
+    _update_log(f"AVISO: no se pudo borrar {que} ({ruta}) tras 3 intentos: {ultimo!r}")
+    return False
+
+def _pip_install(req: Path):
+    """pip install -r <req> con el python del .venv. Devuelve (ok, detalle).
+    Salida completa en pip_update_log.txt."""
+    cmd = [str(_venv_python()), "-m", "pip", "install", "-r", str(req),
+           "--disable-pip-version-check", "--no-input"]
+    rc, salida = None, ""
+    try:
+        r = subprocess.run(cmd, cwd=BASE_DIR, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=600,
+                           creationflags=_NO_WINDOW)
+        rc, salida = r.returncode, (r.stdout or "") + (r.stderr or "")
+        detalle = f"pip termino con codigo {rc}"
+    except subprocess.TimeoutExpired:
+        detalle = "pip no termino en 600 s"
+    except Exception as ex:
+        detalle = f"no se pudo ejecutar pip: {ex!r}"
+    try:
+        _PIP_LOG.write_text(f"{datetime.now().isoformat()}\n{' '.join(cmd)}\n{detalle}\n\n{salida}",
+                            encoding="utf-8")
+    except Exception:
+        pass
+    _update_log(f"pip install -r {req.name}: {detalle}")
+    return rc == 0, detalle
+
+def _lanzar_reinicio(motivo: str, backup_dir: Path = None, actualizados=(), version_nueva: str = "") -> bool:
+    """Lanza el auxiliar de reinicio y espera hasta 10 s su marcador. Solo si lo
+    ve programa la salida de ESTE proceso; si no, cancela el reinicio y el
+    servidor sigue vivo. Devuelve True si el reinicio quedo en marcha."""
+    import threading
+    # Restos de reinicios viejos (auxiliar que nunca corrio, etc.): fuera.
+    for viejo in BASE_DIR.glob("_restart_*"):
+        try:
+            if (viejo.suffix in (".json", ".started", ".cancel")
+                    and time.time() - viejo.stat().st_mtime > 3600):
+                viejo.unlink()
+        except OSError:
+            pass
+    nonce   = secrets.token_hex(8)
+    pfile   = BASE_DIR / f"_restart_{nonce}.json"
+    marker  = BASE_DIR / f"_restart_{nonce}.started"
+    cancel  = BASE_DIR / f"_restart_{nonce}.cancel"
+    params = {
+        "motivo": motivo, "nonce": nonce, "port": _PORT, "old_pid": os.getpid(),
+        "server_python": str(_venv_python()),
+        "marker": str(marker), "cancel": str(cancel), "params_file": str(pfile),
+        "backup_dir": str(backup_dir) if backup_dir else None,
+        "actualizados": list(actualizados),
+        "version_anterior": RUNNING_VERSION, "version_nueva": version_nueva or _version_local(),
+    }
+    py = _venv_python(sin_ventana=True)
+    try:
+        _RESTARTER.write_text(_RESTARTER_SRC, encoding="utf-8")
+        pfile.write_text(json.dumps(params, indent=1), encoding="utf-8")
+        flags = (subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP | _NO_WINDOW)
+        kw = dict(cwd=BASE_DIR, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                  stderr=subprocess.DEVNULL, close_fds=True)
+        cmd = [str(py), str(_RESTARTER), str(pfile)]
+        try:   # fuera del Job del proceso padre si se puede (si no, sin breakaway)
+            proc = subprocess.Popen(cmd, creationflags=flags | 0x01000000, **kw)
+        except OSError:
+            proc = subprocess.Popen(cmd, creationflags=flags, **kw)
+    except Exception as ex:
+        pfile.unlink(missing_ok=True)
+        _update_log(f"ERROR: no se pudo lanzar el auxiliar de reinicio ({py}): {ex!r}. "
+                    f"El servidor sigue en marcha con la version {RUNNING_VERSION}.")
+        return False
+
+    t0 = time.time()
+    while time.time() - t0 < 10:
+        try:
+            if marker.read_text(encoding="utf-8").strip() == nonce:
+                break
+        except OSError:
+            pass
+        if proc.poll() is not None and not marker.exists():
+            break   # el auxiliar ya termino sin escribir el marcador: no esperar mas
+        time.sleep(0.2)
+    try:
+        confirmado = marker.read_text(encoding="utf-8").strip() == nonce
+    except OSError:
+        confirmado = False
+    if not confirmado:
+        # Si el auxiliar arranca tarde: sin parametros no hace nada, y si ya los
+        # leyo, ve la cancelacion antes de tocar este servidor.
+        try:
+            cancel.write_text(nonce, encoding="utf-8")
+            pfile.unlink(missing_ok=True)
+        except Exception:
+            pass
+        _update_log(f"ERROR: el auxiliar de reinicio ({py}, pid {proc.pid}, codigo "
+                    f"{proc.poll()}) no confirmo su inicio en 10 s. Reinicio cancelado: el "
+                    f"servidor sigue en marcha con la version {RUNNING_VERSION}.")
+        return False
+
+    _update_log(f"Auxiliar de reinicio confirmado (pid {proc.pid}). Este servidor "
+                f"(pid {os.getpid()}, {RUNNING_VERSION}) se cierra para dejar arrancar el nuevo.")
+    threading.Thread(target=lambda: (time.sleep(1.0), os._exit(0)), daemon=True).start()
+    return True
+
+_MSG_SIN_REINICIO = ("Se actualizaron los archivos pero no se pudo iniciar el reinicio "
+                     "automático. Reiniciá el sistema.")
+
+@app.post("/api/restart")
+@auth_required
+def api_restart():
+    if g.user["rol"] not in ("admin","owner"): return jsonify({"error": "Sin permiso"}), 403
+    if _lanzar_reinicio("reinicio manual desde Configuracion"):
+        return jsonify({"ok": True, "reiniciando": True})
+    return jsonify({"error": "No se pudo iniciar el reinicio automático. Cerrá el sistema "
+                             "y abrilo de nuevo con INICIAR.bat (detalle en restart_log.txt)."}), 503
 
 @app.get("/api/update/check")
 @auth_required
@@ -1974,9 +2406,25 @@ def update_apply():
     except Exception as ex:
         # Extracción a staging falló de forma controlada (no un corte de proceso):
         # el destino final nunca se tocó, así que es seguro limpiar todo acá.
-        shutil.rmtree(staging, ignore_errors=True)
+        _rmtree_con_reintento(staging, "staging de la actualizacion")
         flag_file.unlink(missing_ok=True)
         return jsonify({"error": f"Error al extraer: {ex}"}), 500
+
+    # 2b — Dependencias nuevas: si cambió requirements.txt, pip install desde el
+    #      staging ANTES de copiar nada, con el servidor actual todavía vivo. Si
+    #      pip falla se aborta sin tocar el destino. Sin --upgrade: solo instala
+    #      lo que falta, así no reemplaza paquetes cargados por este proceso.
+    req_nuevo, req_actual = staging / "requirements.txt", BASE_DIR / "requirements.txt"
+    if req_nuevo.exists() and (not req_actual.exists()
+                               or req_nuevo.read_bytes() != req_actual.read_bytes()):
+        pip_ok, pip_detalle = _pip_install(req_nuevo)
+        if not pip_ok:
+            _rmtree_con_reintento(staging, "staging de la actualizacion")
+            flag_file.unlink(missing_ok=True)
+            return jsonify({"error": f"No se pudieron instalar las dependencias nuevas "
+                                     f"({pip_detalle}). No se modificó ningún archivo: el "
+                                     f"sistema sigue con la versión actual. Detalle en "
+                                     f"pip_update_log.txt."}), 500
 
     # 3 — Extracción completa y verificada en staging: recién ahora se copia al
     #     destino final, respaldando primero cada archivo que se va a
@@ -1986,6 +2434,9 @@ def update_apply():
     actualizados = []
     try:
         backup_dir.mkdir(parents=True, exist_ok=True)
+        # version.txt también va al backup: el rollback del auxiliar lo restaura.
+        if (BASE_DIR / "version.txt").exists():
+            shutil.copy2(BASE_DIR / "version.txt", backup_dir / "version.txt")
         for rel_norm in staged:
             target = BASE_DIR / Path(rel_norm)
             if target.exists():
@@ -2005,89 +2456,18 @@ def update_apply():
         (BASE_DIR / "version.txt").write_text(version + "\n")
 
     # 3c — Todo terminó bien: recién acá se limpia el staging y la bandera.
-    shutil.rmtree(staging, ignore_errors=True)
+    _rmtree_con_reintento(staging, "staging de la actualizacion")
     flag_file.unlink(missing_ok=True)
 
-    # 4 — Reiniciar el servidor (script PowerShell independiente, se ejecuta unos
-    #     segundos después). Se usa .ps1 en vez de .bat porque la lógica ahora
-    #     necesita reintentos y control de flujo real (try/catch, for, funciones)
-    #     para el health-check — expresar eso en cmd anidado dentro de un .bat
-    #     ya era ilegible con el for/findstr original, y hubiera sido peor con
-    #     reintentos. El disparo sigue siendo el mismo subprocess.Popen detached.
-    pid          = os.getpid()
-    python_exe   = BASE_DIR / ".venv" / "Scripts" / "python.exe"
-    restart_ps1  = BASE_DIR / "_restart.ps1"
-    restart_log  = BASE_DIR / "restart_log.txt"
-    stdout_tmp   = BASE_DIR / "_restart_stdout.tmp"
-    stderr_tmp   = BASE_DIR / "_restart_stderr.tmp"
-
-    ps1 = f"""$logFile   = "{restart_log}"
-$pythonExe = "{python_exe}"
-$workDir   = "{BASE_DIR}"
-$outFile   = "{stdout_tmp}"
-$errFile   = "{stderr_tmp}"
-$oldPid    = {pid}
-
-function Log($msg) {{
-    $ts = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
-    Add-Content -Path $logFile -Value "[$ts] $msg" -Encoding utf8
-}}
-
-Log "Actualizacion aplicada. Reiniciando servidor (pid viejo: $oldPid)..."
-
-Start-Sleep -Seconds 3
-Stop-Process -Id $oldPid -Force -ErrorAction SilentlyContinue
-Start-Sleep -Seconds 1
-Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue |
-    ForEach-Object {{ Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }}
-Start-Sleep -Seconds 1
-
-Log "Lanzando nuevo proceso: $pythonExe app.py"
-Start-Process -FilePath $pythonExe -ArgumentList "app.py" -WorkingDirectory $workDir `
-    -WindowStyle Hidden -RedirectStandardOutput $outFile -RedirectStandardError $errFile
-
-$ok = $false
-for ($i = 1; $i -le 5; $i++) {{
-    Start-Sleep -Seconds 2
-    try {{
-        Invoke-WebRequest -Uri "http://localhost:3000" -TimeoutSec 5 -UseBasicParsing | Out-Null
-        $ok = $true
-        break
-    }} catch {{
-        # Cualquier respuesta HTTP (incluso 4xx/5xx) cuenta como "el servidor respondio":
-        # Invoke-WebRequest tira excepcion en esos codigos igual que en connection-refused.
-        if ($_.Exception.Response) {{ $ok = $true; break }}
-    }}
-}}
-
-if ($ok) {{
-    Log "Servidor nuevo respondio OK en localhost:3000. Restart exitoso."
-    # $outFile/$errFile NO se borran: el proceso nuevo los sigue teniendo abiertos
-    # (son la redireccion en vivo de su stdout/stderr) y quedan como log corriente.
-    Remove-Item -Path $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue
-}} else {{
-    Log "=== RESTART FALLIDO: el servidor nuevo NO respondio en http://localhost:3000 tras varios intentos. ==="
-    Log "=== El proceso viejo (pid $oldPid) YA FUE TERMINADO. EL SISTEMA ESTA CAIDO. Revisar este log para diagnosticar. ==="
-    if (Test-Path $outFile) {{
-        Log "--- stdout del proceso nuevo ---"
-        Get-Content $outFile | ForEach-Object {{ Add-Content -Path $logFile -Value $_ -Encoding utf8 }}
-    }}
-    if (Test-Path $errFile) {{
-        Log "--- stderr del proceso nuevo ---"
-        Get-Content $errFile | ForEach-Object {{ Add-Content -Path $logFile -Value $_ -Encoding utf8 }}
-    }}
-    # No se borran _restart.ps1 ni los .tmp: quedan como evidencia para diagnosticar.
-}}
-"""
-    restart_ps1.write_text(ps1, encoding="utf-8")
-
-    subprocess.Popen(
-        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", str(restart_ps1)],
-        creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
-        close_fds=True,
-    )
-
-    return jsonify({"ok": True, "actualizados": actualizados, "reiniciando": True})
+    # 4 — Reinicio con el auxiliar de Python (ver _lanzar_reinicio). Este
+    #     servidor NO se termina hasta que el auxiliar confirmó que arrancó; si no
+    #     confirma, sigue vivo con el código viejo y se avisa en la respuesta.
+    #     Si el servidor nuevo no levanta, el auxiliar restaura backup_dir.
+    if _lanzar_reinicio(f"actualizacion a {version or '(sin version)'}", backup_dir=backup_dir,
+                        actualizados=actualizados, version_nueva=version):
+        return jsonify({"ok": True, "actualizados": actualizados, "reiniciando": True})
+    return jsonify({"ok": True, "actualizados": actualizados, "reiniciando": False,
+                    "aviso": _MSG_SIN_REINICIO})
 
 # ─── CONFIG ───────────────────────────────────────────────────────────────────
 @app.get("/api/config")
@@ -3046,9 +3426,27 @@ def spa(path):
     return send_from_directory(app.static_folder, "index.html")
 
 # ─── Arrancar ─────────────────────────────────────────────────────────────────
+def _puerto_en_uso(port: int) -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=1):
+            return True
+    except OSError:
+        return False
+
 if __name__ == "__main__":
-    init_db()
     port = int(os.environ.get("CB_PORT", 3000))
+
+    # UNA SOLA INSTANCIA: si ya hay un servidor escuchando en el puerto, salir.
+    # En Windows el servidor de Flask usa SO_REUSEADDR y una segunda instancia
+    # puede "arrancar" sin recibir conexiones, quedando como proceso sobrante
+    # (el acceso directo lanza un Python nuevo en cada doble clic).
+    if _puerto_en_uso(port):
+        print(f"\n  Comedor & Bar ya esta abierto: hay un servidor escuchando en el puerto {port}.\n"
+              f"  Abri http://localhost:{port} en el navegador. Para reiniciarlo usa INICIAR.bat\n"
+              f"  o 'Reiniciar sistema' en Configuracion. Esta instancia se cierra.\n")
+        sys.exit(2)
+
+    init_db()
 
     if getattr(sys, 'frozen', False):
         # Abrir el navegador automáticamente al iniciar el exe

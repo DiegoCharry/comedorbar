@@ -62,3 +62,10 @@ test_restart_completo.txt
 *.db-wal
 *.db-shm
 *.db-journal
+
+# Archivos de runtime del actualizador / reinicio (se generan en cada PC)
+restart_log.txt
+pip_update_log.txt
+_restart*
+_update_staging/
+.update_in_progress

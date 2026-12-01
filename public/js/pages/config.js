@@ -266,6 +266,7 @@ Pages.config = async function() {
             Crear acceso directo en escritorio
           </button>
           <hr style="border:none;border-top:1px solid var(--border);margin:18px 0">
+          <div id="version-status"></div>
           <div style="font-size:13px;font-weight:600;color:var(--text1);margin-bottom:12px">🔄 Actualizaciones</div>
           <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px">
             <button class="btn btn-primary btn-sm" id="btn-check-update" onclick="Pages.config._checkUpdate()">
@@ -276,6 +277,7 @@ Pages.config = async function() {
         </div>
       </div>
       </div>`;
+    Pages.config._checkVersion();
 
   } catch(e) {
     content.innerHTML = `<div class="empty-state"><p class="text-red">${e.message}</p></div>`;
@@ -521,17 +523,25 @@ Pages.config._applyUpdate = async function() {
         <div class="spinner" style="width:16px;height:16px"></div> Descargando y aplicando…</div>`;
 
       try {
-        await API.post('/api/update/apply', {
+        const res = await API.post('/api/update/apply', {
           zipball_url: info.zipball_url,
           version:     info.version_remota,
         });
+
+        if (!res.reiniciando) {
+          // Archivos actualizados pero el reinicio automático no arrancó: el
+          // servidor sigue vivo con la versión anterior.
+          box.innerHTML = `<div style="color:var(--amber);font-size:13px">⚠️ ${Pages.config._esc(res.aviso || 'No se pudo reiniciar automáticamente.')}</div>`;
+          Pages.config._checkVersion();
+          return;
+        }
 
         box.innerHTML = `<div style="display:flex;align-items:center;gap:8px;color:var(--green);font-size:13px">
           <div class="spinner" style="width:16px;height:16px"></div>
           Actualización aplicada. Reiniciando servidor…</div>`;
 
-        // Esperar a que el servidor vuelva, luego recargar
-        Pages.config._pollRestart(0);
+        // Esperar a que vuelva corriendo la versión nueva, luego recargar
+        Pages.config._pollRestart(info.version_remota, 'update-status');
 
       } catch(e) {
         box.innerHTML = `<div style="color:var(--red);font-size:13px">⚠️ ${e.message}</div>`;
@@ -540,21 +550,75 @@ Pages.config._applyUpdate = async function() {
   );
 };
 
-Pages.config._pollRestart = async function(tries) {
-  const box = document.getElementById('update-status');
-  if (tries > 20) {
-    if (box) box.innerHTML = `<div style="color:var(--red);font-size:13px">
-      ⚠️ El servidor tardó en responder. Recargá la página manualmente.</div>`;
-    return;
+/* Espera a que el servidor vuelva corriendo la versión `target`. El reinicio
+   puede tardar (espera del servidor viejo + health-check + rollback si falla):
+   hasta 60 intentos de 2 s. Si el servidor vuelve pero con OTRA versión,
+   hubo rollback (o el reinicio no cargó el código nuevo). */
+Pages.config._pollRestart = async function(target, boxId) {
+  const msg = html => { const b = document.getElementById(boxId); if (b) b.innerHTML = html; };
+  let caido = false;
+  for (let i = 0; i < 60; i++) {
+    await new Promise(r => setTimeout(r, 2000));
+    let v;
+    try { v = await API.get('/api/version'); }   // público, no requiere auth
+    catch { caido = true; continue; }
+    if (v.running === target) { location.reload(); return; }
+    if (caido) {
+      msg(`<div style="color:var(--red);font-size:13px">⚠️ El sistema volvió con la versión
+        <b>${Pages.config._esc(v.running)}</b>, no con ${Pages.config._esc(target)}: la versión nueva no pudo
+        arrancar y se restauró la anterior. Detalle en <b>restart_log.txt</b> (carpeta del sistema).</div>`);
+      return;
+    }
   }
-  await new Promise(r => setTimeout(r, 2000));
-  try {
-    await API.get('/api/local-ip');   // endpoint público, no requiere auth
-    // Servidor volvió — recargar la página completa
-    location.reload();
-  } catch {
-    Pages.config._pollRestart(tries + 1);
-  }
+  msg(`<div style="color:var(--red);font-size:13px">⚠️ El servidor tardó demasiado en volver.
+    Recargá la página; si no responde, abrí el sistema con INICIAR.bat y revisá restart_log.txt.</div>`);
+};
+
+Pages.config._esc = s => String(s ?? '').replace(/[&<>"']/g,
+  c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+/* Aviso si version.txt (disco) no coincide con la versión que está corriendo */
+Pages.config._checkVersion = async function() {
+  const box = document.getElementById('version-status');
+  if (!box) return;
+  let v;
+  try { v = await API.get('/api/version'); } catch { return; }
+  if (!v.running || v.running === v.disk) { box.innerHTML = ''; return; }
+  const esAdmin = ['admin', 'owner'].includes(App.user()?.rol);
+  box.innerHTML = `
+    <div style="padding:14px;margin-bottom:16px;background:var(--bg3);border-radius:var(--radius);border:2px solid var(--red)">
+      <div style="font-size:14px;font-weight:700;color:var(--red);margin-bottom:6px">
+        ⚠️ Hay una actualización aplicada pero el sistema no se reinició
+      </div>
+      <div style="font-size:12px;color:var(--text2);line-height:1.5;margin-bottom:10px">
+        En ejecución: <b>${Pages.config._esc(v.running)}</b> · En disco: <b>${Pages.config._esc(v.disk)}</b>.
+        Hasta reiniciar, el sistema sigue funcionando con la versión anterior.
+      </div>
+      ${esAdmin
+        ? `<button class="btn btn-primary btn-sm" onclick="Pages.config._reiniciar()">Reiniciar sistema</button>`
+        : `<div style="font-size:12px;color:var(--text3)">Pedile a un administrador que reinicie el sistema.</div>`}
+    </div>`;
+};
+
+Pages.config._reiniciar = function() {
+  UI.confirm(
+    `¿Reiniciar el sistema ahora?<br>
+     <span style="font-size:12px;color:var(--text3)">
+       Se corta unos segundos para todos los equipos. La página se recarga sola.
+     </span>`,
+    async () => {
+      const box = document.getElementById('version-status');
+      try {
+        const v = await API.get('/api/version');
+        await API.post('/api/restart');
+        if (box) box.innerHTML = `<div style="display:flex;align-items:center;gap:8px;color:var(--amber);font-size:13px;margin-bottom:16px">
+          <div class="spinner" style="width:16px;height:16px"></div> Reiniciando el sistema…</div>`;
+        Pages.config._pollRestart(v.disk, 'version-status');
+      } catch(e) {
+        UI.toast(e.message, 'error', 8000);
+      }
+    }
+  );
 };
 
 Pages.config._updateInfo = null;
