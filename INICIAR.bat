@@ -35,9 +35,14 @@ REM INSTALAR ya inicia el servidor: salir con su codigo de salida.
 if defined CB_INSTALO exit /b %errorlevel%
 
 REM Cerrar procesos anteriores
+REM La escucha se reconoce por la direccion remota 0.0.0.0:0 / [::]:0 y no por la
+REM palabra LISTENING, que cambia con el idioma de Windows (ESCUCHANDO en espanol).
+REM Columnas: %%A proto, %%B local, %%C remota, %%D PID. Con remota 0.0.0.0:0 el
+REM ":3000 " del filtro solo puede estar en la direccion local.
 echo [1/2] Cerrando procesos anteriores en puerto 3000...
-for /f "tokens=5" %%P in ('netstat -ano ^| findstr ":3000.*LISTENING" 2^>nul') do (
-    taskkill /PID %%P /F >nul 2>&1
+for /f "tokens=1,2,3,5" %%A in ('netstat -ano ^| findstr /c:":3000 " 2^>nul') do (
+    if /i "%%A"=="TCP" if "%%C"=="0.0.0.0:0" taskkill /PID %%D /F >nul 2>&1
+    if /i "%%A"=="TCP" if "%%C"=="[::]:0" taskkill /PID %%D /F >nul 2>&1
 )
 timeout /t 1 /nobreak >nul
 echo        OK
