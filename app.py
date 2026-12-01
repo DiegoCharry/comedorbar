@@ -1838,6 +1838,49 @@ def _version_local() -> str:
 def _gh_headers() -> dict:
     return {"User-Agent": "comedorbar-updater/1.0", "Accept": "application/vnd.github+json"}
 
+# ── HTTPS hacia GitHub ──────────────────────────────────────────────────────
+# En un Windows recien instalado Python puede no encontrar la CA raiz de GitHub
+# en el almacen de Windows (Windows baja las raices bajo demanda) y falla con
+# "CERTIFICATE_VERIFY_FAILED unable to get local issuer certificate". En ese
+# caso se reintenta UNA vez con el paquete de CAs de certifi. La verificacion
+# de certificados y de hostname NUNCA se desactiva: con certifi el certificado
+# tiene que seguir siendo valido (un cert vencido o autofirmado falla igual).
+def _ssl_context(con_certifi: bool = False):
+    """Contexto SSL con verificacion completa. con_certifi=True usa las CAs de
+    certifi; devuelve None si certifi no esta instalado (import perezoso: la app
+    arranca igual sin certifi, solo que sin el fallback)."""
+    import ssl
+    if not con_certifi:
+        return ssl.create_default_context()
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        return None
+
+def _es_error_certificado(ex) -> bool:
+    import ssl
+    return (isinstance(ex, ssl.SSLCertVerificationError) or
+            isinstance(getattr(ex, "reason", None), ssl.SSLCertVerificationError))
+
+def _urlopen(req, timeout):
+    """urlopen con el contexto por defecto y, solo si falla la verificacion del
+    certificado, un reintento con las CAs de certifi. Si el reintento tambien
+    falla (o no hay certifi) se propaga el error."""
+    import urllib.request
+    try:
+        return urllib.request.urlopen(req, timeout=timeout, context=_ssl_context())
+    except Exception as ex:
+        if not _es_error_certificado(ex):
+            raise
+        ctx = _ssl_context(con_certifi=True)
+        if ctx is None:
+            raise
+        return urllib.request.urlopen(req, timeout=timeout, context=ctx)
+
+_MSG_ERROR_SSL = ("No se pudo verificar el certificado de GitHub. "
+                  "Revisá la fecha y hora de la PC y la conexión.")
+
 @app.get("/api/update/check")
 @auth_required
 def update_check():
@@ -1846,9 +1889,11 @@ def update_check():
     url = f"https://api.github.com/repos/{_GITHUB_REPO}/releases/latest"
     try:
         req = urllib.request.Request(url, headers=_gh_headers())
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        with _urlopen(req, timeout=10) as resp:
             data = _json.loads(resp.read())
     except Exception as ex:
+        if _es_error_certificado(ex):
+            return jsonify({"error": _MSG_ERROR_SSL}), 503
         return jsonify({"error": f"No se pudo conectar a GitHub: {ex}"}), 503
     local  = _version_local()
     remota = data.get("tag_name", "")
@@ -1888,7 +1933,7 @@ def update_apply():
     # 1 — Descargar ZIP del release
     try:
         req = urllib.request.Request(zip_url, headers=_gh_headers())
-        with urllib.request.urlopen(req, timeout=60) as resp:
+        with _urlopen(req, timeout=60) as resp:
             zip_bytes = resp.read()
     except Exception as ex:
         flag_file.unlink(missing_ok=True)

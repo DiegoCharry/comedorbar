@@ -5,6 +5,8 @@
 # ============================================================
 
 $ErrorActionPreference = "Stop"
+# Sin barra de progreso: en PS 5.1 hace Invoke-WebRequest muchisimo mas lento
+$ProgressPreference = 'SilentlyContinue'
 $dir = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $dir
 
@@ -64,7 +66,7 @@ if ($LASTEXITCODE -ne 0) { Write-Fail "Error instalando dependencias" }
 
 # Verificar paquetes críticos uno por uno
 Write-Host "    Verificando paquetes criticos..."
-$paquetes = @("flask", "flask_cors", "PIL", "openpyxl", "win32print")
+$paquetes = @("flask", "flask_cors", "PIL", "openpyxl", "win32print", "certifi")
 $faltantes = @()
 foreach ($pkg in $paquetes) {
     $check = & ".venv\Scripts\python.exe" -c "import $pkg" 2>&1
@@ -73,7 +75,7 @@ foreach ($pkg in $paquetes) {
 if ($faltantes.Count -gt 0) {
     Write-Warn "Algunos paquetes no pudieron importarse: $($faltantes -join ', ')"
     Write-Warn "Intentando reinstalar..."
-    & ".venv\Scripts\pip.exe" install flask flask-cors Pillow openpyxl "pywin32; sys_platform == 'win32'" --quiet
+    & ".venv\Scripts\pip.exe" install flask flask-cors Pillow openpyxl certifi "pywin32; sys_platform == 'win32'" --quiet
 }
 Write-OK "Dependencias instaladas"
 
