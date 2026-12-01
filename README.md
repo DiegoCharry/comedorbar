@@ -3,16 +3,39 @@
 Sistema de gestión para comedor y bar. Funciona 100% local, sin internet.
 
 ## Requisitos
-- Python 3.10 o superior
-- Windows 10/11 (o Linux/Mac)
+- Windows 10/11
+- Conexión a internet **solo durante la instalación**
+- Python 3.10 o superior: **no hace falta instalarlo a mano**, `INSTALAR.bat` lo
+  descarga e instala solo (para el usuario actual, sin permisos de Administrador)
+  si no lo encuentra.
+
+## Instalación en una PC nueva
+1. En GitHub, abrí el **último Release** y descargá **Source code (zip)**.
+2. Antes de extraer: clic derecho sobre el ZIP > **Propiedades** > marcá
+   **Desbloquear** > **Aceptar**. (Si no, Windows puede bloquear los scripts.)
+3. Extraé el ZIP y dejá la carpeta del sistema en **`C:\comedorbar`**, de modo que
+   exista `C:\comedorbar\INSTALAR.bat`. El ZIP trae una carpeta con la versión en el
+   nombre (por ejemplo `comedorbar-1.0.3`): renombrala a `comedorbar`.
+   **No** la pongas en el Escritorio, en Documentos ni dentro de OneDrive
+   (la sincronización bloquea la base de datos y los backups).
+4. Doble clic en **`INSTALAR.bat`**. Instala Python si falta, crea el entorno,
+   instala las dependencias, crea el acceso directo **"Comedor & Bar"** en el
+   Escritorio e inicia el sistema en el navegador.
+5. Entrá con un usuario por defecto (ver tabla abajo). El sistema obliga a
+   **cambiar la contraseña** en el primer ingreso: cambiá las de `admin`, `caja` y `mozo`.
+6. Opcional: para usarlo desde celulares o tablets en la misma red, ejecutá una vez
+   **`Habilitar acceso desde celulares.bat`** (pide permiso de Administrador para
+   abrir el puerto 3000 en el firewall).
 
 ## Inicio rápido (Windows)
-Doble clic en **INICIAR.bat**
+Doble clic en el acceso directo **"Comedor & Bar"** del Escritorio, o en
+**INICIAR.bat** (si el sistema no está instalado, ofrece ejecutar `INSTALAR.bat`).
 
 ## Inicio manual
 ```bash
-pip install flask flask-cors
-python app.py
+python -m venv .venv
+.venv\Scripts\pip install -r requirements.txt
+.venv\Scripts\python app.py
 ```
 Luego abrir http://localhost:3000
 
@@ -43,7 +66,9 @@ comedorbar/
 │       └── productos/        ← Fotos de productos (se suben desde Productos)
 ├── backups/                  ← Backups automáticos al cerrar caja
 ├── requirements.txt
-└── INICIAR.bat               ← Inicio con doble clic (Windows)
+├── INSTALAR.bat              ← Instalación en una PC nueva (una sola vez)
+├── INICIAR.bat               ← Inicio con doble clic (Windows)
+└── Habilitar acceso desde celulares.bat  ← Regla de firewall (opcional, una vez)
 ```
 
 ## Funciones principales

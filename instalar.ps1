@@ -22,8 +22,11 @@ Write-Host "============================================" -ForegroundColor Yello
 Write-Step "Verificando Python..."
 $pyOk = $false
 try {
-    $pyver = python --version 2>&1
-    if ($pyver -match "Python") { $pyOk = $true; Write-OK $pyver }
+    # Exigir "Python 3.10+" real: en Windows limpio "python" puede ser el alias de
+    # Microsoft Store, que responde "Python was not found..." (tambien contiene "Python").
+    $pyver = "$(python --version 2>&1)".Trim()
+    if ($pyver -match '^Python 3\.(\d+)' -and [int]$Matches[1] -ge 10) { $pyOk = $true; Write-OK $pyver }
+    elseif ($pyver) { Write-Warn "Python no utilizable ('$pyver'), se instala 3.13" }
 } catch {}
 
 if (-Not $pyOk) {
@@ -86,7 +89,7 @@ foreach ($c in $carpetas) {
 
 # ── 5. Inicializar base de datos ─────────────────────────────
 Write-Step "Inicializando base de datos..."
-& ".venv\Scripts\python.exe" -c "import app; print('Base de datos OK')"
+& ".venv\Scripts\python.exe" -c "import app; app.init_db(); print('    Base de datos OK')"
 if ($LASTEXITCODE -ne 0) { Write-Fail "Error inicializando la base de datos" }
 
 # ── 6. Crear lanzadores ──────────────────────────────────────
@@ -117,8 +120,9 @@ timeout /t 2 /nobreak >nul
 .venv\Scripts\python.exe app.py
 pause
 "@
-Set-Content -Path "Iniciar servidor.bat" -Value $bat -Encoding UTF8
-Write-OK "Archivo 'Iniciar servidor.bat' creado (modo visible/diagnóstico)"
+# Sin BOM: con BOM cmd.exe no reconoce la primera linea ("@echo off")
+[System.IO.File]::WriteAllText("$dir\Iniciar servidor.bat", $bat, [System.Text.UTF8Encoding]::new($false))
+Write-OK "Archivo 'Iniciar servidor.bat' creado (modo visible/diagnostico)"
 
 # Acceso directo en el escritorio apuntando al VBS
 Write-Step "Creando acceso directo en el escritorio..."
@@ -144,7 +148,7 @@ Write-Host "============================================" -ForegroundColor Green
 Write-Host ""
 Write-Host "Para iniciar el sistema:" -ForegroundColor White
 Write-Host "   - Doble clic en el acceso directo del escritorio (sin ventana)" -ForegroundColor Yellow
-Write-Host "   - O ejecuta 'reiniciar.bat' para inicio limpio con diagnostico" -ForegroundColor Yellow
+Write-Host "   - O ejecuta 'INICIAR.bat' (cierra una instancia anterior y vuelve a iniciar)" -ForegroundColor Yellow
 Write-Host "   - Para diagnostico detallado usa 'Iniciar servidor.bat' (con ventana)" -ForegroundColor Gray
 Write-Host ""
 

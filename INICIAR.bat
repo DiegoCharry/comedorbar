@@ -8,18 +8,31 @@ echo   Comedor ^& Bar  -  Iniciar servidor
 echo =============================================
 echo.
 
-REM Regla de Firewall (una sola vez)
-netsh advfirewall firewall show rule name="ComerdorBar Puerto 3000" >nul 2>&1
-if errorlevel 1 (
-    netsh advfirewall firewall add rule name="ComerdorBar Puerto 3000" protocol=TCP dir=in localport=3000 action=allow >nul 2>&1
-    if errorlevel 1 (
-        echo [firewall] ADVERTENCIA: ejecuta como Administrador para acceso desde celulares.
-    ) else (
-        echo [firewall] Puerto 3000 habilitado OK
-    )
-) else (
-    echo [firewall] OK
+REM Sin instalacion previa no hay entorno de Python: ofrecer instalar.
+REM (Bloques separados a proposito: un "exit /b" dentro del mismo bloque que un
+REM "call" pierde el codigo de salida en cmd. Sin etiquetas/goto: el repo guarda LF.)
+set "CB_INSTALO="
+if not exist "%~dp0.venv\Scripts\python.exe" (
+    echo   El sistema todavia no esta instalado en esta PC
+    echo   ^(falta la carpeta .venv^).
+    echo.
+    echo   Hay que ejecutar INSTALAR.bat una vez antes de usar INICIAR.bat.
+    echo.
+    choice /c SN /m "  Ejecutar INSTALAR.bat ahora"
 )
+if not exist "%~dp0.venv\Scripts\python.exe" if errorlevel 2 (
+    echo.
+    echo   Cancelado. Ejecuta INSTALAR.bat y despues INICIAR.bat.
+    echo.
+    pause
+    exit /b 1
+)
+if not exist "%~dp0.venv\Scripts\python.exe" (
+    set "CB_INSTALO=1"
+    call "%~dp0INSTALAR.bat"
+)
+REM INSTALAR ya inicia el servidor: salir con su codigo de salida.
+if defined CB_INSTALO exit /b %errorlevel%
 
 REM Cerrar procesos anteriores
 echo [1/2] Cerrando procesos anteriores en puerto 3000...
@@ -47,6 +60,9 @@ for /f "tokens=2 delims=:" %%A in ('ipconfig ^| findstr /R "IPv4.*192\." 2^>nul'
         echo   Carta ^(QR^):      http://%%B:3000/carta
     )
 )
+echo.
+echo   Para usarlo desde celulares o tablets, ejecuta UNA VEZ
+echo   "Habilitar acceso desde celulares.bat" ^(pide permiso de Administrador^).
 echo.
 echo   Podes cerrar esta ventana.
 echo.

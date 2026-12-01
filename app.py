@@ -1813,6 +1813,9 @@ _UPDATE_EXACT = {
     "instalar.ps1", "exportar_datos.ps1", "importar_datos.ps1",
     "actualizar_codigo.bat", "_actualizar_codigo.ps1",
     "Habilitar acceso desde celulares.bat",
+    # Lanzadores de instalacion/inicio. Nombre EXACTO como esta en git (la
+    # comparacion distingue mayusculas aunque Windows no).
+    "INSTALAR.bat", "INICIAR.bat",
 }
 _UPDATE_PREFIXES = ("public/css/", "public/js/")
 # Nada de esto debería poder venir nunca en un ZIP de release legítimo (son
