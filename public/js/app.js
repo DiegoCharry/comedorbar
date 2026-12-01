@@ -7,6 +7,7 @@ const App = (() => {
   let _pollTimer    = null;
   let _cajaAbierta     = false;
   let _cajaSinApertura = true;
+  let _cajaCierre      = null;
 
   /* ── Tema día / noche ──────────────────────────── */
   const _iconSun  = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>`;
@@ -78,6 +79,7 @@ const App = (() => {
       const r = await API.get('/api/caja/estado');
       _cajaAbierta     = r.abierta;
       _cajaSinApertura = r.sin_apertura || false;
+      _cajaCierre      = r.cierre || null;
     } catch {}
   }
 
@@ -300,15 +302,23 @@ const App = (() => {
   function reloadConfig()      { return loadConfig(); }
   function cajaAbierta()        { return _cajaAbierta; }
   function cajaSinApertura()    { return _cajaSinApertura; }
-  function setCajaAbierta(v)    { _cajaAbierta = v; }
+  function cajaCierre()         { return _cajaCierre; }
+  function setCajaAbierta(v)    { _cajaAbierta = v; if (v) _cajaCierre = null; }
 
   async function abrirCaja() {
     try {
       await API.post('/api/caja/abrir');
       _cajaAbierta     = true;
       _cajaSinApertura = false;
+      _cajaCierre      = null;
       navigate(_page);
-    } catch(e) { UI.toast(e.message, 'error'); }
+    } catch(e) {
+      // 409 si la caja de hoy ya fue cerrada (hay que reabrir el cierre) o ya
+      // estaba abierta: mostrar el mensaje del servidor y resincronizar la UI.
+      UI.toast(e.message, 'error');
+      await checkCaja();
+      navigate(_page);
+    }
   }
 
   function shutdown() {
@@ -326,7 +336,7 @@ const App = (() => {
 
   function setActivePage(page) { _page = page; }
 
-  return { init, logout, navigate, setActivePage, toggleTheme, user, config, reloadConfig, cajaAbierta, cajaSinApertura, setCajaAbierta, checkCaja, abrirCaja, shutdown };
+  return { init, logout, navigate, setActivePage, toggleTheme, user, config, reloadConfig, cajaAbierta, cajaSinApertura, cajaCierre, setCajaAbierta, checkCaja, abrirCaja, shutdown };
 })();
 
 document.addEventListener('DOMContentLoaded', () => App.init());
@@ -393,7 +403,7 @@ Pages._cajaCerrada = function(content, hdrAct) {
       <div class="empty-state" style="padding-top:80px">
         <div style="font-size:56px;margin-bottom:12px">🔒</div>
         <h3 style="margin-bottom:8px">Caja cerrada</h3>
-        <p style="color:var(--text3);margin-bottom:24px">Reabrí la caja para continuar operando.</p>
+        <p style="color:var(--text3);margin-bottom:24px">La caja de hoy ya fue cerrada. Reabrí el cierre desde Caja para seguir operando.</p>
         ${puedeAbrir ? `<button class="btn btn-primary" onclick="App.navigate('caja')">Ir a Caja</button>` : ''}
       </div>`;
   }

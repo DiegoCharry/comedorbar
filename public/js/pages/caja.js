@@ -39,17 +39,20 @@ Pages.caja = async function() {
       return;
     }
 
-    // Si ya hay un cierre para hoy, mostrar estado cerrado
-    if (res.cierre) {
-      App.setCajaAbierta(false);   // sincronizar estado local inmediatamente
-      const c          = res.cierre;
-      const rol        = App.user().rol;
+    // Si hay un cierre activo, mostrar estado cerrado
+    const cierre = App.cajaCierre();
+    if (cierre) {
+      App.setCajaAbierta(false);
+      const c            = cierre;
+      const rol          = App.user().rol;
       const puedeReabrir = rol === 'admin' || rol === 'caja' || rol === 'owner';
+      const fechaHora    = c.created_at ? UI.fmtDateTime(c.created_at) : c.fecha;
       content.innerHTML = `
         <div class="empty-state" style="padding-top:60px">
           <div class="empty-icon" style="font-size:48px">🔒</div>
           <h3 style="color:var(--green);margin-bottom:6px">Caja cerrada</h3>
-          <p style="color:var(--text2);margin-bottom:4px">Fecha: <strong>${c.fecha}</strong></p>
+          <p style="color:var(--text2);margin-bottom:4px">Cerrada: <strong>${fechaHora}</strong></p>
+          <p style="color:var(--text3);margin-bottom:8px">Un solo cierre por día: para seguir operando hoy, reabrí este cierre.</p>
           <p style="color:var(--text2);margin-bottom:16px">
             Ventas: <strong>${UI.money(c.total_ventas, sym)}</strong> &nbsp;|&nbsp;
             Gastos: <strong>${UI.money(c.total_gastos, sym)}</strong> &nbsp;|&nbsp;
@@ -57,7 +60,7 @@ Pages.caja = async function() {
           </p>
           <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
             <button class="btn btn-primary" onclick="App.navigate('reporte')">Ver Reporte del día</button>
-            ${puedeReabrir ? `<button class="btn btn-ghost" onclick="Pages.caja._reabrir('${c.fecha}')">Reabrir Caja</button>` : ''}
+            ${puedeReabrir ? `<button class="btn btn-ghost" onclick="Pages.caja._reabrir(${c.id})">Reabrir Caja</button>` : ''}
           </div>
         </div>`;
       return;
@@ -202,7 +205,7 @@ Pages.caja = async function() {
             <textarea class="form-control" id="cc-obs" rows="2"></textarea>
           </div>
           <button class="btn btn-primary w-full" style="justify-content:center"
-            onclick="Pages.caja._cerrar('${hoy}')">Cerrar Caja y Backup</button>
+            onclick="Pages.caja._cerrar()">Cerrar Caja y Backup</button>
         </div>
 
       </div>`;
@@ -312,18 +315,19 @@ Pages.caja._guardarPago = async function(id, total) {
   } catch(e) { UI.toast(e.message, 'error'); }
 };
 
-Pages.caja._reabrir = function(fecha) {
-  UI.confirm(`¿Reabrir la caja del ${fecha}? El cierre anterior se conserva y al volver a cerrar se registrará un nuevo turno.`, async () => {
+Pages.caja._reabrir = function(cid) {
+  UI.confirm(`¿Reabrir la caja? El cierre anterior se conserva y al volver a cerrar se registrará un nuevo cierre.`, async () => {
     try {
-      await API.del(`/api/cierre/${fecha}`);
+      await API.del(`/api/cierre/${cid}`);
       App.setCajaAbierta(true);
+      await App.checkCaja();
       UI.toast('Caja reabierta');
       Pages.caja();
     } catch(e) { UI.toast(e.message, 'error'); }
   });
 };
 
-Pages.caja._cerrar = async function(fecha) {
+Pages.caja._cerrar = async function() {
   const ef  = parseFloat(document.getElementById('cc-ef').value)  || 0;
   const tar = parseFloat(document.getElementById('cc-tar').value) || 0;
   const tra = parseFloat(document.getElementById('cc-tra').value) || 0;
@@ -346,10 +350,11 @@ Pages.caja._cerrar = async function(fecha) {
     }
   } catch(e) { UI.toast(e.message, 'error'); return; }
 
-  UI.confirm(`¿Cerrar caja del ${fecha}?<br>Se creará un backup. Los datos quedan disponibles en Reporte.`, async () => {
+  UI.confirm(`¿Cerrar la caja ahora?<br>Se creará un backup. Los datos quedan disponibles en Reporte.`, async () => {
     try {
-      const res = await API.post('/api/cierre', { fecha, efectivo: ef, tarjeta: tar, transferencia: tra, observaciones: obs });
+      const res = await API.post('/api/cierre', { efectivo: ef, tarjeta: tar, transferencia: tra, observaciones: obs });
       App.setCajaAbierta(false);
+      await App.checkCaja();
       UI.toast(`Caja cerrada. Diferencia: ${UI.money(res.diferencia, sym)}`);
       Pages.caja();
     } catch(e) { UI.toast(e.message, 'error'); }

@@ -57,3 +57,8 @@ comedorbar.db
 scratchpad/
 diff_*.txt
 test_restart_completo.txt
+
+# Archivos temporales de SQLite (modo WAL / journal) mientras corre el servidor
+*.db-wal
+*.db-shm
+*.db-journal

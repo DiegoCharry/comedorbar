@@ -1322,15 +1322,41 @@ def delete_gasto(gid):
 
 # ─── DELIVERY ─────────────────────────────────────────────────────────────────
 
-def _caja_esta_abierta():
-    """Retorna True si la caja está abierta (sin cierre activo desde la última apertura)."""
+# Regla de caja: UN SOLO CIERRE VIGENTE POR DIA (fecha calendario).
+#   - Un cierre "vigente" es una fila de cierres_caja con reabierta=0.
+#   - Si hoy ya hay un cierre vigente, la caja esta cerrada y NO se puede abrir de
+#     nuevo: la unica forma de seguir operando ese dia es reabrir ese cierre
+#     (DELETE /api/cierre/<id>), que lo marca reabierta=1 y lo conserva.
+#   - Los cierres reabiertos se muestran en el historial pero no cuentan en sumas.
+# LIMITACION CONOCIDA: el cierre se calcula POR FECHA (date.today() y date(...) de
+# ventas/gastos), no por turno. No soporta varios turnos por dia ni turnos que
+# cruzan la medianoche: si la caja queda abierta despues de las 00:00, el cierre
+# toma solo las ventas del dia nuevo y las del dia anterior quedan sin cierre.
+def _cierre_vigente(fecha):
+    """Cierre vigente (reabierta=0) de esa fecha, o None."""
+    return row_to_dict(qone(
+        "SELECT * FROM cierres_caja WHERE fecha=? AND reabierta=0 ORDER BY id DESC LIMIT 1", (fecha,)))
+
+def _estado_caja():
+    """Estado de caja segun la regla de un cierre vigente por dia.
+    Devuelve dict: abierta, sin_apertura (hay que abrir caja hoy), cierre (cierre vigente de hoy o None)."""
+    hoy = date.today().isoformat()
+    cierre_hoy = _cierre_vigente(hoy)
+    if cierre_hoy:
+        return {"abierta": False, "sin_apertura": False, "cierre": cierre_hoy}
     ultima_apertura = qone("SELECT created_at FROM aperturas_caja ORDER BY id DESC LIMIT 1")
-    if not ultima_apertura:
-        return False
-    ultimo_cierre = qone(
-        "SELECT id FROM cierres_caja WHERE reabierta=0 AND created_at >= ? ORDER BY id DESC LIMIT 1",
-        (ultima_apertura[0],))
-    return ultimo_cierre is None
+    if ultima_apertura:
+        cerrada_despues = qone(
+            "SELECT id FROM cierres_caja WHERE reabierta=0 AND created_at >= ? ORDER BY id DESC LIMIT 1",
+            (ultima_apertura[0],))
+        if cerrada_despues is None:
+            return {"abierta": True, "sin_apertura": False, "cierre": None}
+    # Nunca se abrio, o la ultima apertura ya fue cerrada en un dia anterior.
+    return {"abierta": False, "sin_apertura": True, "cierre": None}
+
+def _caja_esta_abierta():
+    """True si la caja esta abierta (ver _estado_caja)."""
+    return _estado_caja()["abierta"]
 
 def _recalc_delivery_total(pid):
     t = qone("SELECT COALESCE(SUM(cantidad*precio_snapshot),0) FROM pedido_delivery_items WHERE pedido_id=?", (pid,))[0]
@@ -1570,8 +1596,7 @@ def resumen():
         k = r["forma_pago"] or "efectivo"
         pago_map[k] = pago_map.get(k, 0) + float(r["total"] or 0)
     combined_pago = [{"forma_pago": k, "total": v} for k, v in pago_map.items()]
-    ultimo = row_to_dict(qone("SELECT * FROM cierres_caja WHERE fecha=? ORDER BY id DESC LIMIT 1", (fecha,)))
-    cierre = ultimo if (ultimo and not ultimo.get("reabierta")) else None
+    cierre = _cierre_vigente(fecha)
     return jsonify({"fecha":fecha,
                     "cant_ordenes": int(ventas["cnt"] or 0) + int(ventas_del["cnt"] or 0),
                     "total_ventas": tv, "por_forma_pago": combined_pago,
@@ -1583,22 +1608,19 @@ def resumen():
 @app.get("/api/caja/estado")
 @auth_required
 def caja_estado():
-    ultima_apertura = qone("SELECT id, created_at FROM aperturas_caja ORDER BY id DESC LIMIT 1")
-    if not ultima_apertura:
-        return jsonify({"abierta": False, "sin_apertura": True, "cierre": None})
-    apertura_ts = ultima_apertura[1]
-    ultimo_cierre = row_to_dict(qone(
-        "SELECT * FROM cierres_caja WHERE reabierta=0 AND created_at >= ? ORDER BY id DESC LIMIT 1",
-        (apertura_ts,)))
-    abierta = ultimo_cierre is None
-    return jsonify({"abierta": abierta, "sin_apertura": False, "cierre": ultimo_cierre})
+    return jsonify(_estado_caja())
 
 @app.post("/api/caja/abrir")
 @auth_required
 def abrir_caja():
     if g.user["rol"] not in ("caja","admin","owner"):
         return jsonify({"error":"Sin permiso"}), 403
-    if _caja_esta_abierta():
+    est = _estado_caja()
+    if est["cierre"]:
+        # Un solo cierre vigente por dia: para seguir operando hay que reabrirlo.
+        return jsonify({"error": "La caja de hoy ya fue cerrada. Reabrí el cierre para seguir operando.",
+                        "cierre_id": est["cierre"]["id"]}), 409
+    if est["abierta"]:
         return jsonify({"error": "La caja ya está abierta"}), 409
     hoy = date.today().isoformat()
     q("INSERT INTO aperturas_caja (usuario_id, fecha) VALUES (?,?)", (g.user["id"], hoy))
@@ -1758,10 +1780,11 @@ def get_reporte():
         top_map[k]["subtotal"] += float(r["subtotal"] or 0)
     top_productos = sorted(top_map.values(), key=lambda x: x["qty"], reverse=True)[:10]
 
-    # Cierre solo aplica a vista de un día exacto
+    # Cierre solo aplica a vista de un día exacto. Solo el vigente (reabierta=0):
+    # con la caja reabierta no se muestra "Cierre registrado" ni su diferencia.
     cierre = None
     if desde == hasta:
-        cierre = row_to_dict(qone("SELECT * FROM cierres_caja WHERE fecha=? ORDER BY id DESC LIMIT 1", (desde,)))
+        cierre = _cierre_vigente(desde)
     return jsonify({"desde":desde, "hasta":hasta, "fecha":desde,
                     "mesas":mesas, "bar":bar, "delivery":delivery,
                     "total_mesas":total_mesas, "total_bar":total_bar,

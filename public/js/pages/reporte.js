@@ -189,15 +189,18 @@ Pages.reporte._load = async function() {
           </tr>`;
         }).join('');
 
+    // Los cierres "Reabierto" se muestran (auditoria) pero no suman: el dia ya
+    // lo cuenta el cierre vigente que lo reemplazo.
+    const histVig = historial.filter(c => !c.reabierta);
     const histTotales = historial.length > 1 ? (() => {
-      const tm = historial.reduce((s,c) => s + parseFloat(c.sub_mesas||0), 0);
-      const tb = historial.reduce((s,c) => s + parseFloat(c.sub_bar||0), 0);
-      const td = historial.reduce((s,c) => s + parseFloat(c.sub_delivery||0), 0);
-      const tg = historial.reduce((s,c) => s + parseFloat(c.sub_gastos||0), 0);
+      const tm = histVig.reduce((s,c) => s + parseFloat(c.sub_mesas||0), 0);
+      const tb = histVig.reduce((s,c) => s + parseFloat(c.sub_bar||0), 0);
+      const td = histVig.reduce((s,c) => s + parseFloat(c.sub_delivery||0), 0);
+      const tg = histVig.reduce((s,c) => s + parseFloat(c.sub_gastos||0), 0);
       const tv = tm + tb + td;
       const tn = tv - tg;
       return `<tfoot><tr style="border-top:2px solid var(--border);font-weight:700">
-        <td style="padding-top:8px">Totales <span style="font-weight:400;color:var(--text3)">(${historial.length})</span></td>
+        <td style="padding-top:8px">Totales <span style="font-weight:400;color:var(--text3)">(${histVig.length}${histVig.length !== historial.length ? ` de ${historial.length}, sin reabiertos` : ''})</span></td>
         <td class="font-mono" style="text-align:right;padding-top:8px">${UI.money(tm,sym)}</td>
         <td class="font-mono" style="text-align:right;padding-top:8px;color:var(--blue)">${UI.money(tb,sym)}</td>
         <td class="font-mono" style="text-align:right;padding-top:8px;color:var(--green)">${UI.money(td,sym)}</td>
