@@ -57,6 +57,10 @@ Pages.reporte._load = async function() {
     const totalGen      = parseFloat(total          || 0);
     const totalGastos   = parseFloat(total_gastos   || 0);
     const totalNeto     = totalGen - totalGastos;
+    // Fichas de barra anuladas del período: control para el dueño (no suman en nada)
+    const anuladasTxt = fa => fa && fa.cantidad
+      ? `Fichas anuladas: ${fa.cantidad} (${UI.money(fa.total, sym)})` : '';
+    const anuladasRep = anuladasTxt(rep.fichas_anuladas);
     const dvList        = delivery || [];
     const cantCobros    = mesas.length + dvList.length;
     const ticketProm    = cantCobros > 0 ? totalGen / cantCobros : 0;
@@ -71,10 +75,12 @@ Pages.reporte._load = async function() {
              <div class="stat-sub">${cierre.efectivo_no_contado ? 'Efectivo: Sin contar'
                : `${(cierre.version_calculo || 1) >= 2 ? 'Dif. efectivo' : 'Dif. (cálculo anterior)'}: ${UI.money(cierre.diferencia, sym)}`}</div>
              ${cierre.veces_reabierto ? `<div class="stat-sub" style="color:var(--amber)">Reabierto ${cierre.veces_reabierto} ${cierre.veces_reabierto === 1 ? 'vez' : 'veces'}</div>` : ''}
+             ${anuladasRep ? `<div class="stat-sub" style="color:var(--amber)" id="rep-anuladas-cierre">${anuladasRep}</div>` : ''}
            </div>`
         : `<div class="stat-card" style="border-left:3px solid var(--amber)">
              <div class="stat-label">Estado</div>
              <div class="stat-value" style="color:var(--amber);font-size:15px">Sin cierre</div>
+             ${anuladasRep ? `<div class="stat-sub" style="color:var(--amber)">${anuladasRep}</div>` : ''}
            </div>`;
     }
 
@@ -194,7 +200,8 @@ Pages.reporte._load = async function() {
             <td><span class="badge" style="background:${reab?'var(--text3)':'var(--green)'};color:#fff;font-size:10px">
               ${reab ? 'Reemplazado' : 'Cerrado'}</span>
               ${!reab && c.veces_reabierto ? `<div style="font-size:9px;color:var(--amber);margin-top:2px">Reabierto ${c.veces_reabierto} ${c.veces_reabierto === 1 ? 'vez' : 'veces'}</div>` : ''}
-              ${c.modificado_despues_cierre ? `<div style="font-size:9px;color:var(--amber);margin-top:2px" title="Se usó 'Editar pago' en una venta de esta jornada después de este cierre (ver el log)">Modificado después del cierre</div>` : ''}</td>
+              ${c.modificado_despues_cierre ? `<div style="font-size:9px;color:var(--amber);margin-top:2px" title="Se usó 'Editar pago' en una venta de esta jornada después de este cierre (ver el log)">Modificado después del cierre</div>` : ''}
+              ${anuladasTxt(c.fichas_anuladas) ? `<div class="hist-anuladas" style="font-size:9px;color:var(--amber);margin-top:2px" title="Fichas de barra anuladas en esta jornada (no suman; motivo en Caja y en el log)">${anuladasTxt(c.fichas_anuladas)}</div>` : ''}</td>
           </tr>`;
         }).join('');
 
@@ -352,6 +359,7 @@ Pages.reporte._load = async function() {
                 <td colspan="3" style="color:var(--text2);font-size:12px">${UI.medioNombre(m)}</td>
                 <td class="font-mono" style="text-align:right;font-size:12px">${UI.money(v, sym)}</td></tr>`).join('')}</tfoot>` : ''}
             </table>
+            ${anuladasRep ? `<div id="rep-anuladas" style="padding:8px 4px 0;font-size:12px;color:var(--amber)">${anuladasRep} — no suman en los totales.</div>` : ''}
           </div>
         </div>
 
@@ -493,6 +501,7 @@ Pages.reporte._detalleCierre = function(i) {
         ${fila('Transferencia', UI.money(c.transferencia, sym))}
         ${parseFloat(c.tarjeta || 0) ? fila('Tarjeta', UI.money(c.tarjeta, sym)) : ''}
         ${c.observaciones ? fila('Observaciones', esc(c.observaciones)) : ''}
+        ${c.fichas_anuladas && c.fichas_anuladas.cantidad ? fila('Fichas anuladas (jornada)', `${c.fichas_anuladas.cantidad} (${UI.money(c.fichas_anuladas.total, sym)})`) : ''}
       </table>
       ${c.reabierta ? `<div style="margin-top:10px;padding:8px;border-radius:6px;background:var(--bg3);font-size:12px;line-height:1.5">
           <b>Reabierto</b>${c.reabierto_at ? ` el ${UI.fmtDateTime(c.reabierto_at)}` : ''}${c.reabierto_por ? ` por ${esc(c.reabierto_por)}` : ''}.

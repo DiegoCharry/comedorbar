@@ -1496,6 +1496,16 @@ def _barra_por_medio(w):
     return {r[0]: float(r[1] or 0) for r in q(
         f"SELECT {_SQL_MEDIO_BARRA}, COALESCE(SUM(precio),0) FROM bar_ventas WHERE anulada_at IS NULL AND {_sql_en('created_at', w)} "
         f"GROUP BY 1", _sql_args(w))}
+def _fichas_anuladas(w):
+    """{cantidad, total} de las fichas de barra ANULADAS en la ventana w. Control para el
+    duenio: se muestran en historial y reporte, pero no suman en ningun total."""
+    n, tot = qone(f"SELECT COUNT(*), COALESCE(SUM(precio),0) FROM bar_ventas "
+                  f"WHERE anulada_at IS NOT NULL AND {_sql_en('created_at', w)}", _sql_args(w))
+    return {"cantidad": int(n or 0), "total": float(tot or 0)}
+
+def _txt_anuladas(fa):
+    return f"Fichas anuladas: {fa['cantidad']} ({_fmt_plata(fa['total'])})" if fa["cantidad"] else ""
+
 import threading as _threading_caja      # (el import de _threading esta mas abajo, en respaldos)
 _CIERRE_LOCK = _threading_caja.Lock()
 
@@ -2179,6 +2189,7 @@ def get_cierres_historial():
             f"SELECT 1 FROM ordenes WHERE estado='pagada' AND {_sql_en('cerrada_at', wj)} "
             f"AND pago_modificado_at IS NOT NULL AND julianday(pago_modificado_at) > julianday(?) LIMIT 1",
             _sql_args(wj) + (c["created_at"],)))
+        c["fichas_anuladas"] = _fichas_anuladas(wj)          # de la jornada (no suman)
     return jsonify(cierres)
 
 @app.get("/api/reporte")
@@ -2282,6 +2293,7 @@ def get_reporte():
                     "total_delivery":total_delivery, "total_gastos":total_gastos,
                     "total":total_mesas+total_bar+total_delivery, "cierre":cierre,
                     "por_forma_pago": por_forma_pago, "bar_por_medio": bar_por_medio,
+                    "fichas_anuladas": _fichas_anuladas(w),        # del periodo (no suman)
                     "por_dia": por_dia,
                     "top_productos": top_productos})
 
@@ -4127,6 +4139,7 @@ def print_reporte():
     total_delivery = sum(float(d["total"] or 0) for d in deliv)
     total_gen      = total_mesas + total_bar + total_delivery
     bar_medio      = _barra_por_medio(w)
+    anuladas_txt   = _txt_anuladas(_fichas_anuladas(w))
     fp_tot = {}                      # por medio: mesas (con pago dividido) + delivery + barra
     for m in mesas:
         mp2 = float(m.get("monto_pago2") or 0) if m.get("forma_pago2") else 0.0
@@ -4181,6 +4194,9 @@ def print_reporte():
             c["_estilo"] = " style='color:#888'" if c["reabierta"] else ""
             if c["_mod"]:
                 c["_etq"] += "<br><small>Pago modificado después del cierre</small>"
+            fa_txt = _txt_anuladas(_fichas_anuladas(wj))
+            if fa_txt:
+                c["_etq"] += f"<br><small>{fa_txt}</small>"
         if cierres_r:
             filas_h = "".join(
                 f"<tr{c['_estilo']}><td>{c['fecha']}{c['_etq']}</td><td class='r'>{fmt(c['total_ventas'])}</td>"
@@ -4224,6 +4240,7 @@ td.c{{text-align:center;padding:2px 4px}}
 {filas_bar}
 <tr class="sub"><td colspan="2">Subtotal BARRA</td><td></td><td class="r">{fmt(total_bar)}</td></tr>
 {"".join(f"<tr><td colspan='3'>&nbsp;&nbsp;{_MEDIO_NOMBRE.get(k, k)}</td><td class='r'>{fmt(v)}</td></tr>" for k, v in sorted(bar_medio.items()))}
+{f"<tr><td colspan='4'><small>{anuladas_txt} — no suman</small></td></tr>" if anuladas_txt else ""}
 </table>
 <hr>
 <div class="sec">MESAS</div>
