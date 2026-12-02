@@ -280,7 +280,9 @@ def init_db():
         for col, decl in (("efectivo_esperado", "REAL"), ("ventana_desde", "TEXT"), ("ventana_hasta", "TEXT"),
                           ("fondo_inicial", "REAL NOT NULL DEFAULT 0"),
                           ("version_calculo", "INTEGER NOT NULL DEFAULT 1"),
-                          ("efectivo_no_contado", "INTEGER NOT NULL DEFAULT 0")):
+                          ("efectivo_no_contado", "INTEGER NOT NULL DEFAULT 0"),
+                          # reapertura: el cierre queda "Reemplazado" (reabierta=1)
+                          ("reabierto_at", "TEXT"), ("reabierto_por", "TEXT"), ("reabierto_motivo", "TEXT")):
             if col not in ccols:
                 db.execute(f"ALTER TABLE cierres_caja ADD COLUMN {col} {decl}")
         acols = [r[1] for r in db.execute("PRAGMA table_info(aperturas_caja)").fetchall()]
@@ -1391,8 +1393,13 @@ def fin_jornada(dia):
 #   - La fecha del turno (y de su cierre) es la JORNADA de la apertura: abrir el jue
 #     a las 02:00 es abrir la jornada del mie.
 #   - Si la jornada actual ya tiene cierre vigente, la caja esta cerrada y no se puede
-#     abrir otro turno (409): para seguir operando hay que reabrir ese cierre
-#     (DELETE /api/cierre/<id> lo marca reabierta=1 y lo conserva).
+#     abrir otro turno (409): para seguir operando hay que REABRIR ese cierre.
+#   - REABRIR (DELETE /api/cierre/<id>, cualquier rol con acceso a Caja, motivo
+#     opcional): solo el cierre vigente de la jornada actual (antes del corte) y si no
+#     se abrio un turno posterior. El cierre queda "Reemplazado" (reabierta=1, con
+#     quien/cuando/motivo): no se borra ni cuenta. Los cierres son ACUMULATIVOS: al
+#     volver a cerrar, la ventana arranca otra vez en el inicio del turno (mismo fondo
+#     inicial), asi que el ultimo cierre incluye todo. Cuenta solo el vigente.
 #   - Si el ultimo turno cerrado es de una jornada anterior, la caja queda "sin
 #     apertura" y se abre un turno nuevo como cualquier dia.
 #   - Turno VENCIDO: abierto y sin cerrar cuando su jornada ya termino. No se puede
@@ -1438,6 +1445,16 @@ def _cierre_vigente(fecha=None):
         return _turno_actual()[1]
     return row_to_dict(qone(
         "SELECT * FROM cierres_caja WHERE fecha=? AND reabierta=0 ORDER BY id DESC LIMIT 1", (fecha,)))
+
+def _veces_reabierto(fecha):
+    """Cuantos cierres de esa jornada quedaron Reemplazados (reaperturas)."""
+    return int(qone("SELECT COUNT(*) FROM cierres_caja WHERE fecha=? AND reabierta=1", (fecha,))[0] or 0)
+
+def _con_reaperturas(c):
+    """Agrega veces_reabierto a un cierre (dict) o devuelve None."""
+    if c:
+        c = dict(c); c["veces_reabierto"] = _veces_reabierto(c["fecha"])
+    return c
 
 def _jornada_anterior_sin_cerrar(ap):
     """Jornada de la apertura anterior a `ap` si quedo sin cierre vigente (para avisar)."""
@@ -1812,7 +1829,9 @@ def resumen():
 @app.get("/api/caja/estado")
 @auth_required
 def caja_estado():
-    return jsonify(_estado_caja())
+    est = _estado_caja()
+    est["cierre"] = _con_reaperturas(est["cierre"])
+    return jsonify(est)
 
 @app.post("/api/caja/abrir")
 @auth_required
@@ -1933,12 +1952,31 @@ def cierre_caja():
 @app.delete("/api/cierre/<int:cid>")
 @auth_required
 def reabrir_caja(cid):
+    # Cualquier usuario con acceso a la pantalla Caja (los mismos roles que cierran).
     if g.user["rol"] not in ("admin","caja","owner"): return jsonify({"error":"Sin permiso para reabrir la caja"}), 403
-    cierre = qone("SELECT id FROM cierres_caja WHERE id=?", (cid,))
-    if cierre:
-        q("UPDATE cierres_caja SET reabierta=1 WHERE id=?", (cid,))
-    log_action("Reabrió caja", f"Cierre #{cid}")
-    return jsonify({"ok":True})
+    motivo = str((request.get_json(silent=True) or {}).get("motivo") or "").strip()[:300]
+    with _CIERRE_LOCK:
+        c = row_to_dict(qone("SELECT * FROM cierres_caja WHERE id=?", (cid,)))
+        if not c:
+            return jsonify({"error": "Cierre no encontrado"}), 404
+        if c["reabierta"]:
+            return jsonify({"error": "Ese cierre ya fue reabierto (quedó Reemplazado)."}), 409
+        j = c["fecha"]; jtxt = f"{j[8:10]}/{j[5:7]}"
+        if qone("SELECT id FROM aperturas_caja WHERE julianday(created_at) > julianday(?) LIMIT 1", (c["created_at"],)):
+            return jsonify({"error": f"No se puede reabrir: después de este cierre ya se abrió otro turno. "
+                                     f"El cierre de la jornada del {jtxt} queda como está."}), 409
+        ahora = _ahora()
+        if jornada_de(ahora).isoformat() != j:
+            corte = str(_jornada_corte())[:-3].zfill(5)
+            return jsonify({"error": f"No se puede reabrir: la jornada del {jtxt} ya terminó (corte {corte}). "
+                                     f"Lo cobrado ahora es de la jornada nueva: abrí el turno de hoy."}), 409
+        q("UPDATE cierres_caja SET reabierta=1, reabierto_at=?, reabierto_por=?, reabierto_motivo=? WHERE id=?",
+          (_ts(ahora), g.user.get("nombre", ""), motivo, cid))
+    det = "sin contar" if c.get("efectivo_no_contado") else (
+        f"efectivo contado {_fmt_plata(c['efectivo'] or 0)}, diferencia {_fmt_plata(c['diferencia'] or 0)}")
+    log_action("Reabrió caja", f"Cierre #{cid} de la jornada {j} (cerrado {str(c['created_at'])[11:16]}, {det}) "
+                               f"queda Reemplazado" + (f" — motivo: {motivo}" if motivo else ""))
+    return jsonify({"ok": True, "veces_reabierto": _veces_reabierto(j)})
 
 @app.get("/api/cierres")
 @auth_required
@@ -1958,10 +1996,11 @@ def get_cierres_historial():
         FROM cierres_caja cc
         LEFT JOIN usuarios u ON u.id = cc.usuario_id
         WHERE cc.fecha BETWEEN ? AND ?
-        ORDER BY cc.fecha DESC
+        ORDER BY cc.fecha DESC, cc.id DESC
     """, (desde, hasta)))
     for c in cierres:
         f = c["fecha"]
+        c["veces_reabierto"] = 0 if c["reabierta"] else _veces_reabierto(f)
         c["sub_mesas"]    = float((qone("SELECT COALESCE(SUM(total),0) FROM ordenes WHERE estado='pagada' AND date(cerrada_at)=?",          (f,)) or [0])[0])
         c["sub_bar"]      = float((qone("SELECT COALESCE(SUM(precio),0) FROM bar_ventas WHERE fecha=?",                                     (f,)) or [0])[0])
         c["sub_delivery"] = float((qone("SELECT COALESCE(SUM(total),0) FROM pedidos_delivery WHERE estado='entregado' AND date(entregado_at)=?", (f,)) or [0])[0])
@@ -2058,7 +2097,7 @@ def get_reporte():
     # con la caja reabierta no se muestra "Cierre registrado" ni su diferencia.
     cierre = None
     if desde == hasta:
-        cierre = _cierre_vigente(desde)
+        cierre = _con_reaperturas(_cierre_vigente(desde))
     return jsonify({"desde":desde, "hasta":hasta, "fecha":desde,
                     "mesas":mesas, "bar":bar, "delivery":delivery,
                     "total_mesas":total_mesas, "total_bar":total_bar,
@@ -3858,11 +3897,17 @@ def print_reporte():
         cierres_r = rows_to_list(q("""
             SELECT cc.fecha, cc.total_ventas, cc.total_gastos, cc.diferencia, cc.reabierta, cc.version_calculo,
                    cc.efectivo_no_contado
-            FROM cierres_caja cc WHERE cc.fecha BETWEEN ? AND ? ORDER BY cc.fecha DESC
+            FROM cierres_caja cc WHERE cc.fecha BETWEEN ? AND ? ORDER BY cc.fecha DESC, cc.id DESC
         """, (desde, hasta)))
+        for c in cierres_r:
+            c["veces_reabierto"] = 0 if c["reabierta"] else _veces_reabierto(c["fecha"])
+            n = c["veces_reabierto"]
+            c["_etq"] = ("<br><small>Reemplazado</small>" if c["reabierta"] else
+                         f"<br><small>Reabierto {n} {'vez' if n == 1 else 'veces'}</small>" if n else "")
+            c["_estilo"] = " style='color:#888'" if c["reabierta"] else ""
         if cierres_r:
             filas_h = "".join(
-                f"<tr><td>{c['fecha']}</td><td class='r'>{fmt(c['total_ventas'])}</td>"
+                f"<tr{c['_estilo']}><td>{c['fecha']}{c['_etq']}</td><td class='r'>{fmt(c['total_ventas'])}</td>"
                 f"<td class='r' style='color:#c00'>{fmt(c['total_gastos'])}</td>"
                 f"<td class='r'>{fmt(float(c['total_ventas'] or 0)-float(c['total_gastos'] or 0))}</td>"
                 + (f"<td class='r'>Sin contar</td></tr>" if c.get('efectivo_no_contado') else
