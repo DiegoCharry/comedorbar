@@ -2978,9 +2978,14 @@ def backup_ahora_api():
 
 # ─── MEDIOS DE PAGO ACTIVABLES ────────────────────────────────────────────────
 # config.medios_pago = lista separada por comas de los medios activos. Si la clave
-# no existe (instalaciones anteriores) estan los cuatro activos. Desactivar un medio
-# no borra ni cambia nada de la base: solo impide cobrar con el.
-MEDIOS_PAGO = ("efectivo", "tarjeta", "transferencia", "qr")
+# no existe (instalaciones anteriores) o queda vacia, estan los tres activos.
+# Desactivar un medio no borra ni cambia nada de la base: solo impide cobrar con el.
+# 'qr' DEJO DE SER un medio de pago (el cobro por QR se registra como transferencia):
+# no se acepta en cobros nuevos y se ignora si esta en la configuracion guardada. Los
+# cobros viejos con 'qr' quedan como estan: los reportes los muestran con su etiqueta
+# y el cierre de caja los cuenta como transferencia (MEDIO_EQUIVALENTE).
+MEDIOS_PAGO = ("efectivo", "tarjeta", "transferencia")
+MEDIOS_RETIRADOS = {"qr": "transferencia"}          # medio viejo -> medio con el que se cuenta
 _MEDIO_NOMBRE = {"efectivo": "Efectivo", "tarjeta": "Tarjeta", "transferencia": "Transferencia", "qr": "QR"}
 
 def _parse_medios(valor):
@@ -2999,6 +3004,9 @@ def _medio_rechazado(medio, permitido_extra=None):
     m = str(medio or "").strip().lower()
     if m and permitido_extra and m == str(permitido_extra).strip().lower():
         return None
+    if m in MEDIOS_RETIRADOS:
+        return (f"{_MEDIO_NOMBRE.get(m, m)} ya no es una forma de pago: registrá el cobro como "
+                f"{_MEDIO_NOMBRE[MEDIOS_RETIRADOS[m]]}")
     if m not in MEDIOS_PAGO:
         return f"Forma de pago desconocida: '{medio}'"
     if m not in medios_activos():
@@ -3022,7 +3030,7 @@ def set_config():
     if "medios_pago" in d:
         v = d["medios_pago"]
         lista = [str(x) for x in v] if isinstance(v, list) else str(v or "").split(",")
-        lista = [x.strip().lower() for x in lista if x.strip()]
+        lista = [x.strip().lower() for x in lista if x.strip() and x.strip().lower() not in MEDIOS_RETIRADOS]
         malos = [x for x in lista if x not in MEDIOS_PAGO]
         if malos:
             return jsonify({"error": f"Forma de pago desconocida: {', '.join(malos)}"}), 400

@@ -59,7 +59,7 @@ const UI = {
   },
 
   /* ── Formas de pago activas (Configuración) ─────── */
-  MEDIOS: ['efectivo', 'tarjeta', 'transferencia', 'qr'],
+  MEDIOS: ['efectivo', 'tarjeta', 'transferencia'],     // 'qr' ya no es medio de pago (cobros viejos: etiqueta QR)
   medioNombre(m) {
     return { efectivo: 'Efectivo', tarjeta: 'Tarjeta', transferencia: 'Transferencia', qr: 'QR' }[m]
       || (m ? m.charAt(0).toUpperCase() + m.slice(1) : '—');
@@ -79,7 +79,8 @@ const UI = {
     const lista = act.slice();
     for (const x of [].concat(extras || [])) if (x && !lista.includes(x)) lista.push(x);
     if (!lista.includes(sel)) sel = act[0];
-    return lista.map(m => `<option value="${m}"${m === sel ? ' selected' : ''}>${this.medioNombre(m)}${act.includes(m) ? '' : ' (desactivada)'}</option>`).join('');
+    const marca = m => act.includes(m) ? '' : (this.MEDIOS.includes(m) ? ' (desactivada)' : ' (ya no se usa)');
+    return lista.map(m => `<option value="${m}"${m === sel ? ' selected' : ''}>${this.medioNombre(m)}${marca(m)}</option>`).join('');
   },
 
   /* ── Formato moneda ─────────────────────────────── */

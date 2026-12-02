@@ -271,7 +271,7 @@ Pages.config = async function() {
                 ${UI.medioNombre(m)}
               </label>`).join('')}
           </div>
-          <div style="font-size:12px;color:var(--text3);margin-top:8px">Tiene que quedar al menos una activa.</div>
+          <div style="font-size:12px;color:var(--text3);margin-top:8px">Tiene que quedar al menos una activa. El cobro por QR se registra como Transferencia.</div>
         </div>
       </div>
       </div>` : ''}

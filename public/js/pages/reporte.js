@@ -78,7 +78,7 @@ Pages.reporte._load = async function() {
     /* ── Formas de pago ── */
     const fpCards = (por_forma_pago || []).map(fp => {
       const cfg = _fpCfg[fp.forma_pago] || { color: 'var(--text2)', icon: '💰' };
-      const label = fp.forma_pago.charAt(0).toUpperCase() + fp.forma_pago.slice(1);
+      const label = UI.medioNombre(fp.forma_pago);   // 'qr' historico -> "QR"
       const pct = totalGen > 0 ? Math.round(fp.monto / totalGen * 100) : 0;
       return `<div class="stat-card" style="border-top:3px solid ${cfg.color}">
         <div class="stat-label">${cfg.icon} ${label}</div>
