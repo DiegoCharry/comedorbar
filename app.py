@@ -484,9 +484,13 @@ def init_db():
     db.close()
 
 # ─── AUTH ─────────────────────────────────────────────────────────────────────
+ROLES_LOG = ("caja", "admin", "owner")     # el log (panel) no lo ven los mozos
+
 @app.get("/api/log")
 @auth_required
 def get_log():
+    if g.user["rol"] not in ROLES_LOG:
+        return jsonify({"error": "Sin permiso"}), 403
     limit = min(int(request.args.get("limit", 20)), 100)
     rows  = rows_to_list(q(
         "SELECT id,usuario_nombre,usuario_color,accion,detalle,created_at FROM activity_log ORDER BY id DESC LIMIT ?",

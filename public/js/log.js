@@ -10,6 +10,7 @@ const ActivityLog = (() => {
   }
 
   function setVisible(on) {
+    if (on && !permitido()) return;
     localStorage.setItem(STORAGE_KEY, on ? '1' : '0');
     const panel = document.getElementById('activity-log');
     const check = document.getElementById('log-toggle');
@@ -25,7 +26,29 @@ const ActivityLog = (() => {
     }
   }
 
+  // Solo caja, admin y owner ven el log (el servidor da 403 al resto).
+  function permitido() {
+    const u = (typeof App !== 'undefined' && App.user) ? App.user() : null;
+    return !!u && ['caja', 'admin', 'owner'].includes(u.rol);
+  }
+
+  function esc(s) {
+    return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+  // El color va en un atributo style: solo #hex, si no el de siempre
+  function colorSeguro(c) { return /^#[0-9a-fA-F]{3,8}$/.test(String(c || '')) ? c : '#e67e22'; }
+
   function init() {
+    const toggle = document.getElementById('log-toggle');
+    const label  = toggle && toggle.closest ? toggle.closest('label') : null;
+    if (!permitido()) {                      // mozo: sin toggle, sin panel, sin poll
+      if (label) label.style.display = 'none';
+      clearInterval(_timer); _timer = null;
+      const panel = document.getElementById('activity-log');
+      if (panel) panel.classList.add('hidden');
+      return;
+    }
+    if (label) label.style.display = '';
     if (isVisible()) setVisible(true);
     // El checkbox se sincroniza en setVisible; si está oculto no arrancamos el poll
   }
@@ -48,15 +71,16 @@ const ActivityLog = (() => {
       return;
     }
     el.innerHTML = rows.map(r => {
-      const hora  = r.created_at ? r.created_at.slice(11, 16) : '';
-      const ini   = (r.usuario_nombre || '?')[0].toUpperCase();
-      const color = r.usuario_color || '#e67e22';
-      const det   = r.detalle ? `<span class="log-det"> — ${r.detalle}</span>` : '';
+      // Todo el texto se escapa: nombres de clientes, motivos, etc. los escribe la gente
+      const hora  = esc(r.created_at ? String(r.created_at).slice(11, 16) : '');
+      const ini   = esc((r.usuario_nombre || '?')[0].toUpperCase());
+      const color = colorSeguro(r.usuario_color);
+      const det   = r.detalle ? `<span class="log-det"> — ${esc(r.detalle)}</span>` : '';
       return `<div class="log-row">
         <span class="log-hora">${hora}</span>
         <span class="log-avatar" style="background:${color}">${ini}</span>
-        <span class="log-user" style="color:${color}">${r.usuario_nombre}</span>
-        <span class="log-accion">${r.accion}${det}</span>
+        <span class="log-user" style="color:${color}">${esc(r.usuario_nombre)}</span>
+        <span class="log-accion">${esc(r.accion)}${det}</span>
       </div>`;
     }).join('');
   }
