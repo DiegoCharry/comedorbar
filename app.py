@@ -1830,6 +1830,12 @@ def _ventas_por_sector(w):
     return {"sectores": sectores, "subtotal": subtotal, "descuentos": round(desc, 2),
             "ajuste": ajuste if abs(ajuste) >= 0.005 else 0.0, "total": round(total, 2)}
 
+def _deliveries_pendientes():
+    """{cantidad, total} de los deliveries cargados y todavia sin entregar (aviso al cerrar:
+    no entran en el cierre; se cobran al entregarlos, en la jornada en que se entregan)."""
+    n, tot = qone("SELECT COUNT(*), COALESCE(SUM(total),0) FROM pedidos_delivery WHERE estado<>'entregado'")
+    return {"cantidad": int(n or 0), "total": float(tot or 0)}
+
 def _corte_de(dia):
     """Instante del corte que termina la jornada `dia` (= inicio de la siguiente)."""
     return inicio_jornada(dia) + _td_jornada(days=1)
@@ -2362,7 +2368,7 @@ def cierre_previo():
     est = _estado_caja()
     if not _turno_a_cerrar(est):
         return jsonify({"error": "No hay un turno abierto"}), 409
-    return jsonify(_calculo_cierre(_turno_a_cerrar(est), _ahora()))
+    return jsonify({**_calculo_cierre(_turno_a_cerrar(est), _ahora()), "deliveries_pendientes": _deliveries_pendientes()})
 
 @app.post("/api/cierre")
 @auth_required
@@ -2438,7 +2444,8 @@ def cierre_caja():
     # Respaldo de la base con el cierre ya confirmado (insert() hace commit). En
     # otro hilo: no demora la respuesta y nunca levanta excepciones.
     hacer_respaldo_async("cierre")
-    return jsonify({"id": uid, "total_ventas": calc["total_ventas"], "total_gastos": calc["gastos"],
+    return jsonify({"id": uid, "deliveries_pendientes": _deliveries_pendientes(),
+                    "total_ventas": calc["total_ventas"], "total_gastos": calc["gastos"],
                     "diferencia": dif, "efectivo_esperado": esperado, "no_contado": vacio, "calculo": calc})
 
 @app.delete("/api/cierre/<int:cid>")
