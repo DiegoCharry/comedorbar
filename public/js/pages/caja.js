@@ -15,7 +15,10 @@ Pages.caja = async function() {
     ]);
 
 
-    const totalBar      = barVentas.reduce((s, v) => s + parseFloat(v.precio || 0), 0);
+    // las fichas anuladas se listan (tachadas) pero no suman
+    const barVigentes   = barVentas.filter(v => !v.anulada_at);
+    const totalBar      = barVigentes.reduce((s, v) => s + parseFloat(v.precio || 0), 0);
+    Pages.caja._fichas  = barVentas;
     const totalMesas    = (res.detalle || []).reduce((s, d) => s + parseFloat(d.total || 0), 0);
     const totalDelivery = (res.detalle_delivery || []).reduce((s, d) => s + parseFloat(d.total || 0), 0);
     const totalDia      = totalMesas + totalBar + totalDelivery;
@@ -82,7 +85,7 @@ Pages.caja = async function() {
         <div class="stat-card">
           <div class="stat-label">Barra</div>
           <div class="stat-value" style="color:var(--blue)">${UI.money(totalBar, sym)}</div>
-          <div class="stat-sub">${barVentas.length} item${barVentas.length !== 1 ? 's' : ''}</div>
+          <div class="stat-sub">${barVigentes.length} item${barVigentes.length !== 1 ? 's' : ''}</div>
         </div>
         <div class="stat-card">
           <div class="stat-label">Delivery</div>
@@ -177,17 +180,11 @@ Pages.caja = async function() {
             </div>
             <div class="table-wrap">
               <table>
-                <thead><tr><th>Hora</th><th>Producto</th><th>Medio</th><th>Operario</th><th style="text-align:right">Precio</th></tr></thead>
+                <thead><tr><th>Hora</th><th>Producto</th><th>Medio</th><th>Operario</th><th style="text-align:right">Precio</th><th></th></tr></thead>
                 <tbody>
                   ${barVentas.length === 0
-                    ? '<tr><td colspan="5" style="text-align:center;color:var(--text3);padding:24px">Sin ventas de bar</td></tr>'
-                    : barVentas.map(v => `<tr>
-                        <td class="text-muted">${UI.fmtTime(v.created_at)}</td>
-                        <td>${v.producto_nombre}</td>
-                        <td style="font-size:11px">${UI.medioNombre(v.medio || 'efectivo')}</td>
-                        <td class="text-muted" style="font-size:11px">${v.usuario_nombre || '—'}</td>
-                        <td class="font-mono" style="color:var(--blue);font-weight:700;text-align:right">${UI.money(v.precio, sym)}</td>
-                      </tr>`).join('')}
+                    ? '<tr><td colspan="6" style="text-align:center;color:var(--text3);padding:24px">Sin ventas de bar</td></tr>'
+                    : barVentas.map(v => Pages.caja._filaFicha(v, sym)).join('')}
                 </tbody>
               </table>
             </div>
@@ -375,6 +372,68 @@ Pages.caja._avisoSinCerrar = function() {
   }
   const j = App.jornadaSinCerrar && App.jornadaSinCerrar();
   return j ? `<div style="color:var(--amber);font-size:12px;margin-bottom:10px">⚠ La jornada del ${j.split('-').reverse().join('/')} quedó sin cerrar: sus ventas no tienen cierre.</div>` : '';
+};
+
+/* Fila de una ficha de barra: el medio se puede cambiar y la ficha anular mientras
+   la jornada no tenga cierre vigente ni haya pasado el corte (v.editable, del servidor). */
+Pages.caja._filaFicha = function(v, sym) {
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const medio = v.medio || 'efectivo';
+  const medios = UI.mediosActivos().filter(m => m === 'efectivo' || m === 'transferencia');
+  if (!medios.includes(medio)) medios.unshift(medio);
+  if (v.anulada_at) {
+    return `<tr style="opacity:.5" title="Anulada por ${esc(v.anulada_por)}: ${esc(v.anulada_motivo)}">
+      <td class="text-muted">${UI.fmtTime(v.created_at)}</td><td><s>${esc(v.producto_nombre)}</s></td>
+      <td style="font-size:11px">${UI.medioNombre(medio)}</td><td class="text-muted" style="font-size:11px">${esc(v.usuario_nombre) || '—'}</td>
+      <td class="font-mono" style="text-align:right"><s>${UI.money(v.precio, sym)}</s></td>
+      <td style="font-size:10px;color:var(--red)">Anulada</td></tr>`;
+  }
+  const celdaMedio = v.editable
+    ? `<select class="form-control" style="height:26px;padding:0 4px;font-size:11px;width:auto" id="fm-${v.id}"
+         onchange="Pages.caja._cambiarMedioFicha(${v.id}, this.value)">
+         ${medios.map(m => `<option value="${m}"${m === medio ? ' selected' : ''}>${UI.medioNombre(m)}</option>`).join('')}</select>`
+    : UI.medioNombre(medio);
+  return `<tr>
+    <td class="text-muted">${UI.fmtTime(v.created_at)}</td>
+    <td>${esc(v.producto_nombre)}</td>
+    <td style="font-size:11px">${celdaMedio}</td>
+    <td class="text-muted" style="font-size:11px">${esc(v.usuario_nombre) || '—'}</td>
+    <td class="font-mono" style="color:var(--blue);font-weight:700;text-align:right">${UI.money(v.precio, sym)}</td>
+    <td>${v.editable ? `<button class="btn btn-ghost btn-sm" style="padding:0 6px;font-size:11px" title="Anular esta ficha"
+         onclick="Pages.caja._anularFicha(${v.id})">Anular</button>` : ''}</td>
+  </tr>`;
+};
+
+Pages.caja._cambiarMedioFicha = async function(id, medio) {
+  try {
+    await API.put(`/api/bar/ventas/${id}/medio`, { medio_pago: medio });
+    UI.toast(`Ficha #${id}: ${UI.medioNombre(medio)}`, 'success');
+  } catch(e) { UI.toast(e.message, 'error'); }
+  Pages.caja();                                  // recalcula totales y el previo del cierre
+};
+
+Pages.caja._anularFicha = function(id) {
+  const f = (Pages.caja._fichas || []).find(x => x.id === id) || {};
+  const sym = App.config().moneda || '$';
+  UI.modal({
+    title: 'Anular ficha de barra', size: 'modal-sm',
+    body: `<p style="color:var(--text2);margin-bottom:10px">Ficha #${id}: ${String(f.producto_nombre || '').replace(/</g, '&lt;')} — ${UI.money(f.precio, sym)}.
+             Deja de contar en los totales y en el cierre; queda registrada en el log.</p>
+           <div class="form-group"><label>Motivo *</label><input class="form-control" id="anf-motivo" maxlength="300"></div>`,
+    footer: `<button class="btn btn-ghost" onclick="UI.closeModal(this)">Volver</button>
+             <button class="btn btn-danger" onclick="Pages.caja._confirmarAnularFicha(${id})">Anular ficha</button>`,
+  });
+};
+
+Pages.caja._confirmarAnularFicha = async function(id) {
+  const motivo = String(document.getElementById('anf-motivo')?.value || '').trim();
+  if (!motivo) return UI.toast('Indicá el motivo', 'warn');
+  try {
+    await API.post(`/api/bar/ventas/${id}/anular`, { motivo });
+    UI.closeAllModals();
+    UI.toast(`Ficha #${id} anulada`, 'success');
+    Pages.caja();
+  } catch(e) { UI.toast(e.message, 'error'); }
 };
 
 Pages.caja._cargarPrevio = async function(sym) {
