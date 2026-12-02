@@ -454,6 +454,15 @@ def init_db():
         db.commit()
     except Exception as ex:
         print(f"[init_db] migracion sector de items: {ex}")
+    # Migración: delivery cancelado con motivo (no se borra: queda estado 'cancelado').
+    try:
+        dcols = [r[1] for r in db.execute("PRAGMA table_info(pedidos_delivery)").fetchall()]
+        for col in ("cancelado_at", "cancelado_por", "cancelado_motivo"):
+            if col not in dcols:
+                db.execute(f"ALTER TABLE pedidos_delivery ADD COLUMN {col} TEXT")
+        db.commit()
+    except Exception as ex:
+        print(f"[init_db] migracion delivery cancelado: {ex}")
     # Migración: tabla bar_ventas
     db.execute("""CREATE TABLE IF NOT EXISTS bar_ventas (
         id              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1761,6 +1770,14 @@ def _orden_cerrada(oid):
     o = qone("SELECT estado, cerrada_at FROM ordenes WHERE id=?", (oid,))
     return bool(o) and o["estado"] == "pagada" and _jornada_cerrada(o["cerrada_at"])
 
+def _delivery_bloqueado(pid):
+    """Mensaje si el delivery no se puede modificar (cancelado, o entregado de una
+    jornada cerrada); None si se puede."""
+    p = qone("SELECT estado FROM pedidos_delivery WHERE id=?", (pid,))
+    if p and p["estado"] == "cancelado":
+        return "El delivery está cancelado: no se modifica"
+    return _MSG_JORNADA_CERRADA if _delivery_cerrado(pid) else None
+
 def _delivery_cerrado(pid):
     """Delivery entregado de una jornada cerrada (no se modifica ni se borra)."""
     p = qone("SELECT estado, entregado_at FROM pedidos_delivery WHERE id=?", (pid,))
@@ -2029,7 +2046,7 @@ def create_delivery():
 @app.put("/api/delivery/<int:pid>")
 @auth_required
 def update_delivery(pid):
-    if _delivery_cerrado(pid): return jsonify({"error": _MSG_JORNADA_CERRADA}), 409
+    if (e := _delivery_bloqueado(pid)): return jsonify({"error": e}), 409
     d = request.json or {}
     d["forma_pago"] = d.get("forma_pago") or medios_activos()[0]
     err = _medio_rechazado(d["forma_pago"])
@@ -2039,18 +2056,38 @@ def update_delivery(pid):
        d["forma_pago"], d.get("hora_entrega",""), d.get("observaciones",""), pid))
     return jsonify({"ok": True})
 
-@app.delete("/api/delivery/<int:pid>")
+@app.post("/api/delivery/<int:pid>/cancelar")
 @auth_required
-def delete_delivery(pid):
-    if _delivery_cerrado(pid): return jsonify({"error": _MSG_JORNADA_CERRADA}), 409
-    q("DELETE FROM pedido_delivery_items WHERE pedido_id=?", (pid,))
-    q("DELETE FROM pedidos_delivery WHERE id=?", (pid,))
+def cancelar_delivery(pid):
+    """Cancela un delivery PENDIENTE (motivo obligatorio; caja/admin/owner, como anular
+    una mesa). No se borra: queda estado 'cancelado' con motivo, usuario y hora, en el
+    log y en "Deliveries cancelados" (no suma en ningun total). Uno entregado no se
+    cancela. Reemplaza al DELETE fisico de antes (borraba sin dejar rastro)."""
+    if g.user["rol"] not in ("caja", "admin", "owner"):
+        return jsonify({"error": "Sin permiso"}), 403
+    p = row_to_dict(qone("SELECT * FROM pedidos_delivery WHERE id=?", (pid,)))
+    if not p:
+        return jsonify({"error": "Pedido no encontrado"}), 404
+    if p["estado"] == "entregado":
+        return jsonify({"error": "Un delivery entregado no se cancela"}), 409
+    if p["estado"] != "pendiente":
+        return jsonify({"error": "El delivery ya está cancelado"}), 409
+    motivo = str((request.get_json(silent=True) or {}).get("motivo") or "").strip()[:300]
+    if not motivo:
+        return jsonify({"error": "Indicá el motivo de la cancelación"}), 400
+    ahora = _ahora()
+    q("UPDATE pedidos_delivery SET estado='cancelado', cancelado_at=?, cancelado_por=?, cancelado_motivo=? WHERE id=? AND estado='pendiente'",
+      (_ts(ahora), g.user.get("nombre", ""), motivo, pid))
+    items = q("SELECT nombre_snapshot, cantidad FROM pedido_delivery_items WHERE pedido_id=? AND cantidad>0 ORDER BY id", (pid,))
+    det = ", ".join(f"{r['cantidad']}x {r['nombre_snapshot']}" for r in items) or "sin productos"
+    log_action("Canceló delivery", f"#{pid} {p['nombre']} — {_fmt_plata(p['total'] or 0)} ({det}) — motivo: {motivo} "
+                                   f"— {g.user.get('nombre', '')} {ahora.strftime('%d/%m %H:%M')}")
     return jsonify({"ok": True})
 
 @app.post("/api/delivery/<int:pid>/item")
 @auth_required
 def add_delivery_item(pid):
-    if _delivery_cerrado(pid): return jsonify({"error": _MSG_JORNADA_CERRADA}), 409
+    if (e := _delivery_bloqueado(pid)): return jsonify({"error": e}), 409
     d = request.json or {}
     prod_id = d.get("producto_id")
     if prod_id:
@@ -2070,7 +2107,7 @@ def update_delivery_item(iid):
     d    = request.json or {}
     item = row_to_dict(qone("SELECT * FROM pedido_delivery_items WHERE id=?", (iid,)))
     if not item: return jsonify({"error":"Item no encontrado"}), 404
-    if _delivery_cerrado(item["pedido_id"]): return jsonify({"error": _MSG_JORNADA_CERRADA}), 409
+    if (e := _delivery_bloqueado(item["pedido_id"])): return jsonify({"error": e}), 409
     new_qty = max(0, int(item["cantidad"]) + int(d.get("delta",0)))
     pid = item["pedido_id"]
     if new_qty == 0: q("DELETE FROM pedido_delivery_items WHERE id=?", (iid,))
@@ -2082,7 +2119,7 @@ def update_delivery_item(iid):
 @auth_required
 def delete_delivery_item(iid):
     item = row_to_dict(qone("SELECT * FROM pedido_delivery_items WHERE id=?", (iid,)))
-    if item and _delivery_cerrado(item["pedido_id"]): return jsonify({"error": _MSG_JORNADA_CERRADA}), 409
+    if item and (e := _delivery_bloqueado(item["pedido_id"])): return jsonify({"error": e}), 409
     if item:
         q("DELETE FROM pedido_delivery_items WHERE id=?", (iid,))
         _recalc_delivery_total(item["pedido_id"])
@@ -2191,6 +2228,7 @@ def entregar_delivery(pid):
     pedido = row_to_dict(qone("SELECT * FROM pedidos_delivery WHERE id=?", (pid,)))
     if not pedido: return jsonify({"error":"Pedido no encontrado"}), 404
     if pedido.get("estado") == "entregado": return jsonify({"error":"Ya fue entregado"}), 400
+    if pedido.get("estado") == "cancelado": return jsonify({"error":"El delivery está cancelado: no se entrega"}), 409
     err = _medio_rechazado(pedido.get("forma_pago") or "efectivo")
     if err: return jsonify({"error": err + ". Editá el pedido y elegí otra forma de pago."}), 400
     q("UPDATE pedidos_delivery SET estado='entregado', entregado_at=? WHERE id=?",
