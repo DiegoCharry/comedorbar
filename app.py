@@ -1349,20 +1349,59 @@ def delete_gasto(gid):
 
 # ─── DELIVERY ─────────────────────────────────────────────────────────────────
 
+# ─── JORNADA ──────────────────────────────────────────────────────────────────
+# REGLA DE JORNADA: la jornada del dia D va de D <corte> a D+1 <corte> (menos 1 ms) y
+# todo lo cobrado en ese rango pertenece al dia D. Ej. con corte 08:00 la jornada del
+# 2/12 va del 2/12 08:00:00 al 3/12 07:59:59.999. El corte se define SOLO aca:
+# JORNADA_CORTE_DEFAULT, o la clave config.jornada_corte ("HH:MM") si existe.
+from datetime import timedelta as _td_jornada
+JORNADA_CORTE_DEFAULT = "08:00"
+
+def _jornada_corte():
+    v = str(get_config_dict().get("jornada_corte") or JORNADA_CORTE_DEFAULT).strip()
+    try:
+        h, m = (int(x) for x in v.split(":"))
+        if not (0 <= h < 24 and 0 <= m < 60):
+            raise ValueError(v)
+    except Exception:
+        h, m = (int(x) for x in JORNADA_CORTE_DEFAULT.split(":"))
+    return _td_jornada(hours=h, minutes=m)
+
+def jornada_de(fecha_hora):
+    """Fecha (date) de la jornada a la que pertenece un instante. Acepta datetime o
+    texto ('2026-12-03 02:00:00', '2026-12-03T02:00:00.123456')."""
+    if isinstance(fecha_hora, str):
+        fecha_hora = datetime.fromisoformat(fecha_hora.strip().replace(" ", "T")[:26])
+    return (fecha_hora - _jornada_corte()).date()
+
+def inicio_jornada(dia):
+    """Primer instante de la jornada `dia` (date o 'YYYY-MM-DD')."""
+    if isinstance(dia, str):
+        dia = date.fromisoformat(dia[:10])
+    return datetime.combine(dia, datetime.min.time()) + _jornada_corte()
+
+def fin_jornada(dia):
+    """Ultimo instante (ms) de la jornada `dia`."""
+    return inicio_jornada(dia) + _td_jornada(days=1) - _td_jornada(milliseconds=1)
+
 # ─── TURNOS DE CAJA ───────────────────────────────────────────────────────────
-# Regla: UN CIERRE VIGENTE POR TURNO.
+# Regla: UN CIERRE VIGENTE POR TURNO, un turno por jornada.
 #   - Un turno empieza con una apertura (aperturas_caja; puede traer fondo_inicial)
 #     y termina con el cierre vigente (cierres_caja.reabierta=0) creado despues.
-#   - La fecha del turno (y de su cierre) es la de la APERTURA: un cierre de
-#     madrugada cierra el turno de la noche anterior, no la caja del dia nuevo.
-#   - Si el turno de HOY ya tiene cierre vigente, la caja esta cerrada y no se puede
+#   - La fecha del turno (y de su cierre) es la JORNADA de la apertura: abrir el jue
+#     a las 02:00 es abrir la jornada del mie.
+#   - Si la jornada actual ya tiene cierre vigente, la caja esta cerrada y no se puede
 #     abrir otro turno (409): para seguir operando hay que reabrir ese cierre
 #     (DELETE /api/cierre/<id> lo marca reabierta=1 y lo conserva).
-#   - Si el ultimo turno cerrado es de un dia anterior, la caja queda "sin apertura"
-#     y se abre un turno nuevo como cualquier dia.
-#   - Ventana del cierre: desde las 00:00 del dia de la apertura, o desde el final
-#     del ultimo cierre vigente si es posterior, hasta ahora. Cierre el mismo dia =
-#     lo mismo que el calculo viejo por fecha. Ver _calculo_cierre.
+#   - Si el ultimo turno cerrado es de una jornada anterior, la caja queda "sin
+#     apertura" y se abre un turno nuevo como cualquier dia.
+#   - Turno VENCIDO: abierto y sin cerrar cuando su jornada ya termino. No se puede
+#     vender con el (caja no abierta), pero SI cerrarlo. Abrir el turno de la jornada
+#     nueva exige confirmar que el anterior queda sin cerrar.
+#   - Ventana del cierre: desde el inicio de la jornada (D <corte>) o el final del
+#     ultimo cierre vigente, lo que sea posterior, hasta el momento del cierre, con
+#     tope en el fin de la jornada: lo cobrado despues del corte es de la jornada
+#     siguiente. Ver _calculo_cierre.
 #   - Cierres viejos (version_calculo=1) no se recalculan: diferencia = (efectivo +
 #     tarjeta + transferencia) - ventas. Los nuevos (2): diferencia SOLO del efectivo.
 
@@ -1394,33 +1433,53 @@ def _turno_actual():
 
 def _cierre_vigente(fecha=None):
     """Sin fecha: el cierre vigente del turno actual (o None). Con fecha (reportes):
-    el cierre vigente de ese dia de trabajo."""
+    el cierre vigente de esa jornada."""
     if fecha is None:
         return _turno_actual()[1]
     return row_to_dict(qone(
         "SELECT * FROM cierres_caja WHERE fecha=? AND reabierta=0 ORDER BY id DESC LIMIT 1", (fecha,)))
 
+def _jornada_anterior_sin_cerrar(ap):
+    """Jornada de la apertura anterior a `ap` si quedo sin cierre vigente (para avisar)."""
+    prev = row_to_dict(qone("SELECT * FROM aperturas_caja WHERE id < ? ORDER BY id DESC LIMIT 1", (ap["id"],)))
+    if not prev:
+        return None
+    c = qone("SELECT id FROM cierres_caja WHERE reabierta=0 AND julianday(created_at) >= julianday(?) "
+             "AND julianday(created_at) < julianday(?) LIMIT 1", (prev["created_at"], ap["created_at"]))
+    return None if c else prev["fecha"]
+
 def _estado_caja():
-    """abierta, sin_apertura (hay que abrir un turno), cierre (cierre vigente del turno
-    de hoy, que bloquea abrir otro) y turno (apertura del turno abierto o None)."""
-    hoy = _ahora().date().isoformat()
+    """abierta (se puede vender), sin_apertura (hay que abrir un turno), cierre (cierre
+    vigente de la jornada actual: bloquea abrir otro), turno (apertura del turno
+    abierto), turno_vencido (apertura de una jornada terminada que nadie cerro: se
+    puede cerrar), jornada (la actual) y jornada_sin_cerrar (para avisar)."""
+    hoy = jornada_de(_ahora()).isoformat()
     ap, c = _turno_actual()
+    base = {"abierta": False, "sin_apertura": False, "cierre": None, "turno": None,
+            "turno_vencido": None, "jornada": hoy, "jornada_sin_cerrar": None}
     if ap is None:
         ch = _cierre_vigente(hoy)          # base sin aperturas: regla vieja por fecha
-        return {"abierta": False, "sin_apertura": ch is None, "cierre": ch, "turno": None}
+        return {**base, "sin_apertura": ch is None, "cierre": ch}
     if c is None:
-        return {"abierta": True, "sin_apertura": False, "cierre": None, "turno": ap}
+        if ap["fecha"] >= hoy:
+            return {**base, "abierta": True, "turno": ap, "jornada_sin_cerrar": _jornada_anterior_sin_cerrar(ap)}
+        return {**base, "sin_apertura": True, "turno_vencido": ap, "jornada_sin_cerrar": ap["fecha"]}
     if c["fecha"] == hoy:
-        return {"abierta": False, "sin_apertura": False, "cierre": c, "turno": None}
-    return {"abierta": False, "sin_apertura": True, "cierre": None, "turno": None}
+        return {**base, "cierre": c}
+    return {**base, "sin_apertura": True}
 
 def _caja_esta_abierta():
-    """True si hay un turno abierto (ver _estado_caja)."""
+    """True si hay un turno abierto de la jornada actual (ver _estado_caja)."""
     return _estado_caja()["abierta"]
 
+def _turno_a_cerrar(est):
+    """El turno que se puede cerrar ahora: el abierto o el vencido."""
+    return est["turno"] or est["turno_vencido"]
+
 def _ventana_turno(ap, ahora):
-    """(desde, hasta, desde_es_cierre) del turno de la apertura ap."""
-    desde = ap["fecha"] + " 00:00:00.000"
+    """(desde, hasta, desde_es_cierre, cortado) del turno de la apertura ap.
+    cortado = el cierre se hace despues del fin de la jornada (hasta = fin de jornada)."""
+    desde = _ts(inicio_jornada(ap["fecha"]))
     ult = qone("""SELECT COALESCE(NULLIF(ventana_hasta,''), created_at) AS fin FROM cierres_caja
                   WHERE reabierta=0 ORDER BY julianday(COALESCE(NULLIF(ventana_hasta,''), created_at)) DESC LIMIT 1""")
     desde_es_cierre = False
@@ -1428,7 +1487,8 @@ def _ventana_turno(ap, ahora):
         mayor = qone("SELECT julianday(?) > julianday(?) AS m", (ult["fin"], desde))
         if mayor and mayor["m"]:
             desde, desde_es_cierre = ult["fin"], True
-    return desde, _ts(ahora), desde_es_cierre
+    tope = fin_jornada(ap["fecha"])
+    return desde, _ts(min(ahora, tope)), desde_es_cierre, ahora > tope
 
 def _medio_cierre(m):
     """Medio con el que se cuenta un cobro en el cierre ('qr' viejo -> transferencia)."""
@@ -1437,7 +1497,7 @@ def _medio_cierre(m):
 
 def _calculo_cierre(ap, ahora):
     """Todo lo que el cierre necesita, calculado en la ventana del turno."""
-    desde, hasta, desde_es_cierre = _ventana_turno(ap, ahora)
+    desde, hasta, desde_es_cierre, cortado = _ventana_turno(ap, ahora)
     op = ">" if desde_es_cierre else ">="
     en_w = lambda col: f"julianday({col}) {op} julianday(:desde) AND julianday({col}) <= julianday(:hasta)"
     w = {"desde": desde, "hasta": hasta}
@@ -1476,6 +1536,10 @@ def _calculo_cierre(ap, ahora):
         "medios_mostrar": [m for m in MEDIOS_PAGO if m != "efectivo" and m in activos and cobrado.get(m, 0) > 0.004],
         "medios_activos": activos,
         "cruza_dias": desde[:10] != hasta[:10],
+        "jornada": ap["fecha"], "inicio_jornada": _ts(inicio_jornada(ap["fecha"])),
+        "fin_jornada": _ts(fin_jornada(ap["fecha"])),
+        # cierre despues del fin de la jornada: lo cobrado desde el corte es de la siguiente
+        "cortado_en_fin_jornada": cortado,
     }
 
 def _fmt_plata(x):
@@ -1763,15 +1827,23 @@ def abrir_caja():
                         "cierre_id": est["cierre"]["id"]}), 409
     if est["abierta"]:
         return jsonify({"error": "La caja ya está abierta"}), 409
+    body = request.json or {}
+    if est["turno_vencido"] and body.get("dejar_sin_cerrar") is not True:
+        j = est["turno_vencido"]["fecha"]
+        return jsonify({"requiere": "jornada_sin_cerrar", "jornada": j,
+                        "error": f"La jornada del {j[8:10]}/{j[5:7]} quedó sin cerrar. Cerrala primero, "
+                                 f"o confirmá que querés abrir el turno de hoy dejándola sin cierre."}), 409
     try:
-        fondo = float((request.json or {}).get("fondo_inicial") or 0)
+        fondo = float(body.get("fondo_inicial") or 0)
     except (TypeError, ValueError):
         return jsonify({"error": "Fondo inicial inválido"}), 400
     if fondo < 0:
         return jsonify({"error": "El fondo inicial no puede ser negativo"}), 400
     ahora = _ahora()
     q("INSERT INTO aperturas_caja (usuario_id, fecha, created_at, fondo_inicial) VALUES (?,?,?,?)",
-      (g.user["id"], ahora.date().isoformat(), _ts(ahora), fondo))
+      (g.user["id"], jornada_de(ahora).isoformat(), _ts(ahora), fondo))
+    if est["turno_vencido"]:
+        log_action("Jornada sin cerrar", f"Jornada {est['turno_vencido']['fecha']} quedó sin cierre")
     log_action("Apertura de caja", "Turno abierto" + (f" — fondo inicial {_fmt_plata(fondo)}" if fondo else ""))
     return jsonify({"ok": True})
 
@@ -1781,9 +1853,9 @@ def cierre_previo():
     """Lo que el sistema sabe del turno abierto (para autocompletar el cierre)."""
     if g.user["rol"] not in ("caja","admin","owner"): return jsonify({"error":"Sin permiso"}), 403
     est = _estado_caja()
-    if not est["abierta"]:
+    if not _turno_a_cerrar(est):
         return jsonify({"error": "No hay un turno abierto"}), 409
-    return jsonify(_calculo_cierre(est["turno"], _ahora()))
+    return jsonify(_calculo_cierre(_turno_a_cerrar(est), _ahora()))
 
 @app.post("/api/cierre")
 @auth_required
@@ -1814,10 +1886,10 @@ def cierre_caja():
             return jsonify({"error": "El efectivo contado no puede ser negativo"}), 400
     with _CIERRE_LOCK:                     # dos pestañas cerrando a la vez: un solo cierre
         est = _estado_caja()
-        if not est["abierta"]:
+        if not _turno_a_cerrar(est):
             return jsonify({"error": "No hay un turno abierto para cerrar"}), 409
         ahora = _ahora()
-        calc  = _calculo_cierre(est["turno"], ahora)
+        calc  = _calculo_cierre(_turno_a_cerrar(est), ahora)
         esperado = calc["efectivo_esperado"]
         if vacio and not no_conte:
             return jsonify({"requiere": "efectivo", "calculo": calc,
