@@ -377,6 +377,9 @@ Pages.reporte._load = async function() {
 
       </div>
 
+      <!-- Ventas por sector (unidades e importe; concilia con el total de ventas) -->
+      ${Pages.reporte._porSector(rep.por_sector, sym)}
+
       <!-- ⑥ Mesas cobradas + Delivery -->
       ${esRango ? `
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;align-items:start">
@@ -486,6 +489,46 @@ Pages.reporte._load = async function() {
   } catch(e) {
     content.innerHTML = `<div class="empty-state"><p class="text-red">${e.message}</p></div>`;
   }
+};
+
+/* Ventas por sector: por producto, unidades e importe; fichas de barra como
+   "Venta de mostrador"; descuentos para que el total coincida con el de ventas. */
+Pages.reporte._porSector = function(v, sym) {
+  if (!v) return '';
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const nom = s => ({ cocina: 'Cocina', barra: 'Barra' }[s] || (s ? s.charAt(0).toUpperCase() + s.slice(1) : '—'));
+  const tr = (a, u, imp, st = '') => `<tr style="${st}"><td>${a}</td><td class="font-mono" style="text-align:center">${u}</td>
+    <td class="font-mono" style="text-align:right">${imp}</td></tr>`;
+  const filas = v.sectores.map(s => {
+    let h = `<tr><td colspan="3" style="padding-top:10px;font-weight:700;color:var(--amber)">${esc(nom(s.sector))}</td></tr>`;
+    h += s.productos.map(p => tr(esc(p.producto), p.unidades, UI.money(p.importe, sym))).join('');
+    if (s.mostrador) {
+      h += tr('<b>Venta de mostrador</b>', `<b>${s.mostrador.unidades}</b>`, `<b>${UI.money(s.mostrador.importe, sym)}</b>`);
+      h += s.mostrador.productos.map(p => tr(`<span style="padding-left:14px;color:var(--text2)">${esc(p.producto)}</span>`, p.unidades,
+             UI.money(p.importe, sym), 'font-size:12px')).join('');
+    }
+    h += tr(`Subtotal ${esc(nom(s.sector))}`, s.unidades, UI.money(s.importe, sym), 'font-weight:700;border-top:1px dashed var(--border)');
+    if (s.por_producto && s.mostrador) {
+      h += `<tr><td colspan="3" style="font-size:11px;color:var(--text3);padding-top:6px">Unidades por producto (órdenes + mostrador)</td></tr>`
+        + s.por_producto.map(p => `<tr style="font-size:11px;color:var(--text2)"><td style="padding-left:14px">${esc(p.producto)}</td>
+            <td class="font-mono" style="text-align:center">${p.ordenes} + ${p.mostrador}</td><td class="font-mono" style="text-align:right">${p.unidades}</td></tr>`).join('');
+    }
+    return h;
+  }).join('');
+  return `<div class="card" id="rep-por-sector" style="margin-bottom:14px">
+      <div class="card-header"><div class="card-title">Ventas por sector</div>
+        <span class="badge" style="background:var(--bg3);color:var(--text2);border:1px solid var(--border)">${v.sectores.reduce((a, s) => a + s.unidades, 0)} unid.</span></div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Producto</th><th style="text-align:center">Unid.</th><th style="text-align:right">Importe</th></tr></thead>
+        <tbody>${filas || '<tr><td colspan="3" style="text-align:center;color:var(--text3);padding:20px">Sin ventas en el período</td></tr>'}</tbody>
+        <tfoot>
+          ${tr('Subtotal productos', '', UI.money(v.subtotal, sym), 'border-top:2px solid var(--border)')}
+          ${v.descuentos ? tr('Descuentos', '', `-${UI.money(v.descuentos, sym)}`, 'color:var(--red)') : ''}
+          ${v.ajuste ? tr('Ajuste (no explicado por los ítems)', '', UI.money(v.ajuste, sym), 'color:var(--amber)') : ''}
+          ${tr('<b>Total</b> (= total de ventas)', '', `<b>${UI.money(v.total, sym)}</b>`)}
+        </tfoot>
+      </table></div>
+    </div>`;
 };
 
 /* ── Imprimir ──────────────────────────────────────────────── */
