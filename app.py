@@ -1046,9 +1046,29 @@ def update_orden_pago(oid):
     d      = request.json or {}
     orden  = row_to_dict(qone("SELECT id, mesa_id, total, cerrada_at, forma_pago, forma_pago2, monto_pago2 FROM ordenes WHERE id=? AND estado='pagada'", (oid,)))
     if not orden: return jsonify({"error":"Orden no encontrada"}), 404
+    # Editar pago SOLO cambia los medios (y como se reparte el total entre dos). Nunca
+    # toca total, subtotal, descuento, items ni el monto cobrado: los campos extra se
+    # ignoran y los montos de los medios tienen que sumar exactamente el total.
+    total = round(float(orden["total"] or 0), 2)
     fp1 = d.get("forma_pago") or medios_activos()[0]
-    fp2 = d.get("forma_pago2") or ""
-    mp2 = float(d.get("monto_pago2", 0) or 0)
+    fp2 = str(d.get("forma_pago2") or "").strip()
+    try:
+        mp2 = round(float(d.get("monto_pago2", 0) or 0), 2)
+        mp1 = None if d.get("monto_pago1") in (None, "") else round(float(d["monto_pago1"]), 2)
+        assert mp2 == mp2 and abs(mp2) != float("inf") and (mp1 is None or (mp1 == mp1 and abs(mp1) != float("inf")))
+    except Exception:
+        return jsonify({"error": "Monto inválido"}), 400
+    msg_suma = f"Los montos de los medios tienen que sumar exactamente el total de la orden ({_fmt_plata(total)})"
+    if not fp2:
+        if mp2 != 0:
+            return jsonify({"error": msg_suma}), 400
+        if mp1 is not None and mp1 != total:
+            return jsonify({"error": msg_suma}), 400
+    else:
+        if str(fp2).lower() == str(fp1).lower():
+            return jsonify({"error": "Los dos medios de pago tienen que ser distintos"}), 400
+        if not (0 < mp2 < total) or (mp1 is not None and round(mp1 + mp2, 2) != total):
+            return jsonify({"error": msg_suma}), 400
     # Un medio desactivado se acepta solo si es uno que la orden ya tenia: corregir
     # un pago viejo (o su monto) no obliga a cambiar el medio.
     ya = {str(orden.get("forma_pago") or "").lower(), str(orden.get("forma_pago2") or "").lower()} - {""}
