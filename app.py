@@ -3838,11 +3838,20 @@ def set_config():
             return jsonify({"error": "Hora de corte inválida: usá HH:MM (por ejemplo 08:00)"}), 400
         actual = str(_jornada_corte())[:-3].zfill(5)
         if v != actual:
+            # Con cierres guardados (cualquier estado) NO se cambia: el corte vale para
+            # todas las jornadas y los reportes anteriores cambiarian. Se registra el intento.
             _auto_cierre("al cambiar la hora de corte")     # un turno ya vencido se cierra antes
+            n_cierres = int(qone("SELECT COUNT(*) FROM cierres_caja")[0] or 0)
             ap, c = _turno_actual()
-            if ap and not c:
-                return jsonify({"error": f"No se puede cambiar la hora de corte ({actual}) con un turno abierto: "
-                                         f"cerrá la caja y cambiala antes de abrir el turno siguiente."}), 409
+            if n_cierres or (ap and not c):
+                msg = ("No se puede cambiar la hora de corte porque ya hay cierres registrados; "
+                       "los reportes anteriores cambiarían" if n_cierres else
+                       f"No se puede cambiar la hora de corte ({actual}) con un turno abierto: "
+                       f"cerrá la caja y cambiala antes de abrir el turno siguiente.")
+                log_action("Intento de cambiar la hora de corte (rechazado)",
+                           f"{actual} → {v} — " + (f"hay {n_cierres} cierre{'s' if n_cierres != 1 else ''} registrado{'s' if n_cierres != 1 else ''}"
+                                                  if n_cierres else "turno abierto"))
+                return jsonify({"error": msg}), 409
             corte_log = f"{actual} → {v}"
         d["jornada_corte"] = v
     for k, v in d.items():
