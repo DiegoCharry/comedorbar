@@ -974,6 +974,10 @@ def cobrar(oid):
     d     = request.json or {}
     orden = row_to_dict(qone("SELECT * FROM ordenes WHERE id=?", (oid,)))
     if not orden: return jsonify({"error":"Orden no encontrada"}), 404
+    # Con un cierre vigente en esta jornada el cobro no entraria en ningun cierre.
+    # Con turno vencido o sin caja abierta NO se rechaza (lo toma la jornada nueva).
+    if _estado_caja()["cierre"]:
+        return jsonify({"error": "Caja cerrada: reabrila para cobrar"}), 403
     desc  = float(d.get("descuento",0) or 0)
     total = max(0, float(orden["subtotal"]) - desc)
     now   = datetime.now().isoformat()
@@ -1407,6 +1411,9 @@ def fin_jornada(dia):
 #     cerrar; lo cobrado desde el corte es de la jornada nueva (la ventana de su
 #     cierre termina en el corte). Abrir el turno de la jornada nueva sin cerrarlo
 #     exige confirmar que queda sin cierre.
+#   - Con un cierre VIGENTE en la jornada actual la caja esta cerrada y el servidor
+#     rechaza cobrar mesas (como delivery y barra): ese cobro no entraria en ningun
+#     cierre (la ventana del proximo turno arranca en el corte). Hay que reabrir.
 #   - Ventana del cierre: desde el inicio de la jornada (D <corte>) o el final del
 #     ultimo cierre vigente, lo que sea posterior, hasta el momento del cierre, con
 #     tope en el fin de la jornada: lo cobrado despues del corte es de la jornada
