@@ -444,6 +444,16 @@ def init_db():
         notas           TEXT DEFAULT '',
         created_at      TEXT NOT NULL DEFAULT (datetime('now','localtime'))
     )""")
+    # Migración: sector (cocina/barra) guardado en el item al venderlo. Los items viejos
+    # (NULL) usan el sector ACTUAL de la categoria del producto (ver _SQL_SECTOR_ITEM).
+    try:
+        for tabla in ("orden_items", "pedido_delivery_items"):
+            cols = [r[1] for r in db.execute(f"PRAGMA table_info({tabla})").fetchall()]
+            if "sector" not in cols:
+                db.execute(f"ALTER TABLE {tabla} ADD COLUMN sector TEXT")
+        db.commit()
+    except Exception as ex:
+        print(f"[init_db] migracion sector de items: {ex}")
     # Migración: tabla bar_ventas
     db.execute("""CREATE TABLE IF NOT EXISTS bar_ventas (
         id              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -938,8 +948,8 @@ def add_item(oid):
     if exist:
         q("UPDATE orden_items SET cantidad=cantidad+? WHERE id=?", (cant, exist["id"]))
     else:
-        insert("INSERT INTO orden_items (orden_id,producto_id,nombre_snapshot,precio_snapshot,cantidad,notas) VALUES (?,?,?,?,?,?)",
-               (oid, d["producto_id"], prod["nombre"], prod["precio"], cant, notas))
+        insert("INSERT INTO orden_items (orden_id,producto_id,nombre_snapshot,precio_snapshot,cantidad,notas,sector) VALUES (?,?,?,?,?,?,?)",
+               (oid, d["producto_id"], prod["nombre"], prod["precio"], cant, notas, _sector_de(d["producto_id"])))
     _recalc(oid)
     return jsonify({"ok":True})
 
@@ -1736,6 +1746,73 @@ def _calculo_cierre(ap, ahora):
         "cortado_en_fin_jornada": cortado,
     }
 
+# ─── VENTAS POR SECTOR ────────────────────────────────────────────────────────
+# Sector de un item vendido: el guardado al venderlo (columna sector); si es un item
+# viejo, el sector ACTUAL de la categoria del producto; si no hay, cocina.
+_SQL_SECTOR_ITEM = "COALESCE(NULLIF(it.sector,''), NULLIF(c.sector,''), 'cocina')"
+_ORDEN_SECTORES = {"cocina": 0, "barra": 1}
+
+def _sector_de(producto_id):
+    if not producto_id:
+        return "cocina"
+    r = qone("SELECT c.sector FROM productos p LEFT JOIN categorias c ON c.id=p.categoria_id WHERE p.id=?", (producto_id,))
+    return ((r["sector"] if r else None) or "cocina").strip().lower() or "cocina"
+
+def _ventas_por_sector(w):
+    """Unidades e importe por sector y producto en la ventana w (jornadas): items de
+    mesas pagadas y de deliveries entregados, y fichas de barra vigentes (1 unidad
+    cada una) como "Venta de mostrador" dentro de barra. Concilia con el total de
+    ventas: subtotal de items - descuentos (+ ajuste, si algo no cierra) = total."""
+    W = _sql_args(w)
+    sect = {}
+    def fila(sector):
+        return sect.setdefault(sector, {"sector": sector, "productos": {}, "unidades": 0, "importe": 0.0})
+    for tabla, cab, col, cond in (("orden_items", "ordenes", "orden_id", "o.estado='pagada' AND " + _sql_en("o.cerrada_at", w)),
+                                  ("pedido_delivery_items", "pedidos_delivery", "pedido_id", "o.estado='entregado' AND " + _sql_en("o.entregado_at", w))):
+        for r in q(f"""SELECT {_SQL_SECTOR_ITEM} AS sector, it.nombre_snapshot AS nombre,
+                              SUM(it.cantidad) AS u, SUM(it.cantidad*it.precio_snapshot) AS imp
+                       FROM {tabla} it JOIN {cab} o ON o.id=it.{col}
+                       LEFT JOIN productos p ON p.id=it.producto_id LEFT JOIN categorias c ON c.id=p.categoria_id
+                       WHERE {cond} GROUP BY 1, 2""", W):
+            s = fila(str(r["sector"]).strip().lower())
+            pr = s["productos"].setdefault(r["nombre"], {"producto": r["nombre"], "unidades": 0, "importe": 0.0})
+            pr["unidades"] += int(r["u"] or 0); pr["importe"] += float(r["imp"] or 0)
+    mostr = {"productos": [], "unidades": 0, "importe": 0.0}
+    for r in q(f"""SELECT producto_nombre AS nombre, COUNT(*) AS u, COALESCE(SUM(precio),0) AS imp FROM bar_ventas
+                   WHERE anulada_at IS NULL AND {_sql_en('created_at', w)} GROUP BY producto_nombre ORDER BY producto_nombre""", W):
+        mostr["productos"].append({"producto": r["nombre"], "unidades": int(r["u"]), "importe": float(r["imp"])})
+        mostr["unidades"] += int(r["u"]); mostr["importe"] += float(r["imp"])
+    if mostr["unidades"]:
+        fila("barra")
+    sectores = []
+    for k in sorted(sect, key=lambda x: (_ORDEN_SECTORES.get(x, 9), x)):
+        s = sect[k]
+        prods = sorted(s["productos"].values(), key=lambda p: (-p["unidades"], p["producto"]))
+        out = {"sector": k, "productos": [{**p, "importe": round(p["importe"], 2)} for p in prods]}
+        u = sum(p["unidades"] for p in prods); imp = sum(p["importe"] for p in prods)
+        if k == "barra" and mostr["unidades"]:
+            out["mostrador"] = {**mostr, "importe": round(mostr["importe"], 2)}
+            u += mostr["unidades"]; imp += mostr["importe"]
+            # unidades por producto: ordenes y mostrador por separado y sumadas
+            por = {}
+            for p in prods:
+                por.setdefault(p["producto"], {"producto": p["producto"], "ordenes": 0, "mostrador": 0})["ordenes"] += p["unidades"]
+            for p in mostr["productos"]:
+                por.setdefault(p["producto"], {"producto": p["producto"], "ordenes": 0, "mostrador": 0})["mostrador"] += p["unidades"]
+            out["por_producto"] = sorted(({**v, "unidades": v["ordenes"] + v["mostrador"]} for v in por.values()),
+                                         key=lambda v: (-v["unidades"], v["producto"]))
+        out["unidades"] = u; out["importe"] = round(imp, 2)
+        sectores.append(out)
+    subtotal = round(sum(s["importe"] for s in sectores), 2)
+    # descuentos de las mesas cobradas (los deliveries no tienen descuento)
+    desc = float(qone(f"SELECT COALESCE(SUM(descuento),0) FROM ordenes o WHERE o.estado='pagada' AND {_sql_en('o.cerrada_at', w)}", W)[0] or 0)
+    total = float(qone(f"SELECT COALESCE(SUM(total),0) FROM ordenes o WHERE o.estado='pagada' AND {_sql_en('o.cerrada_at', w)}", W)[0] or 0)
+    total += float(qone(f"SELECT COALESCE(SUM(total),0) FROM pedidos_delivery o WHERE o.estado='entregado' AND {_sql_en('o.entregado_at', w)}", W)[0] or 0)
+    total += mostr["importe"]
+    ajuste = round(total - (subtotal - desc), 2)        # 0 salvo datos inconsistentes (se muestra)
+    return {"sectores": sectores, "subtotal": subtotal, "descuentos": round(desc, 2),
+            "ajuste": ajuste if abs(ajuste) >= 0.005 else 0.0, "total": round(total, 2)}
+
 def _corte_de(dia):
     """Instante del corte que termina la jornada `dia` (= inicio de la siguiente)."""
     return inicio_jornada(dia) + _td_jornada(days=1)
@@ -1851,8 +1928,8 @@ def create_delivery():
             prod = row_to_dict(qone("SELECT nombre,precio FROM productos WHERE id=?", (prod_id,)))
             if prod: nombre = prod["nombre"]; precio = float(prod["precio"])
         if nombre:
-            insert("INSERT INTO pedido_delivery_items (pedido_id,producto_id,nombre_snapshot,precio_snapshot,cantidad,notas) VALUES (?,?,?,?,?,?)",
-                   (uid, prod_id, nombre, precio, int(it.get("cantidad",1)), it.get("notas","")))
+            insert("INSERT INTO pedido_delivery_items (pedido_id,producto_id,nombre_snapshot,precio_snapshot,cantidad,notas,sector) VALUES (?,?,?,?,?,?,?)",
+                   (uid, prod_id, nombre, precio, int(it.get("cantidad",1)), it.get("notas",""), _sector_de(prod_id)))
     _recalc_delivery_total(uid)
     log_action("Nuevo delivery", f"#{uid} {d['nombre']}")
     return jsonify({"id": uid})
@@ -1890,8 +1967,8 @@ def add_delivery_item(pid):
         nombre = prod["nombre"]; precio = float(prod["precio"])
     else:
         nombre = d.get("nombre",""); precio = float(d.get("precio", 0))
-    insert("INSERT INTO pedido_delivery_items (pedido_id,producto_id,nombre_snapshot,precio_snapshot,cantidad,notas) VALUES (?,?,?,?,?,?)",
-           (pid, prod_id, nombre, precio, int(d.get("cantidad",1)), d.get("notas","")))
+    insert("INSERT INTO pedido_delivery_items (pedido_id,producto_id,nombre_snapshot,precio_snapshot,cantidad,notas,sector) VALUES (?,?,?,?,?,?,?)",
+           (pid, prod_id, nombre, precio, int(d.get("cantidad",1)), d.get("notas",""), _sector_de(prod_id)))
     _recalc_delivery_total(pid)
     return jsonify({"ok": True})
 
@@ -2524,6 +2601,7 @@ def get_reporte():
                     "por_forma_pago": por_forma_pago, "bar_por_medio": bar_por_medio,
                     "fichas_anuladas": _fichas_anuladas(w),        # del periodo (no suman)
                     "mesas_anuladas": _mesas_anuladas(w),
+                    "por_sector": _ventas_por_sector(w),
                     "por_dia": por_dia,
                     "top_productos": top_productos})
 
@@ -4392,6 +4470,7 @@ def print_reporte():
     bar_medio      = _barra_por_medio(w)
     anuladas_txt   = _txt_anuladas(_fichas_anuladas(w))
     mesas_an_txt   = _txt_mesas_anuladas(_mesas_anuladas(w))
+    vps            = _ventas_por_sector(w)
     fp_tot = {}                      # por medio: mesas (con pago dividido) + delivery + barra
     for m in mesas:
         mp2 = float(m.get("monto_pago2") or 0) if m.get("forma_pago2") else 0.0
@@ -4539,6 +4618,9 @@ td.c{{text-align:center;padding:2px 4px}}
 {filas_deliv}
 <tr class="sub"><td colspan="2">Subtotal DELIVERY</td><td class="r">{fmt(total_delivery)}</td></tr>
 </table>
+<hr>
+<div class="sec">VENTAS POR SECTOR</div>
+{_html_por_sector(vps, fmt)}
 {historial_html}
 <hr>
 <div class="sec">POR FORMA DE PAGO</div>
@@ -4550,6 +4632,34 @@ td.c{{text-align:center;padding:2px 4px}}
 </body></html>"""
     return html, 200, {"Content-Type": "text/html;charset=utf-8"}
 
+
+def _html_por_sector(v, fmt):
+    """Tabla 'Ventas por sector' de la impresion del reporte."""
+    e = lambda s: str(s).replace("&", "&amp;").replace("<", "&lt;")
+    filas = []
+    for s in v["sectores"]:
+        filas.append(f"<tr class='th'><td>{e(s['sector'].upper())}</td><td class='c'>Unid.</td><td class='r'>Importe</td></tr>")
+        filas += [f"<tr><td>{e(p['producto'])}</td><td class='c'>{p['unidades']}</td><td class='r'>{fmt(p['importe'])}</td></tr>"
+                  for p in s["productos"]]
+        m = s.get("mostrador")
+        if m:
+            filas.append(f"<tr><td><b>Venta de mostrador</b></td><td class='c'><b>{m['unidades']}</b></td><td class='r'><b>{fmt(m['importe'])}</b></td></tr>")
+            filas += [f"<tr><td>&nbsp;&nbsp;{e(p['producto'])}</td><td class='c'>{p['unidades']}</td><td class='r'>{fmt(p['importe'])}</td></tr>"
+                      for p in m["productos"]]
+        filas.append(f"<tr class='sub'><td>Subtotal {e(s['sector'].upper())}</td><td class='c'>{s['unidades']}</td><td class='r'>{fmt(s['importe'])}</td></tr>")
+        if s.get("por_producto") and m:
+            filas.append("<tr><td colspan='3'><small>Unidades por producto (órdenes + mostrador):</small></td></tr>")
+            filas += [f"<tr><td colspan='2'><small>&nbsp;&nbsp;{e(p['producto'])}: {p['ordenes']} + {p['mostrador']}</small></td>"
+                      f"<td class='r'><small>{p['unidades']}</small></td></tr>" for p in s["por_producto"]]
+    if not v["sectores"]:
+        filas.append("<tr><td colspan='3' class='c' style='color:#888'>Sin ventas</td></tr>")
+    filas.append(f"<tr class='sub'><td colspan='2'>Subtotal productos</td><td class='r'>{fmt(v['subtotal'])}</td></tr>")
+    if v["descuentos"]:
+        filas.append(f"<tr><td colspan='2'>Descuentos</td><td class='r'>-{fmt(v['descuentos'])}</td></tr>")
+    if v["ajuste"]:
+        filas.append(f"<tr><td colspan='2'>Ajuste (no explicado por items)</td><td class='r'>{fmt(v['ajuste'])}</td></tr>")
+    filas.append(f"<tr class='sub'><td colspan='2'>Total (= total de ventas)</td><td class='r'>{fmt(v['total'])}</td></tr>")
+    return "<table>" + "".join(filas) + "</table>"
 
 # ─── IMPRESIÓN ────────────────────────────────────────────────────────────────
 def get_config_dict():
