@@ -1975,6 +1975,16 @@ def _mesas_anuladas(w):
 def _txt_mesas_anuladas(ma):
     return f"Mesas anuladas: {ma['cantidad']} ({_fmt_plata(ma['total'])})" if ma["cantidad"] else ""
 
+def _deliveries_cancelados(w):
+    """{cantidad, total} de los deliveries cancelados con motivo en la ventana w (por
+    la hora de la cancelacion). No suman en ningun total."""
+    n, tot = qone(f"SELECT COUNT(*), COALESCE(SUM(total),0) FROM pedidos_delivery WHERE estado='cancelado' "
+                  f"AND {_sql_en('cancelado_at', w)}", _sql_args(w))
+    return {"cantidad": int(n or 0), "total": float(tot or 0)}
+
+def _txt_deliveries_cancelados(dc):
+    return f"Deliveries cancelados: {dc['cantidad']} ({_fmt_plata(dc['total'])})" if dc["cantidad"] else ""
+
 def _entrega_at(created_at, hora_entrega):
     """Fecha-hora de entrega de un pedido: la primera vez que llega su hora_entrega
     ("HH:MM") desde que se cargo (con 1 h de tolerancia: un pedido cargado 20:30 para
@@ -2627,6 +2637,7 @@ def get_cierres_historial():
             _sql_args(wj) + (c["created_at"],)))
         c["fichas_anuladas"] = _fichas_anuladas(wj)          # de la jornada (no suman)
         c["mesas_anuladas"]  = _mesas_anuladas(wj)
+        c["deliveries_cancelados"] = _deliveries_cancelados(wj)
     return jsonify(cierres)
 
 @app.get("/api/reporte")
@@ -2732,6 +2743,7 @@ def get_reporte():
                     "por_forma_pago": por_forma_pago, "bar_por_medio": bar_por_medio,
                     "fichas_anuladas": _fichas_anuladas(w),        # del periodo (no suman)
                     "mesas_anuladas": _mesas_anuladas(w),
+                    "deliveries_cancelados": _deliveries_cancelados(w),   # (no suman)
                     "por_sector": _ventas_por_sector(w),
                     "por_dia": por_dia,
                     "top_productos": top_productos})
@@ -4584,6 +4596,7 @@ def print_reporte():
     bar_medio      = _barra_por_medio(w)
     anuladas_txt   = _txt_anuladas(_fichas_anuladas(w))
     mesas_an_txt   = _txt_mesas_anuladas(_mesas_anuladas(w))
+    deliv_can_txt  = _txt_deliveries_cancelados(_deliveries_cancelados(w))
     vps            = _ventas_por_sector(w)
     fp_tot = {}                      # por medio: mesas (con pago dividido) + delivery + barra
     for m in mesas:
@@ -4667,7 +4680,8 @@ def print_reporte():
                     c["_etq"] += "<br><small>Contado tarde</small>"
             if c["_mod"]:
                 c["_etq"] += "<br><small>Pago modificado después del cierre</small>"
-            for t in (_txt_anuladas(_fichas_anuladas(wj)), _txt_mesas_anuladas(_mesas_anuladas(wj))):
+            for t in (_txt_anuladas(_fichas_anuladas(wj)), _txt_mesas_anuladas(_mesas_anuladas(wj)),
+                      _txt_deliveries_cancelados(_deliveries_cancelados(wj))):
                 if t:
                     c["_etq"] += f"<br><small>{t}</small>"
         if cierres_r:
@@ -4731,6 +4745,7 @@ td.c{{text-align:center;padding:2px 4px}}
 <tr class="th"><td>Cliente</td><td>Pago</td><td class="r">Total</td></tr>
 {filas_deliv}
 <tr class="sub"><td colspan="2">Subtotal DELIVERY</td><td class="r">{fmt(total_delivery)}</td></tr>
+{f"<tr><td colspan='3'><small>{deliv_can_txt} — no suman</small></td></tr>" if deliv_can_txt else ""}
 </table>
 <hr>
 <div class="sec">VENTAS POR SECTOR</div>
