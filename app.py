@@ -2080,8 +2080,10 @@ def cancelar_delivery(pid):
         return jsonify({"error": "Pedido no encontrado"}), 404
     if p["estado"] == "entregado":
         return jsonify({"error": "Un delivery entregado no se cancela"}), 409
-    if p["estado"] != "pendiente":
+    if p["estado"] == "cancelado":
         return jsonify({"error": "El delivery ya está cancelado"}), 409
+    if p["estado"] != "pendiente":     # el codigo solo escribe pendiente/entregado/cancelado
+        return jsonify({"error": f"Solo se cancela un delivery pendiente (estado: {p['estado'] or 'sin estado'})"}), 409
     motivo = str((request.get_json(silent=True) or {}).get("motivo") or "").strip()[:300]
     if not motivo:
         return jsonify({"error": "Indicá el motivo de la cancelación"}), 400
