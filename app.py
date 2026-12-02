@@ -1334,8 +1334,8 @@ def upload_logo_ticket():
 @app.get("/api/gastos")
 @auth_required
 def get_gastos():
-    fecha = request.args.get("fecha") or date.today().isoformat()
-    return jsonify(rows_to_list(q("SELECT * FROM gastos WHERE fecha=? ORDER BY created_at DESC", (fecha,))))
+    w = ventana_jornadas(_jornada_arg(request.args.get("fecha")))     # jornada (default: la actual)
+    return jsonify(rows_to_list(q(f"SELECT * FROM gastos WHERE {_sql_en('created_at', w)} ORDER BY created_at DESC", _sql_args(w))))
 
 @app.post("/api/gastos")
 @auth_required
@@ -1378,6 +1378,10 @@ def jornada_de(fecha_hora):
     texto ('2026-12-03 02:00:00', '2026-12-03T02:00:00.123456')."""
     if isinstance(fecha_hora, str):
         fecha_hora = datetime.fromisoformat(fecha_hora.strip().replace(" ", "T")[:26])
+    # Redondeo al milisegundo como julianday() de SQLite: 07:59:59.9997 es 08:00:00.000
+    # tambien aca, asi jornada_de() y los filtros SQL nunca discrepan en el borde.
+    us = fecha_hora.microsecond + 500
+    fecha_hora = fecha_hora.replace(microsecond=0) + _td_jornada(microseconds=us - us % 1000)
     return (fecha_hora - _jornada_corte()).date()
 
 def inicio_jornada(dia):
@@ -1389,6 +1393,35 @@ def inicio_jornada(dia):
 def fin_jornada(dia):
     """Ultimo instante (ms) de la jornada `dia`."""
     return inicio_jornada(dia) + _td_jornada(days=1) - _td_jornada(milliseconds=1)
+
+# Reportes, historial y pantallas filtran por JORNADA con estas funciones (nunca por
+# date(col) ni por las columnas "fecha", que son la fecha calendario de creacion).
+def _jornada_arg(valor, defecto=None):
+    """'YYYY-MM-DD' si es una fecha valida; si no, `defecto` o la jornada actual del
+    SERVIDOR (no la fecha del navegador)."""
+    try:
+        return date.fromisoformat(str(valor).strip()[:10]).isoformat()
+    except Exception:
+        return defecto or jornada_de(_ahora()).isoformat()
+
+def ventana_jornadas(desde, hasta=None):
+    """Jornadas desde..hasta (inclusive) como ventana semiabierta
+    [inicio(desde), inicio(hasta + 1 dia)). Se usa con _sql_en / _sql_args."""
+    hasta = hasta or desde
+    return (_ts(inicio_jornada(desde)), ">=", _ts(inicio_jornada(hasta) + _td_jornada(days=1)), "<")
+
+def _sql_en(col, w):
+    """Condicion SQL 'col dentro de la ventana w' (de ventana_jornadas o del turno)."""
+    return f"julianday({col}) {w[1]} julianday(?) AND julianday({col}) {w[3]} julianday(?)"
+
+def _sql_args(w):
+    return (w[0], w[2])
+
+def _sql_jornada(col):
+    """Expresion SQL con la jornada 'YYYY-MM-DD' de una columna fecha-hora, con el
+    mismo corte que jornada_de() (prueba de bordes en test_cierre_api, seccion J)."""
+    mins = int(_jornada_corte().total_seconds() // 60)
+    return f"date({col}, '-{mins} minutes')"
 
 # ─── TURNOS DE CAJA ───────────────────────────────────────────────────────────
 # Regla: UN CIERRE VIGENTE POR TURNO, un turno por jornada.
@@ -1519,6 +1552,20 @@ def _ventana_turno(ap, ahora):
     tope = fin_jornada(ap["fecha"])
     return desde, _ts(min(ahora, tope)), desde_es_cierre, ahora > tope
 
+def _ventana_pantalla(fecha_arg=None):
+    """Ventana de las pantallas del dia (Caja, fichas de barra). Con ?fecha=D: la
+    jornada D. Sin fecha y con un turno abierto: la ventana EXACTA del turno, la misma
+    que va a cerrar (_calculo_cierre). Si no: la jornada actual. -> (w, info)."""
+    if not fecha_arg:
+        est = _estado_caja()
+        if est["turno"]:
+            desde, hasta, desde_es_cierre, cortado = _ventana_turno(est["turno"], _ahora())
+            return ((desde, ">" if desde_es_cierre else ">=", hasta, "<="),
+                    {"tipo": "turno", "jornada": est["turno"]["fecha"], "desde": desde, "hasta": hasta})
+    j = _jornada_arg(fecha_arg)
+    w = ventana_jornadas(j)
+    return w, {"tipo": "jornada", "jornada": j, "desde": w[0], "hasta": _ts(fin_jornada(j))}
+
 def _medio_cierre(m):
     """Medio con el que se cuenta un cobro en el cierre ('qr' viejo -> transferencia)."""
     m = (m or "efectivo").strip().lower()
@@ -1578,6 +1625,21 @@ def _fmt_plata(x):
     s = f"{abs(float(x)):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
     return f"{'-' if float(x) < 0 else ''}{sym}{s}"
 
+def _entrega_at(created_at, hora_entrega):
+    """Fecha-hora de entrega de un pedido: la primera vez que llega su hora_entrega
+    ("HH:MM") desde que se cargo (con 1 h de tolerancia: un pedido cargado 20:30 para
+    las 20:00 es de ese dia, no del siguiente). Cargado 23:50 para las 00:30 -> manana
+    00:30. Asi el "atrasado" no depende de la fecha calendario del navegador."""
+    try:
+        cargado = datetime.fromisoformat(str(created_at).strip().replace(" ", "T")[:19])
+        h, m = (int(x) for x in str(hora_entrega).split(":")[:2])
+        eta = cargado.replace(hour=h, minute=m, second=0, microsecond=0)
+        if eta < cargado - _td_jornada(hours=1):
+            eta += _td_jornada(days=1)
+        return eta.strftime("%Y-%m-%dT%H:%M:%S")
+    except Exception:
+        return None
+
 def _recalc_delivery_total(pid):
     t = qone("SELECT COALESCE(SUM(cantidad*precio_snapshot),0) FROM pedido_delivery_items WHERE pedido_id=?", (pid,))[0]
     q("UPDATE pedidos_delivery SET total=? WHERE id=?", (float(t or 0), pid))
@@ -1585,15 +1647,16 @@ def _recalc_delivery_total(pid):
 @app.get("/api/delivery")
 @auth_required
 def list_delivery():
-    fecha   = request.args.get("fecha") or date.today().isoformat()
-    # Los del dia + TODOS los pendientes, sin importar su fecha de creacion: un pedido
-    # cargado antes de la medianoche no debe desaparecer de la pantalla a las 00:00
-    # (si no, no se puede entregar/cobrar desde la UI).
+    # Los de la JORNADA (cargados o entregados en ella) + TODOS los pendientes, sin
+    # importar cuando se cargaron (no desaparecen al cambiar el dia).
+    w = ventana_jornadas(_jornada_arg(request.args.get("fecha"))); W = _sql_args(w)
     pedidos = rows_to_list(q(
-        """SELECT * FROM pedidos_delivery
-           WHERE fecha=? OR COALESCE(estado,'pendiente') NOT IN ('entregado','cancelado')
-           ORDER BY fecha, hora_entrega, created_at""", (fecha,)))
+        f"""SELECT * FROM pedidos_delivery
+           WHERE COALESCE(estado,'pendiente') NOT IN ('entregado','cancelado')
+              OR ({_sql_en('created_at', w)}) OR ({_sql_en('entregado_at', w)})
+           ORDER BY created_at""", W + W))
     for p in pedidos:
+        p["entrega_at"] = _entrega_at(p.get("created_at"), p.get("hora_entrega"))
         p["items"] = rows_to_list(q(
             "SELECT * FROM pedido_delivery_items WHERE pedido_id=? ORDER BY created_at", (p["id"],)))
     return jsonify(pedidos)
@@ -1800,10 +1863,12 @@ def entregar_delivery(pid):
 @auth_required
 def resumen():
     if g.user["rol"] not in ("caja","admin","owner"): return jsonify({"error":"Sin permiso"}), 403
-    fecha = request.args.get("fecha") or date.today().isoformat()
-    ventas     = qone("SELECT COUNT(*) AS cnt, COALESCE(SUM(total),0) AS tot FROM ordenes WHERE estado='pagada' AND date(cerrada_at)=?", (fecha,))
-    ventas_del = qone("SELECT COUNT(*) AS cnt, COALESCE(SUM(total),0) AS tot FROM pedidos_delivery WHERE estado='entregado' AND date(entregado_at)=?", (fecha,))
-    _ordenes_pago = q("SELECT total, forma_pago, forma_pago2, monto_pago2 FROM ordenes WHERE estado='pagada' AND date(cerrada_at)=?", (fecha,))
+    # Sin ?fecha: la ventana del turno abierto (= lo que va a cerrar) o la jornada actual.
+    w, info = _ventana_pantalla(request.args.get("fecha"))
+    fecha, W = info["jornada"], _sql_args(w)
+    ventas     = qone(f"SELECT COUNT(*) AS cnt, COALESCE(SUM(total),0) AS tot FROM ordenes WHERE estado='pagada' AND {_sql_en('cerrada_at', w)}", W)
+    ventas_del = qone(f"SELECT COUNT(*) AS cnt, COALESCE(SUM(total),0) AS tot FROM pedidos_delivery WHERE estado='entregado' AND {_sql_en('entregado_at', w)}", W)
+    _ordenes_pago = q(f"SELECT total, forma_pago, forma_pago2, monto_pago2 FROM ordenes WHERE estado='pagada' AND {_sql_en('cerrada_at', w)}", W)
     pago_map_mesas = {}
     for _o in _ordenes_pago:
         _fp1 = _o["forma_pago"] or "efectivo"
@@ -1814,13 +1879,13 @@ def resumen():
             _fp2 = _o["forma_pago2"]
             pago_map_mesas[_fp2] = pago_map_mesas.get(_fp2, 0) + _mp2
     por_pago = [{"forma_pago": k, "total": v} for k, v in pago_map_mesas.items()]
-    por_pago_del = q("SELECT forma_pago, COALESCE(SUM(total),0) AS total FROM pedidos_delivery WHERE estado='entregado' AND date(entregado_at)=? GROUP BY forma_pago", (fecha,))
-    gastos     = qone("SELECT COALESCE(SUM(monto),0) AS tot FROM gastos WHERE fecha=?", (fecha,))
-    detalle    = q("""SELECT o.id,m.nombre AS mesa,o.cerrada_at,o.total,o.forma_pago,o.forma_pago2,o.monto_pago2,o.descuento
+    por_pago_del = q(f"SELECT forma_pago, COALESCE(SUM(total),0) AS total FROM pedidos_delivery WHERE estado='entregado' AND {_sql_en('entregado_at', w)} GROUP BY forma_pago", W)
+    gastos     = qone(f"SELECT COALESCE(SUM(monto),0) AS tot FROM gastos WHERE {_sql_en('created_at', w)}", W)
+    detalle    = q(f"""SELECT o.id,m.nombre AS mesa,o.cerrada_at,o.total,o.forma_pago,o.forma_pago2,o.monto_pago2,o.descuento
                    FROM ordenes o JOIN mesas m ON m.id=o.mesa_id
-                   WHERE o.estado='pagada' AND date(o.cerrada_at)=? ORDER BY o.cerrada_at""", (fecha,))
-    detalle_del = q("""SELECT id, nombre AS mesa, entregado_at AS cerrada_at, total, forma_pago, hora_entrega, 0 AS descuento, 1 AS es_delivery
-                   FROM pedidos_delivery WHERE estado='entregado' AND date(entregado_at)=? ORDER BY entregado_at""", (fecha,))
+                   WHERE o.estado='pagada' AND {_sql_en('o.cerrada_at', w)} ORDER BY o.cerrada_at""", W)
+    detalle_del = q(f"""SELECT id, nombre AS mesa, entregado_at AS cerrada_at, total, forma_pago, hora_entrega, 0 AS descuento, 1 AS es_delivery
+                   FROM pedidos_delivery WHERE estado='entregado' AND {_sql_en('entregado_at', w)} ORDER BY entregado_at""", W)
     tv = float(ventas["tot"] or 0) + float(ventas_del["tot"] or 0)
     tg = float(gastos["tot"] or 0)
     # Combinar por_forma_pago (mesas + delivery)
@@ -1830,7 +1895,7 @@ def resumen():
         pago_map[k] = pago_map.get(k, 0) + float(r["total"] or 0)
     combined_pago = [{"forma_pago": k, "total": v} for k, v in pago_map.items()]
     cierre = _cierre_vigente(fecha)
-    return jsonify({"fecha":fecha,
+    return jsonify({"fecha":fecha, "ventana": info,
                     "cant_ordenes": int(ventas["cnt"] or 0) + int(ventas_del["cnt"] or 0),
                     "total_ventas": tv, "por_forma_pago": combined_pago,
                     "total_gastos": tg, "diferencia": tv - tg,
@@ -2000,9 +2065,9 @@ def get_cierres():
 @auth_required
 def get_cierres_historial():
     if g.user["rol"] not in ("caja","admin","owner"): return jsonify({"error":"Sin permiso"}), 403
-    hoy   = date.today().isoformat()
-    desde = request.args.get("desde") or date.today().replace(day=1).isoformat()
-    hasta = request.args.get("hasta") or hoy
+    hoy   = jornada_de(_ahora()).isoformat()
+    desde = _jornada_arg(request.args.get("desde"), hoy[:8] + "01")
+    hasta = _jornada_arg(request.args.get("hasta"), hoy)
     cierres = rows_to_list(q("""
         SELECT cc.*, u.nombre AS cajero
         FROM cierres_caja cc
@@ -2013,32 +2078,34 @@ def get_cierres_historial():
     for c in cierres:
         f = c["fecha"]
         c["veces_reabierto"] = 0 if c["reabierta"] else _veces_reabierto(f)
-        c["sub_mesas"]    = float((qone("SELECT COALESCE(SUM(total),0) FROM ordenes WHERE estado='pagada' AND date(cerrada_at)=?",          (f,)) or [0])[0])
-        c["sub_bar"]      = float((qone("SELECT COALESCE(SUM(precio),0) FROM bar_ventas WHERE fecha=?",                                     (f,)) or [0])[0])
-        c["sub_delivery"] = float((qone("SELECT COALESCE(SUM(total),0) FROM pedidos_delivery WHERE estado='entregado' AND date(entregado_at)=?", (f,)) or [0])[0])
-        c["sub_gastos"]   = float((qone("SELECT COALESCE(SUM(monto),0) FROM gastos WHERE fecha=?",                                          (f,)) or [0])[0])
+        w = ventana_jornadas(f); W = _sql_args(w)       # subtotales de la JORNADA del cierre
+        c["sub_mesas"]    = float(qone(f"SELECT COALESCE(SUM(total),0) FROM ordenes WHERE estado='pagada' AND {_sql_en('cerrada_at', w)}", W)[0] or 0)
+        c["sub_bar"]      = float(qone(f"SELECT COALESCE(SUM(precio),0) FROM bar_ventas WHERE {_sql_en('created_at', w)}", W)[0] or 0)
+        c["sub_delivery"] = float(qone(f"SELECT COALESCE(SUM(total),0) FROM pedidos_delivery WHERE estado='entregado' AND {_sql_en('entregado_at', w)}", W)[0] or 0)
+        c["sub_gastos"]   = float(qone(f"SELECT COALESCE(SUM(monto),0) FROM gastos WHERE {_sql_en('created_at', w)}", W)[0] or 0)
     return jsonify(cierres)
 
 @app.get("/api/reporte")
 @auth_required
 def get_reporte():
     if g.user["rol"] not in ("caja","admin","owner"): return jsonify({"error":"Sin permiso"}), 403
-    # Soporte rango desde/hasta  (backward-compat: ?fecha= sigue funcionando)
-    desde = request.args.get("desde") or request.args.get("fecha") or date.today().isoformat()
-    hasta = request.args.get("hasta") or desde
-    mesas = rows_to_list(q("""SELECT o.id, m.nombre AS mesa, o.cerrada_at, o.total,
+    # desde/hasta (o ?fecha=) son JORNADAS (ver jornada_de); por defecto la jornada actual del servidor
+    desde = _jornada_arg(request.args.get("desde") or request.args.get("fecha"))
+    hasta = _jornada_arg(request.args.get("hasta"), desde)
+    w = ventana_jornadas(desde, hasta); W = _sql_args(w)
+    mesas = rows_to_list(q(f"""SELECT o.id, m.nombre AS mesa, o.cerrada_at, o.total,
                               o.forma_pago, o.forma_pago2, o.monto_pago2, o.descuento
                FROM ordenes o JOIN mesas m ON m.id=o.mesa_id
-               WHERE o.estado='pagada' AND date(o.cerrada_at) BETWEEN ? AND ?
-               ORDER BY o.cerrada_at""", (desde, hasta)))
-    bar = rows_to_list(q("""SELECT producto_nombre, COUNT(*) AS qty, SUM(precio) AS subtotal,
+               WHERE o.estado='pagada' AND {_sql_en('o.cerrada_at', w)}
+               ORDER BY o.cerrada_at""", W))
+    bar = rows_to_list(q(f"""SELECT producto_nombre, COUNT(*) AS qty, SUM(precio) AS subtotal,
                ROUND(SUM(precio)*1.0/COUNT(*),2) AS precio_prom
-               FROM bar_ventas WHERE fecha BETWEEN ? AND ?
-               GROUP BY producto_nombre ORDER BY qty DESC""", (desde, hasta)))
-    delivery = rows_to_list(q("""SELECT id, nombre, total, forma_pago, hora_entrega, entregado_at
-               FROM pedidos_delivery WHERE estado='entregado' AND date(entregado_at) BETWEEN ? AND ?
-               ORDER BY entregado_at""", (desde, hasta)))
-    total_gastos   = float((qone("SELECT COALESCE(SUM(monto),0) FROM gastos WHERE fecha BETWEEN ? AND ?", (desde, hasta)) or [0])[0])
+               FROM bar_ventas WHERE {_sql_en('created_at', w)}
+               GROUP BY producto_nombre ORDER BY qty DESC""", W))
+    delivery = rows_to_list(q(f"""SELECT id, nombre, total, forma_pago, hora_entrega, entregado_at
+               FROM pedidos_delivery WHERE estado='entregado' AND {_sql_en('entregado_at', w)}
+               ORDER BY entregado_at""", W))
+    total_gastos   = float((qone(f"SELECT COALESCE(SUM(monto),0) FROM gastos WHERE {_sql_en('created_at', w)}", W) or [0])[0])
     total_mesas    = sum(float(m["total"]    or 0) for m in mesas)
     total_bar      = sum(float(b["subtotal"] or 0) for b in bar)
     total_delivery = sum(float(d["total"]    or 0) for d in delivery)
@@ -2061,16 +2128,16 @@ def get_reporte():
     por_forma_pago += [{"forma_pago": k, "monto": round(v, 2)} for k, v in sorted(fp_map.items())]
 
     # ── Ventas por día ──────────────────────────────────────────
-    dias_mesas_q = rows_to_list(q("""SELECT date(cerrada_at) as fecha,
+    dias_mesas_q = rows_to_list(q(f"""SELECT {_sql_jornada('cerrada_at')} as fecha,
                SUM(total) as mesas, COUNT(*) as cant
-               FROM ordenes WHERE estado='pagada' AND date(cerrada_at) BETWEEN ? AND ?
-               GROUP BY date(cerrada_at)""", (desde, hasta)))
-    dias_bar_q   = rows_to_list(q("""SELECT fecha, SUM(precio) as bar_tot
-               FROM bar_ventas WHERE fecha BETWEEN ? AND ?
-               GROUP BY fecha""", (desde, hasta)))
-    dias_del_q   = rows_to_list(q("""SELECT date(entregado_at) as fecha, SUM(total) as del_tot
-               FROM pedidos_delivery WHERE estado='entregado' AND date(entregado_at) BETWEEN ? AND ?
-               GROUP BY date(entregado_at)""", (desde, hasta)))
+               FROM ordenes WHERE estado='pagada' AND {_sql_en('cerrada_at', w)}
+               GROUP BY 1""", W))
+    dias_bar_q   = rows_to_list(q(f"""SELECT {_sql_jornada('created_at')} AS fecha, SUM(precio) as bar_tot
+               FROM bar_ventas WHERE {_sql_en('created_at', w)}
+               GROUP BY 1""", W))
+    dias_del_q   = rows_to_list(q(f"""SELECT {_sql_jornada('entregado_at')} as fecha, SUM(total) as del_tot
+               FROM pedidos_delivery WHERE estado='entregado' AND {_sql_en('entregado_at', w)}
+               GROUP BY 1""", W))
     dias_map = {}
     for r in dias_mesas_q:
         dias_map.setdefault(r["fecha"], {})["mesas"] = float(r["mesas"] or 0)
@@ -2087,15 +2154,15 @@ def get_reporte():
                         "total": m_v + b_v + d_v, "cant": dv.get("cant", 0)})
 
     # ── Top 10 productos más vendidos (mesas + barra) ───────────
-    top_mesas_q = rows_to_list(q("""SELECT oi.nombre_snapshot AS nombre,
+    top_mesas_q = rows_to_list(q(f"""SELECT oi.nombre_snapshot AS nombre,
                SUM(oi.cantidad) AS qty, SUM(oi.precio_snapshot * oi.cantidad) AS subtotal
                FROM orden_items oi JOIN ordenes o ON o.id = oi.orden_id
-               WHERE o.estado='pagada' AND date(o.cerrada_at) BETWEEN ? AND ?
-               GROUP BY oi.nombre_snapshot""", (desde, hasta)))
-    top_bar_q   = rows_to_list(q("""SELECT producto_nombre AS nombre,
+               WHERE o.estado='pagada' AND {_sql_en('o.cerrada_at', w)}
+               GROUP BY oi.nombre_snapshot""", W))
+    top_bar_q   = rows_to_list(q(f"""SELECT producto_nombre AS nombre,
                COUNT(*) AS qty, SUM(precio) AS subtotal
-               FROM bar_ventas WHERE fecha BETWEEN ? AND ?
-               GROUP BY producto_nombre""", (desde, hasta)))
+               FROM bar_ventas WHERE {_sql_en('created_at', w)}
+               GROUP BY producto_nombre""", W))
     top_map = {}
     for r in top_mesas_q + top_bar_q:
         k = r["nombre"]
@@ -3791,9 +3858,9 @@ def bar_list_printers():
 @app.get("/api/bar/ventas")
 @auth_required
 def get_bar_ventas():
-    fecha = request.args.get("fecha", date.today().isoformat())
+    w, _ = _ventana_pantalla(request.args.get("fecha"))   # turno abierto o jornada
     rows  = rows_to_list(q(
-        "SELECT * FROM bar_ventas WHERE fecha=? ORDER BY created_at DESC", (fecha,)))
+        f"SELECT * FROM bar_ventas WHERE {_sql_en('created_at', w)} ORDER BY created_at DESC", _sql_args(w)))
     return jsonify(rows)
 
 @app.delete("/api/bar/ventas")
@@ -3806,11 +3873,12 @@ def clear_bar_ventas():
 @app.get("/print/bar-resumen")
 @auth_required
 def print_bar_resumen():
-    fecha  = request.args.get("fecha", date.today().isoformat())
+    w, info = _ventana_pantalla(request.args.get("fecha"))
+    fecha  = info["jornada"]
     ventas = rows_to_list(q(
-        """SELECT producto_nombre, precio, COUNT(*) AS qty, SUM(precio) AS subtotal
-           FROM bar_ventas WHERE fecha=?
-           GROUP BY producto_nombre, precio ORDER BY producto_nombre""", (fecha,)))
+        f"""SELECT producto_nombre, precio, COUNT(*) AS qty, SUM(precio) AS subtotal
+           FROM bar_ventas WHERE {_sql_en('created_at', w)}
+           GROUP BY producto_nombre, precio ORDER BY producto_nombre""", _sql_args(w)))
     cfg   = get_config_dict()
     sym   = cfg.get("moneda", "$")
     total = sum(v["subtotal"] for v in ventas)
@@ -3860,19 +3928,20 @@ td.c{{text-align:center;padding:3px 4px}}
 @app.get("/print/reporte")
 @auth_required
 def print_reporte():
-    desde  = request.args.get("desde") or request.args.get("fecha", date.today().isoformat())
-    hasta  = request.args.get("hasta") or desde
+    desde  = _jornada_arg(request.args.get("desde") or request.args.get("fecha"))
+    hasta  = _jornada_arg(request.args.get("hasta"), desde)
+    w = ventana_jornadas(desde, hasta); W = _sql_args(w)
     rango  = desde != hasta
-    mesas  = rows_to_list(q("""SELECT o.id, m.nombre AS mesa, o.cerrada_at, o.total, o.forma_pago
+    mesas  = rows_to_list(q(f"""SELECT o.id, m.nombre AS mesa, o.cerrada_at, o.total, o.forma_pago
                FROM ordenes o JOIN mesas m ON m.id=o.mesa_id
-               WHERE o.estado='pagada' AND date(o.cerrada_at) BETWEEN ? AND ?
-               ORDER BY o.cerrada_at""", (desde, hasta)))
-    bar    = rows_to_list(q("""SELECT producto_nombre, precio, COUNT(*) AS qty, SUM(precio) AS subtotal
-               FROM bar_ventas WHERE fecha BETWEEN ? AND ?
-               GROUP BY producto_nombre, precio ORDER BY producto_nombre""", (desde, hasta)))
-    deliv  = rows_to_list(q("""SELECT id, nombre, total, forma_pago, entregado_at
-               FROM pedidos_delivery WHERE estado='entregado' AND date(entregado_at) BETWEEN ? AND ?
-               ORDER BY entregado_at""", (desde, hasta)))
+               WHERE o.estado='pagada' AND {_sql_en('o.cerrada_at', w)}
+               ORDER BY o.cerrada_at""", W))
+    bar    = rows_to_list(q(f"""SELECT producto_nombre, precio, COUNT(*) AS qty, SUM(precio) AS subtotal
+               FROM bar_ventas WHERE {_sql_en('created_at', w)}
+               GROUP BY producto_nombre, precio ORDER BY producto_nombre""", W))
+    deliv  = rows_to_list(q(f"""SELECT id, nombre, total, forma_pago, entregado_at
+               FROM pedidos_delivery WHERE estado='entregado' AND {_sql_en('entregado_at', w)}
+               ORDER BY entregado_at""", W))
     cfg    = get_config_dict()
     sym    = cfg.get("moneda", "$")
     total_mesas    = sum(float(m["total"] or 0) for m in mesas)
