@@ -6,6 +6,8 @@ const App = (() => {
   let _config       = {};
   let _pollTimer    = null;
   let _cajaAbierta     = false;
+  let _cajaVencido     = null;   // turno de una jornada terminada que nadie cerro
+  let _jornadaSinCerrar = null;  // 'YYYY-MM-DD' de una jornada anterior sin cierre (aviso)
   let _cajaSinApertura = true;
   let _cajaCierre      = null;
 
@@ -80,6 +82,8 @@ const App = (() => {
       _cajaAbierta     = r.abierta;
       _cajaSinApertura = r.sin_apertura || false;
       _cajaCierre      = r.cierre || null;
+      _cajaVencido     = r.turno_vencido || null;
+      _jornadaSinCerrar = r.jornada_sin_cerrar || null;
     } catch {}
   }
 
@@ -304,7 +308,10 @@ const App = (() => {
   function cajaSinApertura()    { return _cajaSinApertura; }
   function cajaCierre()         { return _cajaCierre; }
   function setCajaAbierta(v)    { _cajaAbierta = v; if (v) _cajaCierre = null; }
+  function cajaTurnoVencido()   { return _cajaVencido; }
+  function jornadaSinCerrar()   { return _jornadaSinCerrar; }
 
+  let _fondoPend = null;
   function abrirCaja() {
     const sym = (_config && _config.moneda) || '$';
     UI.modal({
@@ -320,18 +327,36 @@ const App = (() => {
     setTimeout(() => document.getElementById('ap-fondo')?.focus(), 100);
   }
 
-  async function _confirmarApertura() {
-    const v = (document.getElementById('ap-fondo')?.value || '').trim();
-    const fondo = v === '' ? 0 : parseFloat(v);
-    if (isNaN(fondo) || fondo < 0) { UI.toast('Fondo inicial inválido', 'error'); return; }
+  async function _confirmarApertura(dejarSinCerrar) {
+    let fondo;
+    if (dejarSinCerrar) {
+      fondo = _fondoPend || 0;
+    } else {
+      const v = (document.getElementById('ap-fondo')?.value || '').trim();
+      fondo = v === '' ? 0 : parseFloat(v);
+      if (isNaN(fondo) || fondo < 0) { UI.toast('Fondo inicial inválido', 'error'); return; }
+    }
     UI.closeAllModals();
     try {
-      await API.post('/api/caja/abrir', { fondo_inicial: fondo });
-      _cajaAbierta     = true;
-      _cajaSinApertura = false;
-      _cajaCierre      = null;
+      await API.post('/api/caja/abrir', dejarSinCerrar ? { fondo_inicial: fondo, dejar_sin_cerrar: true } : { fondo_inicial: fondo });
+      _fondoPend = null;
+      await checkCaja();
       navigate(_page);
     } catch(e) {
+      // La jornada anterior quedo sin cerrar: confirmar que se abre igual, o ir a cerrarla.
+      if (e.status === 409 && e.data && e.data.requiere === 'jornada_sin_cerrar') {
+        _fondoPend = fondo;
+        const j = String(e.data.jornada || '').split('-').reverse().join('/');
+        UI.modal({
+          title: 'Jornada anterior sin cerrar', size: 'modal-sm',
+          body: `<p style="color:var(--amber);font-weight:600;margin-bottom:8px">⚠ La jornada del ${j} quedó sin cerrar.</p>
+                 <p style="color:var(--text2);line-height:1.5">Lo recomendable es cerrarla primero (Caja). Si abrís el turno de hoy,
+                 esa jornada queda <b>sin cierre</b> y sus ventas no entran en el turno de hoy.</p>`,
+          footer: `<button class="btn btn-primary" onclick="UI.closeModal(this);App.navigate('caja')">Ir a cerrarla</button>
+                   <button class="btn btn-ghost" onclick="App._confirmarApertura(true)">Abrir igual (queda sin cierre)</button>`
+        });
+        return;
+      }
       // 409 si la caja de hoy ya fue cerrada (hay que reabrir el cierre) o ya
       // estaba abierta: mostrar el mensaje del servidor y resincronizar la UI.
       UI.toast(e.message, 'error');
@@ -355,7 +380,7 @@ const App = (() => {
 
   function setActivePage(page) { _page = page; }
 
-  return { init, logout, navigate, setActivePage, toggleTheme, user, config, reloadConfig, cajaAbierta, cajaSinApertura, cajaCierre, setCajaAbierta, checkCaja, abrirCaja, _confirmarApertura, shutdown };
+  return { init, logout, navigate, setActivePage, toggleTheme, user, config, reloadConfig, cajaAbierta, cajaSinApertura, cajaCierre, setCajaAbierta, cajaTurnoVencido, jornadaSinCerrar, checkCaja, abrirCaja, _confirmarApertura, shutdown };
 })();
 
 document.addEventListener('DOMContentLoaded', () => App.init());
@@ -403,7 +428,18 @@ Pages._cajaCerrada = function(content, hdrAct) {
   const rol         = App.user().rol;
   const puedeAbrir  = ['admin','caja','owner'].includes(rol);
   const sinApertura = App.cajaSinApertura();
+  const vencido     = App.cajaTurnoVencido && App.cajaTurnoVencido();
 
+  if (sinApertura && vencido) {
+    const j = String(vencido.fecha || '').split('-').reverse().join('/');
+    content.innerHTML = `<div class="empty-state" style="padding-top:80px">
+        <div style="font-size:56px;margin-bottom:12px">⚠</div>
+        <h3 style="margin-bottom:8px">La jornada del ${j} quedó sin cerrar</h3>
+        <p style="color:var(--text3);margin-bottom:24px">${puedeAbrir ? 'Cerrala desde Caja (o abrí el turno de hoy) para seguir operando.' : 'Avisale al cajero para que la cierre.'}</p>
+        ${puedeAbrir ? `<button class="btn btn-primary" onclick="App.navigate('caja')">Ir a Caja</button>` : ''}
+      </div>`;
+    return;
+  }
   if (sinApertura) {
     content.innerHTML = puedeAbrir
       ? `<div class="empty-state" style="padding-top:80px">
