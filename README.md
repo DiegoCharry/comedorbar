@@ -64,7 +64,12 @@ comedorbar/
 │   └── img/
 │       ├── logos/            ← Logo del local (se sube desde Configuración)
 │       └── productos/        ← Fotos de productos (se suben desde Productos)
-├── backups/                  ← Backups automáticos al cerrar caja
+├── backups/
+│   └── db/                   ← Respaldos automáticos de la base (al iniciar, al cerrar caja,
+│                               antes de actualizar y manuales). Se guardan: de los últimos
+│                               14 días, el último de cada día y el último cierre de cada día;
+│                               de los últimos 6 meses, el último de cada mes; y los últimos
+│                               5 previos a una actualización. Ver "Respaldos de la base".
 ├── requirements.txt
 ├── INSTALAR.bat              ← Instalación en una PC nueva (una sola vez)
 ├── INICIAR.bat               ← Inicio con doble clic (Windows)
@@ -82,6 +87,37 @@ comedorbar/
 - **Reservas**: agenda con asignación de mesa
 - **Productos**: CRUD con fotos y categorías
 - **Configuración**: datos del local, logo, usuarios
+
+## Respaldos de la base
+El sistema copia la base `db\comedorbar.db` a `backups\db\` usando la API de respaldo
+de SQLite (no una copia del archivo, que en modo WAL puede salir incompleta) y verifica
+cada copia con `PRAGMA integrity_check`:
+- al iniciar el servidor (si el último respaldo tiene más de 1 hora),
+- al cerrar la caja,
+- antes de aplicar una actualización,
+- con el botón **Hacer respaldo ahora** (Configuración → Respaldos, solo administrador).
+
+Los archivos se llaman `comedorbar_AAAA-MM-DD_HHMMSS_<motivo>.db`. Una copia que no pasó
+la verificación queda como `.corrupto` y **no se debe usar**. El detalle de cada respaldo
+está en `backup_log.txt`. Las copias están en la misma PC: no protegen contra la rotura o
+el robo del equipo.
+
+### Cómo restaurar un respaldo
+Todo lo que se registró **después** del respaldo elegido se pierde.
+
+1. **Cerrar el servidor.** Corre oculto: abrir el Administrador de tareas (Ctrl+Shift+Esc),
+   pestaña **Detalles**, y finalizar `pythonw.exe` (o `python.exe`). Comprobar que
+   http://localhost:3000 ya no abre.
+2. *(Recomendado)* Guardar en otra carpeta una copia de la base actual `db\comedorbar.db`,
+   por si hay que volver atrás.
+3. Elegir el respaldo en `backups\db\` (un `.db`; nunca un `.tmp` ni un `.corrupto`).
+4. Copiar el respaldo elegido sobre `db\comedorbar.db` (con ese nombre exacto,
+   reemplazando el archivo existente).
+5. Borrar `db\comedorbar.db-wal` y `db\comedorbar.db-shm` si existen. Son de la base
+   anterior: si quedan, SQLite los vuelve a aplicar sobre el respaldo al abrirlo, sin
+   avisar. Los cambios que se querían deshacer reaparecen, y la base puede quedar con
+   datos mezclados o dañada.
+6. Volver a iniciar con **INICIAR.bat** (o el acceso directo del Escritorio).
 
 ## Impresión
 El sistema genera el ticket y la comanda como HTML optimizado para impresora térmica 80mm.

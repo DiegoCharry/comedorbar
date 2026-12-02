@@ -1651,14 +1651,16 @@ def cierre_caja():
     tv    = float(ventas["t"] or 0) + float(ventas_del["t"] or 0)
     tg    = float(gastos["t"] or 0)
     dif   = (ef+tar+tra) - tv
-    # Backup
-    ts    = int(time.time())
-    bk    = BACKUPS / f"backup_{fecha}_{ts}.db"
-    shutil.copy2(DB_PATH, bk)
-    uid   = insert("INSERT INTO cierres_caja (usuario_id,fecha,total_ventas,total_gastos,efectivo,tarjeta,transferencia,diferencia,observaciones,backup_file) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                   (g.user["id"],fecha,tv,tg,ef,tar,tra,dif,d.get("observaciones",""),str(bk)))
+    # backup_file queda vacio: el respaldo ya no es una copia sincronica previa
+    # (shutil.copy2, insegura en WAL) sino el respaldo "cierre" de backups/db/,
+    # que se lanza abajo, despues del commit.
+    uid   = insert("INSERT INTO cierres_caja (usuario_id,fecha,total_ventas,total_gastos,efectivo,tarjeta,transferencia,diferencia,observaciones) VALUES (?,?,?,?,?,?,?,?,?)",
+                   (g.user["id"],fecha,tv,tg,ef,tar,tra,dif,d.get("observaciones","")))
     sym = get_config_dict().get("moneda","$")
     log_action("Cerró caja", f"Ventas {sym}{int(tv):,} — Gastos {sym}{int(tg):,}".replace(",","."))
+    # Respaldo de la base con el cierre ya confirmado (insert() hace commit). En
+    # otro hilo: no demora la respuesta y nunca levanta excepciones.
+    hacer_respaldo_async("cierre")
     return jsonify({"id":uid,"total_ventas":tv,"total_gastos":tg,"diferencia":dif})
 
 @app.delete("/api/cierre/<int:cid>")
@@ -1826,7 +1828,7 @@ _UPDATE_PREFIXES = ("public/css/", "public/js/")
 _UPDATE_BLOCKED  = ("db/comedorbar", "db/comedor.db", "db/backups/",
                     "public/img/", "_restart", "restart_log.txt",
                     "_update_staging/", ".update_in_progress", "backups/",
-                    "pip_update_log.txt",
+                    "pip_update_log.txt", "backup_log.txt",
                     "publicar version.bat", "Publicar version.bat")
 
 def _version_local() -> str:
@@ -2426,6 +2428,24 @@ def update_apply():
                                      f"sistema sigue con la versión actual. Detalle en "
                                      f"pip_update_log.txt."}), 500
 
+    # 2c — Respaldo de la BASE antes de copiar archivos (el código nuevo puede
+    #      migrar la base al arrancar). Sincrónico: espera hasta 60 s si hay otro
+    #      respaldo en curso. Si falla NO se aborta la actualización (no toca la
+    #      base); queda registrado en backup_log.txt y restart_log.txt.
+    _resp = hacer_respaldo("pre_update", esperar=60)
+    aviso_respaldo = None
+    if _resp.get("ok"):
+        _update_log(f"Respaldo de la base pre_update: {_resp.get('archivo', '')}")
+    elif _resp.get("omitido"):
+        # Habia otro respaldo en curso (y siguio mas de 60 s): ese respaldo es
+        # reciente, asi que no se considera falla.
+        _update_log("Respaldo de la base pre_update omitido: habia otro respaldo en curso")
+    else:
+        aviso_respaldo = (f"No se pudo hacer el respaldo de la base antes de actualizar: "
+                          f"{_resp.get('error', 'error desconocido')}. La actualización se aplicó "
+                          f"igual; revisá backup_log.txt y hacé un respaldo manual.")
+        _update_log(f"Respaldo de la base pre_update NO SE HIZO: {_resp.get('error', '')}")
+
     # 3 — Extracción completa y verificada en staging: recién ahora se copia al
     #     destino final, respaldando primero cada archivo que se va a
     #     sobreescribir. Esta es la única ventana donde un corte deja el
@@ -2465,9 +2485,461 @@ def update_apply():
     #     Si el servidor nuevo no levanta, el auxiliar restaura backup_dir.
     if _lanzar_reinicio(f"actualizacion a {version or '(sin version)'}", backup_dir=backup_dir,
                         actualizados=actualizados, version_nueva=version):
-        return jsonify({"ok": True, "actualizados": actualizados, "reiniciando": True})
+        return jsonify({"ok": True, "actualizados": actualizados, "reiniciando": True,
+                        "aviso_respaldo": aviso_respaldo})
     return jsonify({"ok": True, "actualizados": actualizados, "reiniciando": False,
-                    "aviso": _MSG_SIN_REINICIO})
+                    "aviso": _MSG_SIN_REINICIO, "aviso_respaldo": aviso_respaldo})
+
+# ─── RESPALDOS DE LA BASE ────────────────────────────────────────────────────
+# Copias de db/comedorbar.db en backups/db/ con la API de respaldo de SQLite
+# (Connection.backup): la base esta en modo WAL y copiar el .db a mano puede dar
+# un archivo incompleto (lo que sigue en el -wal no esta) o inconsistente.
+#
+# Va dentro de app.py y no en un modulo aparte a proposito: el actualizador de las
+# instalaciones existentes solo baja archivos de SU lista blanca (_UPDATE_EXACT del
+# app.py viejo); un .py nuevo no les llegaria y el app.py nuevo no arrancaria.
+#
+# Reglas: nunca levanta excepciones hacia quien lo llama, nunca bloquea ventas (corre
+# en su hilo, con conexion propia que solo LEE la base; en WAL un lector no frena a
+# los escritores), un solo respaldo a la vez (el segundo se omite), y nada se borra
+# antes de tener un respaldo nuevo verificado.
+import threading as _threading
+import re as _re
+import urllib.parse as _urlparse
+from datetime import timedelta as _timedelta
+
+BACKUP_DB_DIR         = BACKUPS / "db"
+_BACKUP_LOG           = BASE_DIR / "backup_log.txt"
+_BACKUP_ESTADO        = BACKUP_DB_DIR / "estado_respaldo.json"
+_BACKUP_LOCK          = _threading.Lock()
+# comedorbar_AAAA-MM-DD_HHMMSS_<motivo>.db — la retencion SOLO mira archivos con
+# este nombre exacto (los .tmp, .corrupto y cualquier otro archivo quedan intactos).
+_BACKUP_RE            = _re.compile(r"^comedorbar_(\d{4}-\d{2}-\d{2})_(\d{6})_([a-z0-9_]+)\.db$")
+# Restos que SI se limpian (ver _backup_limpieza): .tmp de un respaldo cortado y
+# .corrupto de verificaciones fallidas, siempre con el mismo patron de nombre.
+_BACKUP_TMP_RE        = _re.compile(r"^comedorbar_\d{4}-\d{2}-\d{2}_\d{6}_[a-z0-9_]+\.db\.tmp$")
+_BACKUP_CORRUPTO_RE   = _re.compile(r"^comedorbar_(\d{4}-\d{2}-\d{2})_(\d{6})_[a-z0-9_]+\.db\.corrupto$")
+_BACKUP_PAGINAS       = 256          # paginas por paso (~1 MB con paginas de 4 KB)
+_BACKUP_PAUSA         = 0.005        # pausa entre pasos (s), para repartir la E/S
+_BACKUP_MAX_REINICIOS = 5            # ver _backup_copiar
+_BACKUP_MAX_SEG       = 120          # tope de la copia por paginas antes del plan B
+_BACKUP_MARGEN        = 50 * 1024 * 1024   # espacio libre que se deja SIEMPRE en el disco
+_RET_DIAS, _RET_MESES, _RET_PRE_UPDATE = 14, 6, 5
+_RET_CORRUPTOS        = 3            # .corrupto que se conservan (los mas recientes)
+_RET_PRE_UPDATE_DIRS  = 5            # carpetas backups/pre_update_<v>/ (codigo) que se conservan
+_TMP_VIEJO_SEG        = 24 * 3600    # .tmp de mas de 1 dia: resto de un respaldo cortado
+_backup_ultimo_intento = None        # copia en memoria de estado_respaldo.json
+
+class _BackupReiniciado(Exception):
+    pass
+
+def _backup_log(msg: str):
+    """Agrega una linea a backup_log.txt (lo recorta si pasa de 1 MB). Nunca falla."""
+    try:
+        if _BACKUP_LOG.exists() and _BACKUP_LOG.stat().st_size > 1_000_000:
+            _BACKUP_LOG.write_bytes(_BACKUP_LOG.read_bytes()[-200_000:])
+        with open(_BACKUP_LOG, "a", encoding="utf-8") as f:
+            f.write(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] {msg}\n")
+    except Exception:
+        pass
+    try:
+        print(f"[respaldo] {msg}")
+    except Exception:
+        pass
+
+def _backup_registrar_intento(motivo: str, ok: bool, archivo: str = "", error: str = ""):
+    """Guarda el resultado del ultimo intento (en memoria y en estado_respaldo.json,
+    para que un fallo siga visible despues de reiniciar)."""
+    global _backup_ultimo_intento
+    _backup_ultimo_intento = {"fecha": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                              "motivo": motivo, "ok": ok, "archivo": archivo, "error": error}
+    try:
+        tmp = _BACKUP_ESTADO.with_name(_BACKUP_ESTADO.name + ".tmp")
+        tmp.write_text(json.dumps(_backup_ultimo_intento, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, _BACKUP_ESTADO)
+    except Exception as ex:
+        _backup_log(f"AVISO: no se pudo guardar {_BACKUP_ESTADO.name}: {ex!r}")
+
+def _backup_leer_intento():
+    if _backup_ultimo_intento is not None:
+        return _backup_ultimo_intento
+    try:
+        return json.loads(_BACKUP_ESTADO.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+def _backup_fallo(motivo: str, error: str) -> dict:
+    _backup_log(f"ERROR respaldo '{motivo}': {error}")
+    _backup_registrar_intento(motivo, False, error=error)
+    return {"ok": False, "omitido": False, "error": error}
+
+def _backup_listar() -> list:
+    """Respaldos validos (nombre con el patron exacto), del mas viejo al mas nuevo.
+    La fecha sale del NOMBRE, no de la fecha de modificacion del archivo."""
+    res = []
+    try:
+        for p in BACKUP_DB_DIR.iterdir():
+            m = _BACKUP_RE.match(p.name)
+            if not m or not p.is_file():
+                continue
+            try:
+                fecha = datetime.strptime(m.group(1) + m.group(2), "%Y-%m-%d%H%M%S")
+                tam   = p.stat().st_size
+            except (ValueError, OSError):
+                continue
+            res.append({"ruta": p, "nombre": p.name, "fecha": fecha,
+                        "motivo": m.group(3), "tamano": tam})
+    except OSError:
+        return []
+    res.sort(key=lambda a: (a["fecha"], a["nombre"]))
+    return res
+
+def _backup_espacio():
+    """(alcanza, libre, necesario). Necesario = base + wal con 20 % de holgura,
+    mas un margen fijo para no dejar el disco lleno (la base viva necesita lugar)."""
+    tam = DB_PATH.stat().st_size
+    wal = DB_PATH.with_name(DB_PATH.name + "-wal")
+    if wal.exists():
+        tam += wal.stat().st_size
+    necesario = int(tam * 1.2) + _BACKUP_MARGEN
+    libre = shutil.disk_usage(BACKUP_DB_DIR).free
+    return libre >= necesario, libre, necesario
+
+def _backup_copiar(destino: Path):
+    """Copia la base viva a `destino` con Connection.backup() por paginas.
+    Si otra conexion escribe entre dos pasos, SQLite reinicia la copia desde el
+    principio. Con mucho movimiento y una base grande eso podria no terminar nunca:
+    tras _BACKUP_MAX_REINICIOS reinicios (o _BACKUP_MAX_SEG) se hace la copia en UN
+    solo paso, que en WAL tampoco bloquea a los que escriben (es una foto
+    consistente dentro de una transaccion de lectura)."""
+    src = sqlite3.connect(str(DB_PATH), timeout=10, check_same_thread=False)
+    dst = None
+    try:
+        dst = sqlite3.connect(str(destino), check_same_thread=False)
+        t0, seg = time.time(), {"ultimo": None, "reinicios": 0}
+
+        def progreso(status, restantes, total):
+            if seg["ultimo"] is not None and restantes > seg["ultimo"]:
+                seg["reinicios"] += 1
+            seg["ultimo"] = restantes
+            if seg["reinicios"] > _BACKUP_MAX_REINICIOS or time.time() - t0 > _BACKUP_MAX_SEG:
+                raise _BackupReiniciado()
+            if restantes:
+                time.sleep(_BACKUP_PAUSA)
+
+        try:
+            src.backup(dst, pages=_BACKUP_PAGINAS, progress=progreso)
+        except _BackupReiniciado:
+            _backup_log(f"La copia por paginas se reinicio {seg['reinicios']} veces "
+                        f"({time.time() - t0:.1f} s): se copia en un solo paso")
+            src.backup(dst, pages=-1)
+        # La copia hereda el modo WAL de la original: se pasa a DELETE para que el
+        # respaldo sea UN archivo autonomo (sin -wal/-shm) y abra en solo lectura.
+        dst.execute("PRAGMA journal_mode=DELETE")
+    finally:
+        if dst is not None:
+            dst.close()
+        src.close()
+
+def _backup_verificar(ruta: Path):
+    """Abre la copia en SOLO LECTURA y corre PRAGMA integrity_check. (ok, detalle)."""
+    uri = "file:" + _urlparse.quote(ruta.resolve().as_posix()) + "?mode=ro"
+    try:
+        con = sqlite3.connect(uri, uri=True)
+        try:
+            filas = con.execute("PRAGMA integrity_check").fetchall()
+        finally:
+            con.close()
+    except Exception as ex:
+        return False, f"no se pudo abrir/verificar: {ex!r}"
+    if len(filas) == 1 and filas[0][0] == "ok":
+        return True, "ok"
+    return False, "; ".join(str(f[0]) for f in filas[:5])
+
+def copiar_externo(ruta: Path):
+    """PUNTO UNICO para copiar cada respaldo exitoso a un destino externo (pendrive,
+    carpeta de red, nube...). SIN IMPLEMENTAR: hoy no hace nada.
+    Se llama con la ruta del respaldo ya verificado, desde el hilo del respaldo y con
+    el lock tomado. Lo que se agregue aca no debe levantar excepciones (igual esta
+    envuelto en try/except) ni tardar demasiado: mientras corre no puede empezar
+    otro respaldo."""
+    return None
+
+def _backup_retencion(ahora: datetime = None) -> list:
+    """Borra respaldos viejos. Se llama SOLO despues de un respaldo exitoso.
+    Se conservan (union de todas las reglas):
+      - el mas reciente de cada dia de los ultimos 14 dias (sin contar pre_update),
+      - el ultimo 'cierre' de cada dia de esos 14 dias (la foto exacta al cerrar),
+      - el ultimo de cada mes de los ultimos 6 meses, incluido el actual (idem),
+      - los ultimos 5 'pre_update',
+      - el respaldo valido mas nuevo y el mas nuevo que no sea pre_update,
+      - cualquiera con fecha futura (reloj de la PC cambiado).
+    Solo mira archivos con el patron exacto de nombre. Devuelve los borrados."""
+    archivos = _backup_listar()
+    if not archivos:
+        return []
+    ahora = ahora or datetime.now()
+    hoy   = ahora.date()
+    normales = [a for a in archivos if a["motivo"] != "pre_update"]
+    pre      = [a for a in archivos if a["motivo"] == "pre_update"]
+
+    desde_dia = hoy - _timedelta(days=_RET_DIAS - 1)
+    meses, y, m = set(), hoy.year, hoy.month
+    for _ in range(_RET_MESES):
+        meses.add((y, m))
+        y, m = (y, m - 1) if m > 1 else (y - 1, 12)
+
+    por_dia, cierre_dia, por_mes = {}, {}, {}
+    for a in normales:                       # ascendente: el ultimo que entra gana
+        d = a["fecha"].date()
+        if desde_dia <= d <= hoy:
+            por_dia[d] = a["nombre"]
+            if a["motivo"] == "cierre":
+                cierre_dia[d] = a["nombre"]
+        if (d.year, d.month) in meses:
+            por_mes[(d.year, d.month)] = a["nombre"]
+
+    conservar = set(por_dia.values()) | set(cierre_dia.values()) | set(por_mes.values())
+    conservar |= {a["nombre"] for a in pre[-_RET_PRE_UPDATE:]}
+    conservar.add(archivos[-1]["nombre"])
+    if normales:
+        conservar.add(normales[-1]["nombre"])
+    conservar |= {a["nombre"] for a in archivos if a["fecha"].date() > hoy}
+
+    borrados = []
+    for a in archivos:
+        if a["nombre"] in conservar:
+            continue
+        try:
+            a["ruta"].unlink()
+            borrados.append(a["nombre"])
+        except OSError as ex:
+            _backup_log(f"AVISO: no se pudo borrar el respaldo viejo {a['nombre']}: {ex!r}")
+    if borrados:
+        _backup_log(f"Retencion: {len(borrados)} respaldo(s) viejo(s) borrado(s): {', '.join(borrados)}")
+    return borrados
+
+def _backup_podar_corruptos() -> list:
+    """Deja solo los _RET_CORRUPTOS .corrupto mas recientes (por la fecha del
+    nombre). Son evidencia para diagnosticar; mas que eso solo ocupa disco."""
+    try:
+        corr = []
+        for p in BACKUP_DB_DIR.iterdir():
+            m = _BACKUP_CORRUPTO_RE.match(p.name)
+            if m and p.is_file():
+                corr.append((m.group(1) + m.group(2), p.name, p))
+    except OSError:
+        return []
+    corr.sort()
+    borrados = []
+    for _, nombre, p in corr[:max(0, len(corr) - _RET_CORRUPTOS)]:
+        try:
+            p.unlink()
+            borrados.append(nombre)
+        except OSError as ex:
+            _backup_log(f"AVISO: no se pudo borrar {nombre}: {ex!r}")
+    if borrados:
+        _backup_log(f"Limpieza: {len(borrados)} .corrupto viejo(s) borrado(s): {', '.join(borrados)}")
+    return borrados
+
+def _backup_limpieza(ahora: float = None) -> dict:
+    """Limpieza al arrancar. NUNCA toca respaldos .db validos:
+      - .tmp de respaldos con mas de 1 dia (quedan si se corta la luz a mitad),
+      - .corrupto: quedan los 3 mas recientes,
+      - backups/pre_update_<v>/ (copia del CODIGO previo a cada actualizacion):
+        quedan las 5 mas recientes por fecha de modificacion. La mas reciente es
+        la que usa el rollback del auxiliar de reinicio y nunca se borra.
+    Devuelve lo borrado, por tipo. Nunca levanta excepciones."""
+    ahora = time.time() if ahora is None else ahora
+    res = {"tmp": [], "corrupto": [], "pre_update": []}
+    try:
+        if BACKUP_DB_DIR.exists():
+            for p in BACKUP_DB_DIR.iterdir():
+                try:
+                    if (_BACKUP_TMP_RE.match(p.name) and p.is_file()
+                            and ahora - p.stat().st_mtime > _TMP_VIEJO_SEG):
+                        p.unlink()
+                        res["tmp"].append(p.name)
+                except OSError as ex:
+                    _backup_log(f"AVISO: no se pudo borrar {p.name}: {ex!r}")
+            if res["tmp"]:
+                _backup_log(f"Limpieza: {len(res['tmp'])} .tmp viejo(s) borrado(s): {', '.join(res['tmp'])}")
+            res["corrupto"] = _backup_podar_corruptos()
+
+        dirs = []
+        if BACKUPS.exists():
+            for p in BACKUPS.iterdir():
+                try:
+                    if p.name.startswith("pre_update_") and p.is_dir() and not p.is_symlink():
+                        dirs.append((p.stat().st_mtime, p.name, p))
+                except OSError:
+                    pass
+        dirs.sort()
+        for _, nombre, p in dirs[:max(0, len(dirs) - _RET_PRE_UPDATE_DIRS)]:
+            try:
+                shutil.rmtree(p)
+                res["pre_update"].append(nombre)
+            except OSError as ex:
+                _backup_log(f"AVISO: no se pudo borrar la carpeta {nombre}: {ex!r}")
+        if res["pre_update"]:
+            _backup_log(f"Limpieza: {len(res['pre_update'])} carpeta(s) pre_update vieja(s) "
+                        f"borrada(s): {', '.join(res['pre_update'])}")
+    except Exception as ex:
+        _backup_log(f"AVISO: fallo la limpieza: {ex!r}")
+    return res
+
+def _hacer_respaldo(motivo: str) -> dict:
+    t0 = time.time()
+    try:
+        BACKUP_DB_DIR.mkdir(parents=True, exist_ok=True)
+    except Exception as ex:
+        return _backup_fallo(motivo, f"no se pudo crear la carpeta {BACKUP_DB_DIR}: {ex!r}")
+    if not DB_PATH.exists():
+        return _backup_fallo(motivo, f"no existe la base {DB_PATH}")
+    try:
+        alcanza, libre, necesario = _backup_espacio()
+    except Exception as ex:
+        return _backup_fallo(motivo, f"no se pudo medir el espacio libre: {ex!r}")
+    if not alcanza:
+        return _backup_fallo(motivo, f"espacio insuficiente en disco: libres {libre // 1048576} MB, "
+                                     f"hacen falta {necesario // 1048576} MB")
+
+    for _ in range(3):                       # dos respaldos en el mismo segundo
+        nombre = f"comedorbar_{datetime.now().strftime('%Y-%m-%d_%H%M%S')}_{motivo}.db"
+        final  = BACKUP_DB_DIR / nombre
+        # Tampoco pisar un .tmp ajeno ni un .corrupto anterior (es evidencia).
+        if not any(p.exists() for p in (final, final.with_name(nombre + ".tmp"),
+                                         final.with_name(nombre + ".corrupto"))):
+            break
+        time.sleep(1.0)
+    tmp = final.with_name(nombre + ".tmp")
+
+    try:
+        _backup_copiar(tmp)
+    except Exception as ex:
+        try:
+            tmp.unlink(missing_ok=True)
+        except Exception:
+            pass
+        return _backup_fallo(motivo, f"fallo la copia: {ex!r}")
+
+    ok, detalle = _backup_verificar(tmp)
+    if not ok:
+        corrupto = final.with_name(nombre + ".corrupto")
+        try:
+            os.replace(tmp, corrupto)
+            queda = f"quedo como {corrupto.name}"
+        except Exception as ex:
+            queda = f"no se pudo renombrar a .corrupto: {ex!r}"
+        try:
+            _backup_podar_corruptos()
+        except Exception:
+            pass
+        return _backup_fallo(motivo, f"integrity_check NO dio ok ({detalle}); {queda}")
+
+    try:
+        os.replace(tmp, final)
+        tam = final.stat().st_size
+    except Exception as ex:
+        return _backup_fallo(motivo, f"no se pudo renombrar {tmp.name}: {ex!r}")
+
+    _backup_registrar_intento(motivo, True, archivo=nombre)
+    _backup_log(f"OK respaldo '{motivo}': {nombre} ({tam} bytes, {time.time() - t0:.1f} s)")
+    try:
+        copiar_externo(final)
+    except Exception as ex:
+        _backup_log(f"AVISO: fallo la copia externa de {nombre}: {ex!r}")
+    try:
+        _backup_retencion()
+    except Exception as ex:
+        _backup_log(f"AVISO: fallo la retencion: {ex!r}")
+    return {"ok": True, "omitido": False, "archivo": nombre, "tamano": tam}
+
+def hacer_respaldo(motivo: str, esperar: float = 0) -> dict:
+    """Hace un respaldo de la base AHORA, en el hilo que llama. NUNCA levanta
+    excepciones. Si ya hay uno en curso se omite (o espera hasta `esperar` s).
+    Devuelve {"ok", "omitido", "archivo"/"error"}. Desde rutas de venta/caja usar
+    hacer_respaldo_async()."""
+    motivo = _re.sub(r"[^a-z0-9_]", "", str(motivo or "").lower()) or "manual"
+    try:
+        tomado = (_BACKUP_LOCK.acquire(timeout=esperar) if esperar > 0
+                  else _BACKUP_LOCK.acquire(blocking=False))
+    except Exception:
+        tomado = False
+    if not tomado:
+        _backup_log(f"Respaldo '{motivo}' omitido: ya hay otro en curso")
+        return {"ok": False, "omitido": True, "error": "ya hay un respaldo en curso"}
+    try:
+        return _hacer_respaldo(motivo)
+    except Exception as ex:                  # red de seguridad: nunca hacia afuera
+        try:
+            return _backup_fallo(motivo, f"error inesperado: {ex!r}")
+        except Exception:
+            return {"ok": False, "omitido": False, "error": repr(ex)}
+    finally:
+        _BACKUP_LOCK.release()
+
+def hacer_respaldo_async(motivo: str) -> bool:
+    """Lanza hacer_respaldo(motivo) en un hilo aparte y vuelve enseguida."""
+    try:
+        _threading.Thread(target=hacer_respaldo, args=(motivo,), daemon=True,
+                          name=f"respaldo-{motivo}").start()
+        return True
+    except Exception as ex:
+        _backup_log(f"ERROR: no se pudo lanzar el hilo del respaldo '{motivo}': {ex!r}")
+        return False
+
+def _respaldo_inicio():
+    """Al arrancar: limpieza de restos (ver _backup_limpieza) y respaldo 'inicio'
+    solo si el ultimo exitoso tiene mas de 1 hora (evita llenar el disco si el
+    servidor se reinicia muchas veces seguidas)."""
+    _backup_limpieza()
+    try:
+        archivos = _backup_listar()
+        if archivos and datetime.now() - archivos[-1]["fecha"] < _timedelta(hours=1):
+            _backup_log(f"Respaldo 'inicio' no hace falta: el ultimo ({archivos[-1]['nombre']}) "
+                        f"tiene menos de 1 hora")
+            return
+        hacer_respaldo("inicio")
+    except Exception as ex:
+        _backup_log(f"ERROR en el respaldo de inicio: {ex!r}")
+
+def backup_estado() -> dict:
+    archivos = _backup_listar()
+    ultimo   = archivos[-1] if archivos else None
+    intento  = _backup_leer_intento()
+    res = {
+        "cantidad":            len(archivos),
+        "en_curso":            _BACKUP_LOCK.locked(),
+        "ultimo":              None,
+        "antiguedad_horas":    None,
+        "ultimo_intento":      intento,
+        "ultimo_intento_fallo": bool(intento) and not intento.get("ok", False),
+        "carpeta":             str(BACKUP_DB_DIR),
+    }
+    if ultimo:
+        res["ultimo"] = {"archivo": ultimo["nombre"], "motivo": ultimo["motivo"],
+                         "fecha": ultimo["fecha"].strftime("%Y-%m-%d %H:%M:%S"),
+                         "tamano": ultimo["tamano"]}
+        res["antiguedad_horas"] = round((datetime.now() - ultimo["fecha"]).total_seconds() / 3600, 2)
+    return res
+
+@app.get("/api/backup/estado")
+@auth_required
+def backup_estado_api():
+    if g.user["rol"] not in ("admin","owner"): return jsonify({"error": "Sin permiso"}), 403
+    return jsonify(backup_estado())
+
+@app.post("/api/backup/ahora")
+@auth_required
+def backup_ahora_api():
+    if g.user["rol"] not in ("admin","owner"): return jsonify({"error": "Sin permiso"}), 403
+    if _BACKUP_LOCK.locked():
+        return jsonify({"error": "Ya hay un respaldo en curso. Esperá unos segundos."}), 409
+    if not hacer_respaldo_async("manual"):
+        return jsonify({"error": "No se pudo iniciar el respaldo (ver backup_log.txt)"}), 500
+    log_action("Respaldo manual de la base", "")
+    return jsonify({"ok": True, "iniciado": True})
 
 # ─── CONFIG ───────────────────────────────────────────────────────────────────
 @app.get("/api/config")
@@ -3447,6 +3919,9 @@ if __name__ == "__main__":
         sys.exit(2)
 
     init_db()
+    # Respaldo de arranque en su hilo (no demora el inicio); solo si el último
+    # respaldo exitoso tiene más de 1 hora. Ver _respaldo_inicio().
+    _threading.Thread(target=_respaldo_inicio, daemon=True, name="respaldo-inicio").start()
 
     if getattr(sys, 'frozen', False):
         # Abrir el navegador automáticamente al iniciar el exe

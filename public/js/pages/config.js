@@ -255,6 +255,23 @@ Pages.config = async function() {
       </div>
       </div>
 
+      <!-- ── Respaldos (solo admin/owner) ────────────────── -->
+      ${['admin', 'owner'].includes(App.user()?.rol) ? `
+      <div class="card mb-16">
+        ${_secHdr('respaldos', 'Respaldos', '<span id="backup-hdr-alerta"></span>')}
+          <div id="backup-status"><div class="spinner" style="width:16px;height:16px"></div></div>
+          <div style="font-size:12px;color:var(--text3);margin-top:8px">
+            Las copias están en esta misma PC. Falta una copia externa.
+          </div>
+          <div style="display:flex;align-items:center;gap:10px;margin-top:14px">
+            <button class="btn btn-primary btn-sm" id="btn-backup-ahora" onclick="Pages.config._respaldoAhora()">
+              Hacer respaldo ahora
+            </button>
+          </div>
+        </div>
+      </div>
+      </div>` : ''}
+
       <!-- ── Sistema ────────────────────────────────────── -->
       <div class="card mb-16">
         ${_secHdr('sistema', 'Sistema')}
@@ -278,6 +295,7 @@ Pages.config = async function() {
       </div>
       </div>`;
     Pages.config._checkVersion();
+    Pages.config._cargarRespaldos();
 
   } catch(e) {
     content.innerHTML = `<div class="empty-state"><p class="text-red">${e.message}</p></div>`;
@@ -528,20 +546,29 @@ Pages.config._applyUpdate = async function() {
           version:     info.version_remota,
         });
 
+        // Falló el respaldo de la base previo a actualizar: la actualización
+        // se aplicó igual, pero el aviso queda fijo en esta pantalla.
+        const avisoResp = res.aviso_respaldo ? `
+          <div style="padding:12px 14px;margin-bottom:12px;background:var(--bg3);border-radius:var(--radius);border:2px solid var(--red)">
+            <div style="font-size:13px;font-weight:700;color:var(--red);margin-bottom:4px">⚠️ Respaldo de la base antes de actualizar: FALLÓ</div>
+            <div style="font-size:12px;color:var(--text2);line-height:1.5">${Pages.config._esc(res.aviso_respaldo)}</div>
+          </div>` : '';
+
         if (!res.reiniciando) {
           // Archivos actualizados pero el reinicio automático no arrancó: el
           // servidor sigue vivo con la versión anterior.
-          box.innerHTML = `<div style="color:var(--amber);font-size:13px">⚠️ ${Pages.config._esc(res.aviso || 'No se pudo reiniciar automáticamente.')}</div>`;
+          box.innerHTML = avisoResp + `<div style="color:var(--amber);font-size:13px">⚠️ ${Pages.config._esc(res.aviso || 'No se pudo reiniciar automáticamente.')}</div>`;
           Pages.config._checkVersion();
           return;
         }
 
-        box.innerHTML = `<div style="display:flex;align-items:center;gap:8px;color:var(--green);font-size:13px">
+        box.innerHTML = avisoResp + `<div style="display:flex;align-items:center;gap:8px;color:var(--green);font-size:13px">
           <div class="spinner" style="width:16px;height:16px"></div>
           Actualización aplicada. Reiniciando servidor…</div>`;
 
         // Esperar a que vuelva corriendo la versión nueva, luego recargar
-        Pages.config._pollRestart(info.version_remota, 'update-status');
+        // (con aviso de respaldo no recarga sola: el aviso tiene que leerse).
+        Pages.config._pollRestart(info.version_remota, 'update-status', avisoResp);
 
       } catch(e) {
         box.innerHTML = `<div style="color:var(--red);font-size:13px">⚠️ ${e.message}</div>`;
@@ -553,16 +580,24 @@ Pages.config._applyUpdate = async function() {
 /* Espera a que el servidor vuelva corriendo la versión `target`. El reinicio
    puede tardar (espera del servidor viejo + health-check + rollback si falla):
    hasta 60 intentos de 2 s. Si el servidor vuelve pero con OTRA versión,
-   hubo rollback (o el reinicio no cargó el código nuevo). */
-Pages.config._pollRestart = async function(target, boxId) {
-  const msg = html => { const b = document.getElementById(boxId); if (b) b.innerHTML = html; };
+   hubo rollback (o el reinicio no cargó el código nuevo).
+   `prefijo` (opcional): HTML ya escapado que queda arriba de cada mensaje; si
+   viene, al terminar bien NO se recarga sola sino que muestra un botón. */
+Pages.config._pollRestart = async function(target, boxId, prefijo = '') {
+  const msg = html => { const b = document.getElementById(boxId); if (b) b.innerHTML = prefijo + html; };
   let caido = false;
   for (let i = 0; i < 60; i++) {
     await new Promise(r => setTimeout(r, 2000));
     let v;
     try { v = await API.get('/api/version'); }   // público, no requiere auth
     catch { caido = true; continue; }
-    if (v.running === target) { location.reload(); return; }
+    if (v.running === target) {
+      if (!prefijo) { location.reload(); return; }
+      msg(`<div style="color:var(--green);font-size:13px;margin-bottom:10px">✅ El sistema ya corre la versión
+        <b>${Pages.config._esc(v.running)}</b>.</div>
+        <button class="btn btn-primary btn-sm" onclick="location.reload()">Recargar</button>`);
+      return;
+    }
     if (caido) {
       msg(`<div style="color:var(--red);font-size:13px">⚠️ El sistema volvió con la versión
         <b>${Pages.config._esc(v.running)}</b>, no con ${Pages.config._esc(target)}: la versión nueva no pudo
@@ -598,6 +633,100 @@ Pages.config._checkVersion = async function() {
         ? `<button class="btn btn-primary btn-sm" onclick="Pages.config._reiniciar()">Reiniciar sistema</button>`
         : `<div style="font-size:12px;color:var(--text3)">Pedile a un administrador que reinicie el sistema.</div>`}
     </div>`;
+};
+
+/* ── Respaldos de la base ──────────────────────────────── */
+Pages.config._haceCuanto = function(horas) {
+  if (horas == null) return '';
+  if (horas < 1)  return `hace ${Math.max(0, Math.round(horas * 60))} min`;
+  if (horas < 48) return `hace ${Math.round(horas)} h`;
+  return `hace ${Math.floor(horas / 24)} días`;
+};
+
+Pages.config._tamano = function(b) {
+  b = Number(b) || 0;
+  if (b >= 1048576) return (b / 1048576).toFixed(1) + ' MB';
+  return Math.max(1, Math.round(b / 1024)) + ' KB';
+};
+
+Pages.config._renderRespaldos = function(e) {
+  const box = document.getElementById('backup-status');
+  const hdr = document.getElementById('backup-hdr-alerta');
+  const btn = document.getElementById('btn-backup-ahora');
+  if (!box) return;
+  const esc = Pages.config._esc;
+  const vencido = !e.ultimo || e.antiguedad_horas > 48;
+  const alerta  = vencido || e.ultimo_intento_fallo;
+  let html = '';
+  if (alerta) {
+    const motivos = [];
+    if (!e.ultimo) motivos.push('No hay ningún respaldo de la base.');
+    else if (vencido) motivos.push(`El último respaldo es de ${esc(Pages.config._haceCuanto(e.antiguedad_horas))} (más de 48 h).`);
+    if (e.ultimo_intento_fallo) {
+      const it = e.ultimo_intento || {};
+      motivos.push(`Falló el último intento (${esc(it.motivo)}, ${esc(it.fecha)}): ${esc(it.error)}`);
+    }
+    html += `
+      <div style="padding:12px 14px;margin-bottom:14px;background:var(--bg3);border-radius:var(--radius);border:2px solid var(--red)">
+        <div style="font-size:14px;font-weight:700;color:var(--red);margin-bottom:6px">⚠️ Atención con los respaldos</div>
+        <div style="font-size:12px;color:var(--text2);line-height:1.5">${motivos.join('<br>')}<br>
+          Hacé un respaldo ahora y, si vuelve a fallar, revisá <b>backup_log.txt</b>.</div>
+      </div>`;
+  }
+  if (e.ultimo) {
+    const u = e.ultimo;
+    html += `
+      <div style="font-size:13px;color:var(--text2);line-height:1.7">
+        Último respaldo: <b>${esc(u.fecha)}</b> (${esc(Pages.config._haceCuanto(e.antiguedad_horas))})<br>
+        Motivo: <b>${esc(u.motivo)}</b> · Tamaño: <b>${esc(Pages.config._tamano(u.tamano))}</b><br>
+        Respaldos guardados: <b>${esc(e.cantidad)}</b>
+      </div>`;
+  }
+  html += `<div style="font-size:11px;color:var(--text3);margin-top:6px">Carpeta: ${esc(e.carpeta)}</div>`;
+  if (e.en_curso) {
+    html += `<div style="display:flex;align-items:center;gap:8px;color:var(--amber);font-size:13px;margin-top:10px">
+      <div class="spinner" style="width:16px;height:16px"></div> Respaldo en curso…</div>`;
+  }
+  box.innerHTML = html;
+  if (hdr) hdr.innerHTML = alerta
+    ? `<span style="color:var(--red);font-size:12px;font-weight:700">⚠️ Revisar</span>` : '';
+  if (btn) btn.disabled = !!e.en_curso;
+};
+
+Pages.config._cargarRespaldos = async function() {
+  const box = document.getElementById('backup-status');
+  if (!box) return null;
+  try {
+    const e = await API.get('/api/backup/estado');
+    Pages.config._renderRespaldos(e);
+    return e;
+  } catch(err) {
+    box.innerHTML = `<div style="color:var(--red);font-size:13px">⚠️ No se pudo leer el estado de los respaldos: ${Pages.config._esc(err.message)}</div>`;
+    return null;
+  }
+};
+
+Pages.config._respaldoAhora = async function() {
+  const btn = document.getElementById('btn-backup-ahora');
+  if (btn) btn.disabled = true;
+  try {
+    await API.post('/api/backup/ahora');
+  } catch(err) {
+    UI.toast(err.message, 'error', 6000);
+    Pages.config._cargarRespaldos();
+    return;
+  }
+  // El respaldo corre en segundo plano: consultar el estado hasta que termine.
+  for (let i = 0; i < 60; i++) {
+    await new Promise(r => setTimeout(r, i === 0 ? 400 : 1500));
+    const e = await Pages.config._cargarRespaldos();
+    if (!e) return;
+    if (!e.en_curso) {
+      if (e.ultimo_intento_fallo) UI.toast('El respaldo falló. Ver detalle en la tarjeta.', 'error', 6000);
+      else UI.toast('Respaldo hecho');
+      return;
+    }
+  }
 };
 
 Pages.config._reiniciar = function() {

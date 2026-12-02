@@ -3,6 +3,9 @@ db/comedorbar.db
 db/comedor.db
 db/backups/
 backups/
+# Cualquier base SQLite suelta (copias, respaldos, pruebas) y el log de respaldos
+*.db
+backup_log.txt
 
 # Imagenes subidas por el usuario
 public/img/productos/
