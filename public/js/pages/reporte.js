@@ -348,7 +348,9 @@ Pages.reporte._load = async function() {
               ${bar.length > 0 ? `<tfoot><tr style="border-top:2px solid var(--border)">
                 <td colspan="3" style="padding-top:8px;font-weight:700">Total Barra</td>
                 <td class="font-mono" style="text-align:right;font-weight:700;color:var(--blue);padding-top:8px">${UI.money(totalBar, sym)}</td>
-              </tr></tfoot>` : ''}
+              </tr>${Object.entries(rep.bar_por_medio || {}).sort().map(([m, v]) => `<tr>
+                <td colspan="3" style="color:var(--text2);font-size:12px">${UI.medioNombre(m)}</td>
+                <td class="font-mono" style="text-align:right;font-size:12px">${UI.money(v, sym)}</td></tr>`).join('')}</tfoot>` : ''}
             </table>
           </div>
         </div>

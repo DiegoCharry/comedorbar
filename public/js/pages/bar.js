@@ -32,6 +32,22 @@ Pages.bar = async function() {
 };
 
 Pages.bar._productos   = [];
+/* Medio de pago de las fichas (venta de mostrador): queda elegido para los toques
+   siguientes; por defecto efectivo. Solo efectivo/transferencia activos. */
+Pages.bar._medio       = 'efectivo';
+Pages.bar._mediosBarra = function() {
+  return UI.mediosActivos().filter(m => m === 'efectivo' || m === 'transferencia');
+};
+Pages.bar._medioActual = function() {
+  const ok = Pages.bar._mediosBarra();
+  if (!ok.includes(Pages.bar._medio)) Pages.bar._medio = ok[0] || null;
+  return Pages.bar._medio;
+};
+Pages.bar._setMedio = function(m) {
+  if (!Pages.bar._mediosBarra().includes(m)) return;
+  Pages.bar._medio = m;
+  Pages.bar._render();
+};
 Pages.bar._cats        = [];
 Pages.bar._catsActivas = new Set();
 
@@ -98,7 +114,18 @@ Pages.bar._render = function() {
     productosHtml = `<div class="empty-state" style="grid-column:1/-1"><p class="text-muted">Sin productos en las categorías seleccionadas</p></div>`;
   }
 
+  const medio  = Pages.bar._medioActual();
+  const medios = Pages.bar._mediosBarra();
+  const medioHtml = medios.length
+    ? `<div class="bar-filter-row" id="bar-medio" style="align-items:center">
+         <span style="color:var(--text3);font-size:12px;margin-right:4px">Cobro:</span>
+         ${medios.map(m => `<button class="btn btn-sm ${m === medio ? 'btn-primary' : 'btn-ghost'}" data-medio="${m}"
+             onclick="Pages.bar._setMedio('${m}')">${UI.medioNombre(m)}</button>`).join('')}
+       </div>`
+    : `<div class="bar-filter-row" id="bar-medio" style="color:var(--red)">No hay Efectivo ni Transferencia activos en Configuración: no se puede vender en la barra.</div>`;
+
   content.innerHTML = `
+    ${medioHtml}
     <div class="bar-filter-row">${filterHtml}</div>
     <div class="bar-grid">${productosHtml}</div>`;
 };
@@ -109,6 +136,8 @@ Pages.bar._imprimir = async function(pid) {
     return;
   }
 
+  const medio = Pages.bar._medioActual();
+  if (!medio) { UI.toast('No hay Efectivo ni Transferencia activos en Configuración.', 'warn'); return; }
   const btn = document.getElementById(`bar-btn-${pid}`);
   if (!btn || btn.dataset.printing) return;
 
@@ -117,8 +146,8 @@ Pages.bar._imprimir = async function(pid) {
   const orig = btn.querySelector('.bar-btn-name').textContent;
 
   try {
-    await API.post('/api/bar/imprimir', { producto_id: pid });
-    btn.querySelector('.bar-btn-name').textContent = '✓ Impreso';
+    await API.post('/api/bar/imprimir', { producto_id: pid, medio_pago: medio });
+    btn.querySelector('.bar-btn-name').textContent = `✓ ${UI.medioNombre(medio)}`;
     setTimeout(() => {
       btn.querySelector('.bar-btn-name').textContent = orig;
       btn.classList.remove('printing');

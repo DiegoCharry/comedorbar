@@ -177,13 +177,14 @@ Pages.caja = async function() {
             </div>
             <div class="table-wrap">
               <table>
-                <thead><tr><th>Hora</th><th>Producto</th><th>Operario</th><th style="text-align:right">Precio</th></tr></thead>
+                <thead><tr><th>Hora</th><th>Producto</th><th>Medio</th><th>Operario</th><th style="text-align:right">Precio</th></tr></thead>
                 <tbody>
                   ${barVentas.length === 0
-                    ? '<tr><td colspan="4" style="text-align:center;color:var(--text3);padding:24px">Sin ventas de bar</td></tr>'
+                    ? '<tr><td colspan="5" style="text-align:center;color:var(--text3);padding:24px">Sin ventas de bar</td></tr>'
                     : barVentas.map(v => `<tr>
                         <td class="text-muted">${UI.fmtTime(v.created_at)}</td>
                         <td>${v.producto_nombre}</td>
+                        <td style="font-size:11px">${UI.medioNombre(v.medio || 'efectivo')}</td>
                         <td class="text-muted" style="font-size:11px">${v.usuario_nombre || '—'}</td>
                         <td class="font-mono" style="color:var(--blue);font-weight:700;text-align:right">${UI.money(v.precio, sym)}</td>
                       </tr>`).join('')}
@@ -391,6 +392,8 @@ Pages.caja._cargarPrevio = async function(sym) {
         <input class="form-control font-mono" id="cc-sis-${m}" readonly tabindex="-1" style="opacity:.8" value="${UI.money(p.cobrado[m], sym)}">
         ${m === 'transferencia' && p.qr_como_transferencia > 0
           ? `<div style="font-size:11px;color:var(--text3);margin-top:3px">Incluye ${UI.money(p.qr_como_transferencia, sym)} de cobros QR anteriores.</div>` : ''}
+        ${(p.barra || {})[m] > 0
+          ? `<div style="font-size:11px;color:var(--text3);margin-top:3px">Incluye ${UI.money(p.barra[m], sym)} de barra.</div>` : ''}
       </div>`).join('');
   } catch(e) { box.textContent = e.message; }
 };
@@ -471,7 +474,8 @@ Pages.caja._confirmarDiferencia = function(r) {
              ${falt ? `En la caja hay ${monto} MENOS de lo esperado.` : `En la caja hay ${monto} MÁS de lo esperado.`}</p>
            <table style="width:100%;font-size:13px">
              ${fila('Fondo inicial', UI.money(c.fondo_inicial, sym))}
-             ${fila('+ Efectivo cobrado (mesas y delivery)', UI.money((c.cobrado || {}).efectivo, sym))}
+             ${fila('+ Efectivo cobrado (mesas y delivery)', UI.money(((c.cobrado || {}).efectivo || 0) - ((c.barra || {}).efectivo || 0), sym))}
+             ${fila('+ Barra cobrada en efectivo', UI.money((c.barra || {}).efectivo, sym))}
              ${fila('= Efectivo esperado', UI.money(c.efectivo_esperado, sym), true)}
              ${fila('Efectivo contado', UI.money(r.efectivo_contado, sym), true)}
            </table>
