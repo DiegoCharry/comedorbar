@@ -3748,8 +3748,29 @@ def set_config():
         d["medios_pago"] = ",".join(medios)
         if medios != antes:
             log_action("Formas de pago activas", ", ".join(_MEDIO_NOMBRE[m] for m in medios))
+    corte_log = None
+    if "jornada_corte" in d:
+        # HORA DE CORTE: cambia a que jornada pertenece cada venta. No se cambia con un
+        # turno abierto (su ventana y la de su cierre se moverian a mitad del turno).
+        v = str(d["jornada_corte"] or "").strip()
+        try:
+            hh, mm = (int(x) for x in v.split(":"))
+            assert len(v) == 5 and 0 <= hh < 24 and 0 <= mm < 60
+        except Exception:
+            return jsonify({"error": "Hora de corte inválida: usá HH:MM (por ejemplo 08:00)"}), 400
+        actual = str(_jornada_corte())[:-3].zfill(5)
+        if v != actual:
+            _auto_cierre("al cambiar la hora de corte")     # un turno ya vencido se cierra antes
+            ap, c = _turno_actual()
+            if ap and not c:
+                return jsonify({"error": f"No se puede cambiar la hora de corte ({actual}) con un turno abierto: "
+                                         f"cerrá la caja y cambiala antes de abrir el turno siguiente."}), 409
+            corte_log = f"{actual} → {v}"
+        d["jornada_corte"] = v
     for k, v in d.items():
         q("INSERT OR REPLACE INTO config (clave,valor) VALUES (?,?)", (k, v))
+    if corte_log:
+        log_action("Cambió la hora de corte", f"{corte_log} (vale para todas las jornadas, también las anteriores)")
     return jsonify({"ok":True})
 
 @app.get("/api/local-ip")
