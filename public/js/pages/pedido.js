@@ -133,6 +133,8 @@ Pages.pedido = async function(mesaId, ordenId) {
           </div>
           ${Pages.pedido._puedeCancelar(ord) ? `<button class="btn btn-ghost btn-sm" id="btn-cancelar-mesa" style="color:var(--red);margin-top:8px;width:100%"
               onclick="Pages.pedido.cancelarMesa(${ord.id})">Cancelar mesa</button>` : ''}
+          ${Pages.pedido._puedeLiberar(ord) ? `<button class="btn btn-ghost btn-sm" id="btn-liberar-mesa" style="margin-top:8px;width:100%"
+              onclick="Pages.pedido.liberarMesa(${ord.id})">Liberar mesa</button>` : ''}
         </div>
       </div>`;
     }
@@ -156,6 +158,20 @@ Pages.pedido = async function(mesaId, ordenId) {
 Pages.pedido._puedeCancelar = function(ord) {
   const rol = (App.user() || {}).rol;
   return !!ord && ['caja', 'admin', 'owner'].includes(rol) && (ord.items || []).some(i => (i.cantidad || 0) > 0);
+};
+
+/* Liberar mesa: abierta y SIN productos (abierta por error). Cualquier usuario, un
+   toque, sin motivo; el servidor valida que no tenga productos. */
+Pages.pedido._puedeLiberar = function(ord) {
+  return !!ord && ord.estado !== 'pagada' && !(ord.items || []).some(i => (i.cantidad || 0) > 0);
+};
+
+Pages.pedido.liberarMesa = async function(ordenId) {
+  try {
+    await API.post(`/api/ordenes/${ordenId}/liberar`, {});
+    UI.toast('Mesa liberada', 'success');
+    App.navigate('mesas');
+  } catch(e) { UI.toast(e.message, 'error'); }
 };
 
 Pages.pedido.cancelarMesa = function(ordenId) {
