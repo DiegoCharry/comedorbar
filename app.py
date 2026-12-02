@@ -1144,6 +1144,29 @@ def anular_orden(oid):
                              f"abierta {str(o['abierta_at'])[8:10]}/{str(o['abierta_at'])[5:7]} {str(o['abierta_at'])[11:16]} — motivo: {motivo}")
     return jsonify({"ok": True})
 
+@app.post("/api/ordenes/<int:oid>/liberar")
+@auth_required
+def liberar_mesa(oid):
+    """Libera una mesa ABIERTA SIN productos (abierta por error): cualquier usuario, sin
+    motivo. El servidor valida que no tenga productos (si tiene: 409, se cancela con
+    motivo). Queda cancelada SIN motivo (no es una venta anulada: no cuenta en "Mesas
+    anuladas") y en el log como "Liberó mesa" con usuario y hora."""
+    o = row_to_dict(qone("SELECT o.*, m.nombre AS mesa FROM ordenes o JOIN mesas m ON m.id=o.mesa_id WHERE o.id=?", (oid,)))
+    if not o:
+        return jsonify({"error": "Orden no encontrada"}), 404
+    if o["estado"] == "pagada":
+        return jsonify({"error": _MSG_COBRADA_NO_SE_CANCELA}), 409
+    if o["estado"] != "abierta":
+        return jsonify({"error": "La mesa ya está liberada o cancelada"}), 409
+    if qone("SELECT 1 FROM orden_items WHERE orden_id=? AND cantidad>0 LIMIT 1", (oid,)):
+        return jsonify({"error": "La mesa tiene productos: no se libera. Cobrala o cancelala con motivo."}), 409
+    q("DELETE FROM orden_items WHERE orden_id=? AND cantidad<=0", (oid,))
+    q("UPDATE ordenes SET estado='cancelada', cerrada_at=?, anulada_por=? WHERE id=? AND estado='abierta'",
+      (_ahora().isoformat(), g.user.get("nombre", ""), oid))
+    log_action("Liberó mesa", f"{o['mesa']} — orden #{oid}, sin productos, "
+                              f"abierta {str(o['abierta_at'])[8:10]}/{str(o['abierta_at'])[5:7]} {str(o['abierta_at'])[11:16]}")
+    return jsonify({"ok": True})
+
 def _recalc(oid):
     row = qone("SELECT COALESCE(SUM(cantidad*precio_snapshot),0) AS s FROM orden_items WHERE orden_id=?", (oid,))
     s   = row["s"] if row else 0
