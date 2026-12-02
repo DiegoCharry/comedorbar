@@ -131,6 +131,8 @@ Pages.pedido = async function(mesaId, ordenId) {
             <button class="btn btn-ghost" onclick="Pages.pedido.imprimirPreTicket(${ord.id})">${UI.icons.print} Pre-Ticket</button>
             <button class="btn btn-primary" onclick="Pages.pedido.cobrar(${ord.id})">${UI.icons.cash} Cobrar</button>
           </div>
+          ${Pages.pedido._puedeCancelar(ord) ? `<button class="btn btn-ghost btn-sm" id="btn-cancelar-mesa" style="color:var(--red);margin-top:8px;width:100%"
+              onclick="Pages.pedido.cancelarMesa(${ord.id})">Cancelar mesa</button>` : ''}
         </div>
       </div>`;
     }
@@ -145,6 +147,41 @@ Pages.pedido = async function(mesaId, ordenId) {
     content.innerHTML = `<div class="empty-state"><p class="text-red">${e.message}</p></div>`;
     UI.toast(e.message, 'error');
   }
+};
+
+/* ── Cancelar mesa (abierta con consumo, motivo obligatorio) ───────────────
+   Solo caja/admin/owner (los mismos que pueden anular) y solo si la mesa tiene
+   productos: una mesa vacia se sigue liberando como hasta ahora. Usa el mismo
+   endpoint que "Anular con motivo" del cierre de caja. */
+Pages.pedido._puedeCancelar = function(ord) {
+  const rol = (App.user() || {}).rol;
+  return !!ord && ['caja', 'admin', 'owner'].includes(rol) && (ord.items || []).some(i => (i.cantidad || 0) > 0);
+};
+
+Pages.pedido.cancelarMesa = function(ordenId) {
+  const sym = App.config().moneda || '$';
+  const ord = Pages.pedido._orden || {};
+  UI.modal({
+    title: 'Cancelar mesa', size: 'modal-sm',
+    body: `<p style="color:var(--text2);margin-bottom:10px">La mesa se cierra <b>sin cobrar</b> (${UI.money(ord.total || 0, sym)}):
+             no cuenta en las ventas, queda registrada con el motivo y el dueño la ve en "Mesas anuladas".</p>
+           <div class="form-group"><label>Motivo *</label><input class="form-control" id="cm-motivo" maxlength="300"
+             placeholder="Ej.: se fueron sin pagar, mesa cargada por error"></div>`,
+    footer: `<button class="btn btn-ghost" onclick="UI.closeModal(this)">Volver</button>
+             <button class="btn btn-danger" onclick="Pages.pedido._confirmarCancelar(${ordenId})">Cancelar mesa</button>`
+  });
+  setTimeout(() => document.getElementById('cm-motivo')?.focus(), 100);
+};
+
+Pages.pedido._confirmarCancelar = async function(ordenId) {
+  const motivo = String(document.getElementById('cm-motivo')?.value || '').trim();
+  if (!motivo) return UI.toast('Indicá el motivo', 'warn');
+  try {
+    await API.post(`/api/ordenes/${ordenId}/anular`, { motivo });
+    UI.closeAllModals();
+    UI.toast('Mesa cancelada', 'success');
+    App.navigate('mesas');
+  } catch(e) { UI.toast(e.message, 'error'); }
 };
 
 /* ── Agregar item ──────────────────────────────────────── */
