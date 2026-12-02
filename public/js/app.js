@@ -211,7 +211,7 @@ const App = (() => {
     const mnavMore = document.getElementById('mnav-more');
     if (mnavMore) mnavMore.classList.remove('active');
 
-    const titles = { mesas:'Mesas', reservas:'Reservas', bar:'Barra', delivery:'Delivery', caja:'Caja del Día', gastos:'Gastos', reporte:'Reporte', productos:'Productos & Menú', config:'Configuración' };
+    const titles = { mesas:'Mesas', reservas:'Reservas', bar:'Barra', delivery:'Delivery', caja:'Caja del Día', gastos:'Gastos', reporte:'Reporte', productos:'Productos & Menú', registro:'Registro de actividad', config:'Configuración' };
     document.getElementById('page-title').textContent = titles[page] || page;
     document.getElementById('header-actions').innerHTML = '';
 
@@ -224,7 +224,7 @@ const App = (() => {
     // muestren contenido si la caja fue cerrada desde otra sesión o tras un reload)
     await checkCaja();
 
-    const pages = { mesas: Pages.mesas, reservas: Pages.reservas, bar: Pages.bar, delivery: Pages.delivery, caja: Pages.caja, gastos: Pages.gastos, reporte: Pages.reporte, productos: Pages.productos, config: Pages.config };
+    const pages = { mesas: Pages.mesas, reservas: Pages.reservas, bar: Pages.bar, delivery: Pages.delivery, caja: Pages.caja, gastos: Pages.gastos, reporte: Pages.reporte, productos: Pages.productos, registro: Pages.registro, config: Pages.config };
     const render = pages[page];
     if (render) render();
     else document.getElementById('content').innerHTML = `<div class="empty-state"><div class="empty-icon">🚧</div><p>En construcción</p></div>`;
@@ -446,6 +446,7 @@ const MobileNav = {
       ] : []),
       ...(['admin','owner'].includes(rol) ? [
         { page:'productos', label:'Productos',  icon:'🛒' },
+        { page:'registro',  label:'Registro',   icon:'📜' },
         { page:'config',    label:'Config',     icon:'⚙️' },
       ] : []),
     ];
