@@ -1365,9 +1365,11 @@ def delete_gasto(gid):
 #   - Cierres viejos (version_calculo=1) no se recalculan: diferencia = (efectivo +
 #     tarjeta + transferencia) - ventas. Los nuevos (2): diferencia SOLO del efectivo.
 
-# Supuestos del EFECTIVO ESPERADO (a confirmar con Diego): se ajustan SOLO aca.
-CIERRE_BARRA_ES_EFECTIVO    = True    # la barra se cobra en efectivo
-CIERRE_GASTOS_SALEN_DE_CAJA = True    # los gastos se pagan con la plata de la caja
+# EFECTIVO ESPERADO = fondo inicial + efectivo cobrado en mesas y delivery.
+#   - Los gastos los pagan los dueños: NO salen de la caja. Se informan, no restan.
+#   - Los productos de barra van en la misma orden que la comida (sector de la
+#     categoria): ya estan en lo cobrado. Las fichas de la pantalla "Barra"
+#     (bar_ventas: sin orden y sin medio de pago) se informan, no suman.
 CIERRE_VERSION_CALCULO      = 2
 _CIERRE_NO_CONTADO = "[Efectivo no contado] "
 import threading as _threading_caja      # (el import de _threading esta mas abajo, en respaldos)
@@ -1459,9 +1461,7 @@ def _calculo_cierre(ap, ahora):
     barra  = float(qone(f"SELECT COALESCE(SUM(precio),0) FROM bar_ventas WHERE {en_w('created_at')}", w)[0] or 0)
     gastos = float(qone(f"SELECT COALESCE(SUM(monto),0)  FROM gastos     WHERE {en_w('created_at')}", w)[0] or 0)
     fondo  = float(ap.get("fondo_inicial") or 0)
-    esperado = (fondo + cobrado["efectivo"]
-                + (barra if CIERRE_BARRA_ES_EFECTIVO else 0)
-                - (gastos if CIERRE_GASTOS_SALEN_DE_CAJA else 0))
+    esperado = fondo + cobrado["efectivo"]
     activos = medios_activos()
     r2 = lambda x: round(x + 0.0, 2)
     return {
@@ -1469,8 +1469,8 @@ def _calculo_cierre(ap, ahora):
         "fondo_inicial": r2(fondo),
         "cobrado": {k: r2(v) for k, v in cobrado.items()},
         "qr_como_transferencia": r2(qr_viejo),
-        "barra": r2(barra), "gastos": r2(gastos), "total_ventas": r2(ventas),
-        "barra_es_efectivo": CIERRE_BARRA_ES_EFECTIVO, "gastos_salen_de_caja": CIERRE_GASTOS_SALEN_DE_CAJA,
+        # informativos (no entran en el esperado)
+        "gastos": r2(gastos), "fichas_barra": r2(barra), "total_ventas": r2(ventas),
         "efectivo_esperado": r2(esperado),
         # autocompletado: solo medios activos (distintos de efectivo) con cobros en la ventana
         "medios_mostrar": [m for m in MEDIOS_PAGO if m != "efectivo" and m in activos and cobrado.get(m, 0) > 0.004],

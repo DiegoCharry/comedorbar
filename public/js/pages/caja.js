@@ -431,11 +431,10 @@ Pages.caja._confirmarDiferencia = function(r) {
            <table style="width:100%;font-size:13px">
              ${fila('Fondo inicial', UI.money(c.fondo_inicial, sym))}
              ${fila('+ Efectivo cobrado (mesas y delivery)', UI.money((c.cobrado || {}).efectivo, sym))}
-             ${c.barra_es_efectivo ? fila('+ Barra', UI.money(c.barra, sym)) : ''}
-             ${c.gastos_salen_de_caja ? fila('− Gastos', UI.money(c.gastos, sym)) : ''}
              ${fila('= Efectivo esperado', UI.money(c.efectivo_esperado, sym), true)}
              ${fila('Efectivo contado', UI.money(r.efectivo_contado, sym), true)}
            </table>
+           ${c.gastos > 0 ? `<p style="color:var(--text3);font-size:12px;margin-top:8px">Gastos del turno: ${UI.money(c.gastos, sym)} (los pagan los dueños, no salen de la caja).</p>` : ''}
            <p style="color:var(--text3);font-size:12px;margin-top:10px">Ventas desde ${_fh(c.desde)} hasta ${_fh(c.hasta)}. Volvé a contar antes de confirmar.</p>`,
     footer: `<button class="btn btn-ghost" onclick="UI.closeModal(this)">Volver a contar</button>
              <button class="btn ${falt ? 'btn-danger' : 'btn-primary'}" onclick="Pages.caja._enviarCierre()">Cerrar con ${falt ? 'faltante' : 'sobrante'} de ${monto}</button>`
