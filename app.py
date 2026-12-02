@@ -298,6 +298,8 @@ def init_db():
             db.execute("ALTER TABLE ordenes ADD COLUMN forma_pago2 TEXT DEFAULT ''")
         if 'monto_pago2' not in cols:
             db.execute("ALTER TABLE ordenes ADD COLUMN monto_pago2 REAL DEFAULT 0")
+        if 'pago_modificado_at' not in cols:      # "Editar pago": ultima modificacion
+            db.execute("ALTER TABLE ordenes ADD COLUMN pago_modificado_at TEXT")
         db.commit()
     except Exception:
         pass
@@ -911,6 +913,7 @@ def set_referencia(oid):
 @app.post("/api/ordenes/<int:oid>/item")
 @auth_required
 def add_item(oid):
+    if _orden_cerrada(oid): return jsonify({"error": _MSG_JORNADA_CERRADA}), 409
     d    = request.json or {}
     prod = row_to_dict(qone("SELECT * FROM productos WHERE id=? AND activo=1", (d["producto_id"],)))
     if not prod: return jsonify({"error":"Producto no encontrado"}), 404
@@ -933,6 +936,7 @@ def update_item(item_id):
     d    = request.json or {}
     item = row_to_dict(qone("SELECT * FROM orden_items WHERE id=?", (item_id,)))
     if not item: return jsonify({"error":"Item no encontrado"}), 404
+    if _orden_cerrada(item["orden_id"]): return jsonify({"error": _MSG_JORNADA_CERRADA}), 409
     nueva = max(0, item["cantidad"] + int(d.get("delta",0)))
     if nueva == 0:
         q("DELETE FROM orden_items WHERE id=?", (item_id,))
@@ -947,6 +951,7 @@ def update_item(item_id):
 def del_item(item_id):
     item = row_to_dict(qone("SELECT orden_id FROM orden_items WHERE id=?", (item_id,)))
     if not item: return jsonify({"error":"No encontrado"}), 404
+    if _orden_cerrada(item["orden_id"]): return jsonify({"error": _MSG_JORNADA_CERRADA}), 409
     q("DELETE FROM orden_items WHERE id=?", (item_id,))
     _recalc(item["orden_id"])
     return jsonify({"ok":True})
@@ -999,7 +1004,7 @@ def update_orden_pago(oid):
     if g.user["rol"] not in ("caja","admin","owner"):
         return jsonify({"error":"Sin permiso"}), 403
     d      = request.json or {}
-    orden  = row_to_dict(qone("SELECT id, forma_pago, forma_pago2 FROM ordenes WHERE id=? AND estado='pagada'", (oid,)))
+    orden  = row_to_dict(qone("SELECT id, mesa_id, total, cerrada_at, forma_pago, forma_pago2, monto_pago2 FROM ordenes WHERE id=? AND estado='pagada'", (oid,)))
     if not orden: return jsonify({"error":"Orden no encontrada"}), 404
     fp1 = d.get("forma_pago") or medios_activos()[0]
     fp2 = d.get("forma_pago2") or ""
@@ -1010,15 +1015,23 @@ def update_orden_pago(oid):
     err = (_medio_rechazado(fp1, fp1 if str(fp1).lower() in ya else None) or
            (_medio_rechazado(fp2, fp2 if str(fp2).lower() in ya else None) if fp2 and mp2 > 0 else None))
     if err: return jsonify({"error": err}), 400
-    q("UPDATE ordenes SET forma_pago=?, forma_pago2=?, monto_pago2=? WHERE id=?",
-      (fp1, fp2, mp2, oid))
-    detalle = fp1 + (f" + {fp2} ${mp2:.0f}" if fp2 and mp2 > 0 else "")
-    log_action("Modificó forma de pago", f"Orden #{oid}: {detalle}")
+    def txt(a, b, m):
+        m = float(m or 0)
+        return (a or "efectivo") + (f" + {b} {_fmt_plata(m)}" if b and m > 0 else "")
+    antes, despues = txt(orden["forma_pago"], orden["forma_pago2"], orden["monto_pago2"]), txt(fp1, fp2, mp2)
+    tarde = _jornada_cerrada(orden["cerrada_at"])
+    q("UPDATE ordenes SET forma_pago=?, forma_pago2=?, monto_pago2=?, pago_modificado_at=? WHERE id=?",
+      (fp1, fp2, mp2, _ts(_ahora()), oid))
+    mesa = row_to_dict(qone("SELECT nombre FROM mesas WHERE id=?", (orden["mesa_id"],)))
+    log_action("Modificó forma de pago",
+               f"Orden #{oid} ({mesa['nombre'] if mesa else 'mesa'}, {_fmt_plata(orden['total'] or 0)}): {antes} → {despues}"
+               + (f" — después del cierre de la jornada {jornada_de(orden['cerrada_at']).isoformat()}" if tarde else ""))
     return jsonify({"ok": True})
 
 @app.post("/api/ordenes/<int:oid>/cancelar")
 @auth_required
 def cancelar_orden(oid):
+    if _orden_cerrada(oid): return jsonify({"error": _MSG_JORNADA_CERRADA}), 409
     q("UPDATE ordenes SET estado='cancelada',cerrada_at=? WHERE id=?", (datetime.now().isoformat(), oid))
     return jsonify({"ok":True})
 
@@ -1566,6 +1579,26 @@ def _ventana_pantalla(fecha_arg=None):
     w = ventana_jornadas(j)
     return w, {"tipo": "jornada", "jornada": j, "desde": w[0], "hasta": _ts(fin_jornada(j))}
 
+_MSG_JORNADA_CERRADA = "Jornada cerrada: reabrí la caja para modificar"
+
+def _jornada_cerrada(ts):
+    """True si la jornada de ese instante ya no admite cambios en sus ventas: tiene un
+    cierre vigente o ya paso su corte."""
+    if not ts:
+        return False
+    j = jornada_de(ts).isoformat()
+    return j < jornada_de(_ahora()).isoformat() or _cierre_vigente(j) is not None
+
+def _orden_cerrada(oid):
+    """Orden pagada de una jornada cerrada (no se le agregan ni quitan productos)."""
+    o = qone("SELECT estado, cerrada_at FROM ordenes WHERE id=?", (oid,))
+    return bool(o) and o["estado"] == "pagada" and _jornada_cerrada(o["cerrada_at"])
+
+def _delivery_cerrado(pid):
+    """Delivery entregado de una jornada cerrada (no se modifica ni se borra)."""
+    p = qone("SELECT estado, entregado_at FROM pedidos_delivery WHERE id=?", (pid,))
+    return bool(p) and p["estado"] == "entregado" and _jornada_cerrada(p["entregado_at"])
+
 def _medio_cierre(m):
     """Medio con el que se cuenta un cobro en el cierre ('qr' viejo -> transferencia)."""
     m = (m or "efectivo").strip().lower()
@@ -1694,6 +1727,7 @@ def create_delivery():
 @app.put("/api/delivery/<int:pid>")
 @auth_required
 def update_delivery(pid):
+    if _delivery_cerrado(pid): return jsonify({"error": _MSG_JORNADA_CERRADA}), 409
     d = request.json or {}
     d["forma_pago"] = d.get("forma_pago") or medios_activos()[0]
     err = _medio_rechazado(d["forma_pago"])
@@ -1706,6 +1740,7 @@ def update_delivery(pid):
 @app.delete("/api/delivery/<int:pid>")
 @auth_required
 def delete_delivery(pid):
+    if _delivery_cerrado(pid): return jsonify({"error": _MSG_JORNADA_CERRADA}), 409
     q("DELETE FROM pedido_delivery_items WHERE pedido_id=?", (pid,))
     q("DELETE FROM pedidos_delivery WHERE id=?", (pid,))
     return jsonify({"ok": True})
@@ -1713,6 +1748,7 @@ def delete_delivery(pid):
 @app.post("/api/delivery/<int:pid>/item")
 @auth_required
 def add_delivery_item(pid):
+    if _delivery_cerrado(pid): return jsonify({"error": _MSG_JORNADA_CERRADA}), 409
     d = request.json or {}
     prod_id = d.get("producto_id")
     if prod_id:
@@ -1732,6 +1768,7 @@ def update_delivery_item(iid):
     d    = request.json or {}
     item = row_to_dict(qone("SELECT * FROM pedido_delivery_items WHERE id=?", (iid,)))
     if not item: return jsonify({"error":"Item no encontrado"}), 404
+    if _delivery_cerrado(item["pedido_id"]): return jsonify({"error": _MSG_JORNADA_CERRADA}), 409
     new_qty = max(0, int(item["cantidad"]) + int(d.get("delta",0)))
     pid = item["pedido_id"]
     if new_qty == 0: q("DELETE FROM pedido_delivery_items WHERE id=?", (iid,))
@@ -1743,6 +1780,7 @@ def update_delivery_item(iid):
 @auth_required
 def delete_delivery_item(iid):
     item = row_to_dict(qone("SELECT * FROM pedido_delivery_items WHERE id=?", (iid,)))
+    if item and _delivery_cerrado(item["pedido_id"]): return jsonify({"error": _MSG_JORNADA_CERRADA}), 409
     if item:
         q("DELETE FROM pedido_delivery_items WHERE id=?", (iid,))
         _recalc_delivery_total(item["pedido_id"])
@@ -2083,6 +2121,11 @@ def get_cierres_historial():
         c["sub_bar"]      = float(qone(f"SELECT COALESCE(SUM(precio),0) FROM bar_ventas WHERE {_sql_en('created_at', w)}", W)[0] or 0)
         c["sub_delivery"] = float(qone(f"SELECT COALESCE(SUM(total),0) FROM pedidos_delivery WHERE estado='entregado' AND {_sql_en('entregado_at', w)}", W)[0] or 0)
         c["sub_gastos"]   = float(qone(f"SELECT COALESCE(SUM(monto),0) FROM gastos WHERE {_sql_en('created_at', w)}", W)[0] or 0)
+        # "Editar pago" de una venta de esta jornada hecho despues de este cierre
+        c["modificado_despues_cierre"] = bool(qone(
+            f"SELECT 1 FROM ordenes WHERE estado='pagada' AND {_sql_en('cerrada_at', w)} "
+            f"AND pago_modificado_at IS NOT NULL AND julianday(pago_modificado_at) > julianday(?) LIMIT 1",
+            W + (c["created_at"],)))
     return jsonify(cierres)
 
 @app.get("/api/reporte")
@@ -3994,15 +4037,22 @@ def print_reporte():
     if rango:
         cierres_r = rows_to_list(q("""
             SELECT cc.fecha, cc.total_ventas, cc.total_gastos, cc.diferencia, cc.reabierta, cc.version_calculo,
-                   cc.efectivo_no_contado
+                   cc.efectivo_no_contado, cc.created_at
             FROM cierres_caja cc WHERE cc.fecha BETWEEN ? AND ? ORDER BY cc.fecha DESC, cc.id DESC
         """, (desde, hasta)))
         for c in cierres_r:
             c["veces_reabierto"] = 0 if c["reabierta"] else _veces_reabierto(c["fecha"])
+            wj = ventana_jornadas(c["fecha"])
+            c["_mod"] = bool(qone(
+                f"SELECT 1 FROM ordenes WHERE estado='pagada' AND {_sql_en('cerrada_at', wj)} "
+                f"AND pago_modificado_at IS NOT NULL AND julianday(pago_modificado_at) > julianday(?) LIMIT 1",
+                _sql_args(wj) + (c["created_at"],)))
             n = c["veces_reabierto"]
             c["_etq"] = ("<br><small>Reemplazado</small>" if c["reabierta"] else
                          f"<br><small>Reabierto {n} {'vez' if n == 1 else 'veces'}</small>" if n else "")
             c["_estilo"] = " style='color:#888'" if c["reabierta"] else ""
+            if c["_mod"]:
+                c["_etq"] += "<br><small>Pago modificado después del cierre</small>"
         if cierres_r:
             filas_h = "".join(
                 f"<tr{c['_estilo']}><td>{c['fecha']}{c['_etq']}</td><td class='r'>{fmt(c['total_ventas'])}</td>"
