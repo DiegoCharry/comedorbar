@@ -242,16 +242,16 @@ Pages.pedido.cobrar = function(ordenId) {
   const sym = App.config().moneda || '$';
   const ord = Pages.pedido._orden;
   if (!ord) return;
+  // Solo las formas de pago activas en Configuración; la primera queda elegida.
+  const medios = UI.mediosActivos();
+  const tabs   = medios.map((m, i) =>
+    `<div class="pago-tab${i === 0 ? ' active' : ''}" data-pago="${m}" onclick="selectPago(this)">${UI.medioNombre(m)}</div>`).join('');
+  const opts2  = medios.map((m, i) => `<option value="${m}"${i === 1 ? ' selected' : ''}>${UI.medioNombre(m)}</option>`).join('');
 
   UI.modal({
     title: 'Cobrar Mesa', size: 'modal-md',
     body: `
-      <div class="pago-tabs">
-        <div class="pago-tab active" data-pago="efectivo" onclick="selectPago(this)">Efectivo</div>
-        <div class="pago-tab" data-pago="tarjeta" onclick="selectPago(this)">Tarjeta</div>
-        <div class="pago-tab" data-pago="transferencia" onclick="selectPago(this)">Transferencia</div>
-        <div class="pago-tab" data-pago="qr" onclick="selectPago(this)">QR</div>
-      </div>
+      <div class="pago-tabs">${tabs}</div>
       <div id="cobro-detalle">
         <div class="form-group"><label>Total a cobrar</label>
           <div style="font-size:32px;font-weight:700;color:var(--amber);font-family:var(--mono)">${UI.money(ord.total, sym)}</div>
@@ -265,19 +265,14 @@ Pages.pedido.cobrar = function(ordenId) {
         </div>
         <div id="cobro-total-final" style="font-size:13px;color:var(--text2)"></div>
       </div>
-      <div style="display:flex;align-items:center;gap:8px;margin:12px 0 8px">
+      <div style="display:${medios.length >= 2 ? 'flex' : 'none'};align-items:center;gap:8px;margin:12px 0 8px">
         <input type="checkbox" id="cobro-split" onchange="toggleSplit(this.checked,${ord.total})">
         <label for="cobro-split" style="margin:0;cursor:pointer;color:var(--text2);font-size:14px">Pago dividido (dos métodos)</label>
       </div>
       <div id="cobro-split-row" style="display:none;background:var(--bg3);padding:12px;border-radius:var(--radius);gap:10px;flex-direction:column">
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
           <div class="form-group" style="margin:0"><label style="font-size:12px">Método 2</label>
-            <select class="form-control" id="cobro-m2">
-              <option value="tarjeta">Tarjeta</option>
-              <option value="transferencia">Transferencia</option>
-              <option value="qr">QR</option>
-              <option value="efectivo">Efectivo</option>
-            </select>
+            <select class="form-control" id="cobro-m2">${opts2}</select>
           </div>
           <div class="form-group" style="margin:0"><label style="font-size:12px">Monto método 2</label>
             <input class="form-control font-mono" type="number" step="0.01" id="cobro-mm2" placeholder="0.00"
@@ -341,7 +336,7 @@ window.calcDesc = function() {
 };
 
 Pages.pedido._confirmarCobro = async function(ordenId) {
-  const formaPago = document.querySelector('.pago-tab.active')?.dataset.pago || 'efectivo';
+  const formaPago = document.querySelector('.pago-tab.active')?.dataset.pago || UI.mediosActivos()[0];
   const descuento = parseFloat(document.getElementById('cobro-desc').value) || 0;
   const obs       = document.getElementById('cobro-obs').value;
   const split     = document.getElementById('cobro-split')?.checked;
@@ -353,6 +348,7 @@ Pages.pedido._confirmarCobro = async function(ordenId) {
     const ord = Pages.pedido._orden;
     const totalFinal = Math.max(0, (ord?.total || 0) - descuento);
     if (mp2 >= totalFinal) { UI.toast('El segundo monto debe ser menor al total', 'error'); return; }
+    if (fp2 === formaPago) { UI.toast('Los dos métodos deben ser diferentes', 'error'); return; }
   }
   try {
     await API.post(`/api/ordenes/${ordenId}/cobrar`, { descuento, forma_pago: formaPago, forma_pago2: fp2, monto_pago2: mp2, observaciones: obs });

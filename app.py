@@ -959,8 +959,13 @@ def cobrar(oid):
     desc  = float(d.get("descuento",0) or 0)
     total = max(0, float(orden["subtotal"]) - desc)
     now   = datetime.now().isoformat()
+    fp1 = d.get("forma_pago") or medios_activos()[0]
+    fp2 = d.get("forma_pago2") or ""
+    mp2 = float(d.get("monto_pago2",0) or 0)
+    err = _medio_rechazado(fp1) or (_medio_rechazado(fp2) if fp2 and mp2 > 0 else None)
+    if err: return jsonify({"error": err}), 400
     q("UPDATE ordenes SET estado='pagada',cerrada_at=?,descuento=?,total=?,forma_pago=?,forma_pago2=?,monto_pago2=?,observaciones=? WHERE id=?",
-      (now, desc, total, d.get("forma_pago","efectivo"), d.get("forma_pago2",""), float(d.get("monto_pago2",0) or 0), d.get("observaciones",""), oid))
+      (now, desc, total, fp1, fp2, mp2, d.get("observaciones",""), oid))
     mesa = row_to_dict(qone("SELECT nombre FROM mesas WHERE id=?", (orden["mesa_id"],)))
     sym  = get_config_dict().get("moneda","$")
     log_action("Cobró mesa", f"{mesa['nombre'] if mesa else 'Mesa'} — {sym}{int(total):,}".replace(",","."))
@@ -972,11 +977,17 @@ def update_orden_pago(oid):
     if g.user["rol"] not in ("caja","admin","owner"):
         return jsonify({"error":"Sin permiso"}), 403
     d      = request.json or {}
-    orden  = row_to_dict(qone("SELECT id FROM ordenes WHERE id=? AND estado='pagada'", (oid,)))
+    orden  = row_to_dict(qone("SELECT id, forma_pago, forma_pago2 FROM ordenes WHERE id=? AND estado='pagada'", (oid,)))
     if not orden: return jsonify({"error":"Orden no encontrada"}), 404
-    fp1 = d.get("forma_pago","efectivo")
-    fp2 = d.get("forma_pago2","")
+    fp1 = d.get("forma_pago") or medios_activos()[0]
+    fp2 = d.get("forma_pago2") or ""
     mp2 = float(d.get("monto_pago2", 0) or 0)
+    # Un medio desactivado se acepta solo si es uno que la orden ya tenia: corregir
+    # un pago viejo (o su monto) no obliga a cambiar el medio.
+    ya = {str(orden.get("forma_pago") or "").lower(), str(orden.get("forma_pago2") or "").lower()} - {""}
+    err = (_medio_rechazado(fp1, fp1 if str(fp1).lower() in ya else None) or
+           (_medio_rechazado(fp2, fp2 if str(fp2).lower() in ya else None) if fp2 and mp2 > 0 else None))
+    if err: return jsonify({"error": err}), 400
     q("UPDATE ordenes SET forma_pago=?, forma_pago2=?, monto_pago2=? WHERE id=?",
       (fp1, fp2, mp2, oid))
     detalle = fp1 + (f" + {fp2} ${mp2:.0f}" if fp2 and mp2 > 0 else "")
@@ -1385,10 +1396,13 @@ def create_delivery():
     d = request.json or {}
     if not d.get("nombre"):       return jsonify({"error":"Nombre requerido"}), 400
     if not d.get("hora_entrega"): return jsonify({"error":"Hora de entrega requerida"}), 400
+    d["forma_pago"] = d.get("forma_pago") or medios_activos()[0]
+    err = _medio_rechazado(d["forma_pago"])
+    if err: return jsonify({"error": err}), 400
     uid = insert(
         "INSERT INTO pedidos_delivery (nombre,telefono,direccion,forma_pago,hora_entrega,observaciones,usuario_nombre) VALUES (?,?,?,?,?,?,?)",
         (d["nombre"], d.get("telefono",""), d.get("direccion",""),
-         d.get("forma_pago","efectivo"), d["hora_entrega"],
+         d["forma_pago"], d["hora_entrega"],
          d.get("observaciones",""), g.user.get("nombre","")))
     # Items opcionales al crear
     for it in d.get("items", []):
@@ -1409,9 +1423,12 @@ def create_delivery():
 @auth_required
 def update_delivery(pid):
     d = request.json or {}
+    d["forma_pago"] = d.get("forma_pago") or medios_activos()[0]
+    err = _medio_rechazado(d["forma_pago"])
+    if err: return jsonify({"error": err}), 400
     q("UPDATE pedidos_delivery SET nombre=?,telefono=?,direccion=?,forma_pago=?,hora_entrega=?,observaciones=? WHERE id=?",
       (d.get("nombre",""), d.get("telefono",""), d.get("direccion",""),
-       d.get("forma_pago","efectivo"), d.get("hora_entrega",""), d.get("observaciones",""), pid))
+       d["forma_pago"], d.get("hora_entrega",""), d.get("observaciones",""), pid))
     return jsonify({"ok": True})
 
 @app.delete("/api/delivery/<int:pid>")
@@ -1562,6 +1579,8 @@ def entregar_delivery(pid):
     pedido = row_to_dict(qone("SELECT * FROM pedidos_delivery WHERE id=?", (pid,)))
     if not pedido: return jsonify({"error":"Pedido no encontrado"}), 404
     if pedido.get("estado") == "entregado": return jsonify({"error":"Ya fue entregado"}), 400
+    err = _medio_rechazado(pedido.get("forma_pago") or "efectivo")
+    if err: return jsonify({"error": err + ". Editá el pedido y elegí otra forma de pago."}), 400
     q("UPDATE pedidos_delivery SET estado='entregado', entregado_at=? WHERE id=?",
       (datetime.now().isoformat(), pid))
     log_action("Delivery entregado", f"#{pid} {pedido['nombre']} — {pedido['total']}")
@@ -2957,18 +2976,64 @@ def backup_ahora_api():
     log_action("Respaldo manual de la base", "")
     return jsonify({"ok": True, "iniciado": True})
 
+# ─── MEDIOS DE PAGO ACTIVABLES ────────────────────────────────────────────────
+# config.medios_pago = lista separada por comas de los medios activos. Si la clave
+# no existe (instalaciones anteriores) estan los cuatro activos. Desactivar un medio
+# no borra ni cambia nada de la base: solo impide cobrar con el.
+MEDIOS_PAGO = ("efectivo", "tarjeta", "transferencia", "qr")
+_MEDIO_NOMBRE = {"efectivo": "Efectivo", "tarjeta": "Tarjeta", "transferencia": "Transferencia", "qr": "QR"}
+
+def _parse_medios(valor):
+    elegidos = {x.strip().lower() for x in str(valor or "").split(",") if x.strip()}
+    return [m for m in MEDIOS_PAGO if m in elegidos]
+
+def medios_activos():
+    row = qone("SELECT valor FROM config WHERE clave='medios_pago'")
+    if row is None:
+        return list(MEDIOS_PAGO)
+    return _parse_medios(row["valor"]) or list(MEDIOS_PAGO)   # guardado vacio/roto: no bloquear la caja
+
+def _medio_rechazado(medio, permitido_extra=None):
+    """None si se puede usar el medio; si no, el mensaje de error (para un 400).
+    permitido_extra: valor ya guardado que se acepta sin cambios (editar un pago viejo)."""
+    m = str(medio or "").strip().lower()
+    if m and permitido_extra and m == str(permitido_extra).strip().lower():
+        return None
+    if m not in MEDIOS_PAGO:
+        return f"Forma de pago desconocida: '{medio}'"
+    if m not in medios_activos():
+        return f"La forma de pago {_MEDIO_NOMBRE[m]} está desactivada en Configuración"
+    return None
+
 # ─── CONFIG ───────────────────────────────────────────────────────────────────
 @app.get("/api/config")
 @auth_required
 def get_config():
     rows = q("SELECT clave,valor FROM config")
-    return jsonify({r["clave"]: r["valor"] for r in rows})
+    cfg = {r["clave"]: r["valor"] for r in rows}
+    cfg["medios_pago"] = ",".join(medios_activos())     # siempre presente y normalizado
+    return jsonify(cfg)
 
 @app.put("/api/config")
 @auth_required
 def set_config():
     if g.user["rol"] not in ("admin","owner"): return jsonify({"error":"Sin permiso"}), 403
-    for k, v in (request.json or {}).items():
+    d = dict(request.json or {})
+    if "medios_pago" in d:
+        v = d["medios_pago"]
+        lista = [str(x) for x in v] if isinstance(v, list) else str(v or "").split(",")
+        lista = [x.strip().lower() for x in lista if x.strip()]
+        malos = [x for x in lista if x not in MEDIOS_PAGO]
+        if malos:
+            return jsonify({"error": f"Forma de pago desconocida: {', '.join(malos)}"}), 400
+        medios = _parse_medios(",".join(lista))
+        if not medios:
+            return jsonify({"error": "Tiene que quedar al menos una forma de pago activa"}), 400
+        antes = medios_activos()
+        d["medios_pago"] = ",".join(medios)
+        if medios != antes:
+            log_action("Formas de pago activas", ", ".join(_MEDIO_NOMBRE[m] for m in medios))
+    for k, v in d.items():
         q("INSERT OR REPLACE INTO config (clave,valor) VALUES (?,?)", (k, v))
     return jsonify({"ok":True})
 

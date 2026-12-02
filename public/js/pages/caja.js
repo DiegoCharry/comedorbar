@@ -16,6 +16,9 @@ Pages.caja = async function() {
 
     const ppMap = {};
     for (const pp of (res.por_forma_pago || [])) ppMap[pp.forma_pago] = pp.total;
+    // Campo del cierre visible si la forma de pago está activa o si hoy hubo cobros con ella
+    const _activos = UI.mediosActivos();
+    const verCampo = m => _activos.includes(m) || parseFloat(ppMap[m] || 0) > 0;
 
     const totalBar      = barVentas.reduce((s, v) => s + parseFloat(v.precio || 0), 0);
     const totalMesas    = (res.detalle || []).reduce((s, d) => s + parseFloat(d.total || 0), 0);
@@ -192,13 +195,13 @@ Pages.caja = async function() {
         <!-- Cierre -->
         <div class="card caja-sticky" style="position:sticky;top:14px">
           <div class="card-header"><div class="card-title">Cierre de Caja</div></div>
-          <div class="form-group"><label>Efectivo contado</label>
+          <div class="form-group" style="${verCampo('efectivo') ? '' : 'display:none'}"><label>Efectivo contado</label>
             <input class="form-control" id="cc-ef" type="number" step="0.01" placeholder="0.00">
           </div>
-          <div class="form-group"><label>Tarjeta</label>
+          <div class="form-group" style="${verCampo('tarjeta') ? '' : 'display:none'}"><label>Tarjeta</label>
             <input class="form-control" id="cc-tar" type="number" step="0.01" placeholder="0.00">
           </div>
-          <div class="form-group"><label>Transferencia</label>
+          <div class="form-group" style="${verCampo('transferencia') ? '' : 'display:none'}"><label>Transferencia</label>
             <input class="form-control" id="cc-tra" type="number" step="0.01" placeholder="0.00">
           </div>
           <div class="form-group"><label>Observaciones</label>
@@ -223,10 +226,12 @@ Pages.caja._editPago = function(id, sym) {
   const split0 = !!(d.forma_pago2 && parseFloat(d.monto_pago2 || 0) > 0);
   const m2_0   = parseFloat(d.monto_pago2 || 0);
   const m1_0   = d.total - m2_0;
-  const metodos = ['efectivo','tarjeta','transferencia','qr'];
-  const opts = (sel) => metodos.map(m =>
-    `<option value="${m}"${m===sel?' selected':''}>${m.charAt(0).toUpperCase()+m.slice(1)}</option>`
-  ).join('');
+  // Formas de pago activas + las que esta orden ya tenía (aunque hoy estén desactivadas)
+  const yaTenia = [d.forma_pago, split0 ? d.forma_pago2 : ''].filter(Boolean);
+  const opts = (sel) => UI.mediosOptions(sel, yaTenia);
+  const activos = UI.mediosActivos();
+  const puedeDividir = split0 || activos.length + yaTenia.filter(m => !activos.includes(m)).length >= 2;
+  const m2def = d.forma_pago2 || activos.find(m => m !== (d.forma_pago || activos[0])) || activos[0];
 
   const tot = d.total;
   // valores iniciales al activar split: mitad/mitad redondeado
@@ -243,13 +248,13 @@ Pages.caja._editPago = function(id, sym) {
       <div id="ep-single" style="${split0?'display:none':''}">
         <div class="form-group">
           <label>Método de pago</label>
-          <select class="form-control" id="ep-m1">${opts(d.forma_pago||'efectivo')}</select>
+          <select class="form-control" id="ep-m1">${opts(d.forma_pago||activos[0])}</select>
         </div>
       </div>
       <div id="ep-splitrow" style="${split0?'display:flex;flex-direction:column;gap:8px':'display:none'}">
         <div class="form-group" style="margin:0">
           <label style="font-size:12px">Método 1</label>
-          <select class="form-control" id="ep-m1b">${opts(d.forma_pago||'efectivo')}</select>
+          <select class="form-control" id="ep-m1b">${opts(d.forma_pago||activos[0])}</select>
         </div>
         <div class="form-group" style="margin:0">
           <label style="font-size:12px">Monto método 1</label>
@@ -259,7 +264,7 @@ Pages.caja._editPago = function(id, sym) {
         </div>
         <div class="form-group" style="margin:0">
           <label style="font-size:12px">Método 2</label>
-          <select class="form-control" id="ep-m2">${opts(d.forma_pago2||'transferencia')}</select>
+          <select class="form-control" id="ep-m2">${opts(m2def)}</select>
         </div>
         <div class="form-group" style="margin:0">
           <label style="font-size:12px">Monto método 2</label>
@@ -269,7 +274,7 @@ Pages.caja._editPago = function(id, sym) {
         </div>
         <div id="ep-resto" style="font-size:11px;color:var(--text3);text-align:right;min-height:14px"></div>
       </div>
-      <div style="display:flex;align-items:center;gap:8px;margin-top:14px">
+      <div style="display:${puedeDividir ? 'flex' : 'none'};align-items:center;gap:8px;margin-top:14px">
         <input type="checkbox" id="ep-chk" ${split0?'checked':''}
           onchange="(function(on){
             document.getElementById('ep-single').style.display=on?'none':'';
@@ -328,9 +333,11 @@ Pages.caja._reabrir = function(cid) {
 };
 
 Pages.caja._cerrar = async function() {
-  const ef  = parseFloat(document.getElementById('cc-ef').value)  || 0;
-  const tar = parseFloat(document.getElementById('cc-tar').value) || 0;
-  const tra = parseFloat(document.getElementById('cc-tra').value) || 0;
+  const _val = id => { const el = document.getElementById(id);
+    return (el && el.closest('.form-group').style.display !== 'none') ? (parseFloat(el.value) || 0) : 0; };
+  const ef  = _val('cc-ef');
+  const tar = _val('cc-tar');
+  const tra = _val('cc-tra');
   const obs = document.getElementById('cc-obs').value;
   const sym = App.config().moneda || '$';
 

@@ -58,6 +58,30 @@ const UI = {
     ov.querySelector('#_confirm_btn').onclick = () => { this.closeModal(ov); action(); };
   },
 
+  /* ── Formas de pago activas (Configuración) ─────── */
+  MEDIOS: ['efectivo', 'tarjeta', 'transferencia', 'qr'],
+  medioNombre(m) {
+    return { efectivo: 'Efectivo', tarjeta: 'Tarjeta', transferencia: 'Transferencia', qr: 'QR' }[m]
+      || (m ? m.charAt(0).toUpperCase() + m.slice(1) : '—');
+  },
+  /* Activos en el orden fijo de MEDIOS. Sin la clave (servidor viejo): los cuatro. */
+  mediosActivos() {
+    const v = (typeof App !== 'undefined' && App.config && App.config().medios_pago);
+    if (!v) return this.MEDIOS.slice();
+    const set = new Set(String(v).split(',').map(x => x.trim().toLowerCase()));
+    const act = this.MEDIOS.filter(m => set.has(m));
+    return act.length ? act : this.MEDIOS.slice();
+  },
+  /* <option>s de los medios activos; `extras` (medios ya guardados, aunque estén
+     desactivados) se agregan marcados como tales: editar un pago viejo sin cambiarlo. */
+  mediosOptions(sel, extras) {
+    const act = this.mediosActivos();
+    const lista = act.slice();
+    for (const x of [].concat(extras || [])) if (x && !lista.includes(x)) lista.push(x);
+    if (!lista.includes(sel)) sel = act[0];
+    return lista.map(m => `<option value="${m}"${m === sel ? ' selected' : ''}>${this.medioNombre(m)}${act.includes(m) ? '' : ' (desactivada)'}</option>`).join('');
+  },
+
   /* ── Formato moneda ─────────────────────────────── */
   money(n, sym = '$') { return `${sym}${parseFloat(n || 0).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`; },
 

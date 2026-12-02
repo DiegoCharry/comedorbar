@@ -133,11 +133,7 @@ Pages.delivery.nuevo = async function() {
             <div class="form-group" style="grid-column:1/-1"><label>Dirección y referencia</label><input class="form-control" id="dv-dir" placeholder="Av. Corrientes 1234, Piso 3 — casa blanca con rejas grises"></div>
             <div class="form-group"><label>Hora de entrega *</label><input class="form-control" id="dv-hora" type="time" value="${hh}:${mm}"></div>
             <div class="form-group"><label>Forma de pago</label>
-              <select class="form-control" id="dv-pago">
-                <option value="efectivo">Efectivo</option>
-                <option value="transferencia">Transferencia</option>
-                <option value="tarjeta">Tarjeta</option>
-              </select>
+              <select class="form-control" id="dv-pago">${UI.mediosOptions(UI.mediosActivos()[0])}</select>
             </div>
           </div>
         </div>
@@ -307,11 +303,9 @@ Pages.delivery.editar = async function(pid) {
       <div class="form-row">
         <div class="form-group"><label>Hora de entrega *</label><input class="form-control" id="dv-hora" type="time" value="${p.hora_entrega}"></div>
         <div class="form-group"><label>Forma de pago</label>
-          <select class="form-control" id="dv-pago">
-            <option value="efectivo" ${p.forma_pago==='efectivo'?'selected':''}>Efectivo</option>
-            <option value="transferencia" ${p.forma_pago==='transferencia'?'selected':''}>Transferencia</option>
-            <option value="tarjeta" ${p.forma_pago==='tarjeta'?'selected':''}>Tarjeta</option>
-          </select>
+          <select class="form-control" id="dv-pago">${UI.mediosOptions(p.forma_pago)}</select>
+          ${UI.mediosActivos().includes(p.forma_pago) ? '' :
+            `<div style="font-size:11px;color:var(--amber);margin-top:4px">${UI.medioNombre(p.forma_pago)} está desactivada: elegí otra forma de pago.</div>`}
         </div>
       </div>
       <div class="form-group"><label>Observaciones</label><input class="form-control" id="dv-obs" value="${p.observaciones||''}"></div>`,

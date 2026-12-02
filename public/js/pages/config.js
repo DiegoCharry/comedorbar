@@ -255,6 +255,27 @@ Pages.config = async function() {
       </div>
       </div>
 
+      <!-- ── Formas de pago (solo admin/owner) ──────────── -->
+      ${['admin', 'owner'].includes(App.user()?.rol) ? `
+      <div class="card mb-16">
+        ${_secHdr('medios', 'Formas de pago')}
+          <p style="font-size:13px;color:var(--text2);margin-bottom:12px;line-height:1.5">
+            Solo las formas de pago activas aparecen al cobrar. Desactivar una no borra
+            nada: los cobros anteriores con ella se siguen viendo en Caja y Reportes.
+          </p>
+          <div id="medios-pago-lista" style="display:flex;flex-wrap:wrap;gap:16px">
+            ${UI.MEDIOS.map(m => `
+              <label style="display:flex;align-items:center;gap:6px;cursor:pointer;margin:0">
+                <input type="checkbox" data-medio="${m}" ${UI.mediosActivos().includes(m) ? 'checked' : ''}
+                       onchange="Pages.config._toggleMedio(this)">
+                ${UI.medioNombre(m)}
+              </label>`).join('')}
+          </div>
+          <div style="font-size:12px;color:var(--text3);margin-top:8px">Tiene que quedar al menos una activa.</div>
+        </div>
+      </div>
+      </div>` : ''}
+
       <!-- ── Respaldos (solo admin/owner) ────────────────── -->
       ${['admin', 'owner'].includes(App.user()?.rol) ? `
       <div class="card mb-16">
@@ -424,6 +445,28 @@ Pages.config._uploadLogo = async function(tipo) {
     UI.toast('Logo actualizado');
     App.reloadConfig();
   } catch(e) { UI.toast(e.message, 'error'); }
+};
+
+/* ── Formas de pago ─────────────────────────────────────── */
+Pages.config._toggleMedio = async function(chk) {
+  const boxes   = [...document.querySelectorAll('#medios-pago-lista input[data-medio]')];
+  const activos = boxes.filter(b => b.checked).map(b => b.dataset.medio);
+  if (!activos.length) {
+    chk.checked = true;
+    UI.toast('Tiene que quedar al menos una forma de pago activa', 'warn');
+    return;
+  }
+  boxes.forEach(b => b.disabled = true);
+  try {
+    await API.put('/api/config', { medios_pago: activos.join(',') });
+    await App.reloadConfig();
+    UI.toast(`${UI.medioNombre(chk.dataset.medio)} ${chk.checked ? 'activada' : 'desactivada'}`);
+  } catch(e) {
+    chk.checked = !chk.checked;
+    UI.toast(e.message, 'error');
+  } finally {
+    boxes.forEach(b => b.disabled = false);
+  }
 };
 
 /* ── Sectores de comanda ────────────────────────────────── */
