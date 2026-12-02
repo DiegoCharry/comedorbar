@@ -327,7 +327,7 @@ Pages.caja._reabrir = function(cid) {
 /* Texto de la diferencia de un cierre: v2 = solo efectivo; v1 = calculo anterior. */
 Pages.caja._difTexto = function(c, sym) {
   if ((c.version_calculo || 1) < 2) return `Diferencia (cálculo anterior): <strong>${UI.money(c.diferencia, sym)}</strong>`;
-  if (String(c.observaciones || '').startsWith('[Efectivo no contado]')) return `Efectivo: <strong>no contado</strong>`;
+  if (c.efectivo_no_contado) return `Efectivo: <strong>Sin contar</strong>`;
   const d = parseFloat(c.diferencia || 0);
   return d === 0 ? `Efectivo: <strong>sin diferencia</strong>`
     : `${d < 0 ? 'Faltante' : 'Sobrante'} de efectivo: <strong>${UI.money(Math.abs(d), sym)}</strong>`;
@@ -382,7 +382,7 @@ Pages.caja._cerrar = async function() {
       title: 'Falta el efectivo contado', size: 'modal-sm',
       body: `<p style="color:var(--text2);line-height:1.5">No cargaste el efectivo contado. Vacío <b>no</b> se toma como cero.</p>
              <p style="color:var(--text3);font-size:12px;line-height:1.5;margin-top:8px">Si cerrás igual, el cierre queda marcado
-             como <b>efectivo no contado</b> y sin diferencia.</p>`,
+             como <b>Sin contar</b> (sin diferencia calculada).</p>`,
       footer: `<button class="btn btn-primary" onclick="UI.closeModal(this);document.getElementById('cc-ef')?.focus()">Cargar el efectivo</button>
                <button class="btn btn-ghost" onclick="Pages.caja._enviarCierre()">No conté el efectivo: cerrar igual</button>`
     });
@@ -407,7 +407,7 @@ Pages.caja._enviarCierre = async function() {
     App.setCajaAbierta(false);
     await App.checkCaja();
     const d = parseFloat(res.diferencia || 0);
-    UI.toast(res.no_contado ? 'Caja cerrada (efectivo no contado)'
+    UI.toast(res.no_contado ? 'Caja cerrada (efectivo sin contar)'
       : d === 0 ? 'Caja cerrada sin diferencia'
       : `Caja cerrada. ${d < 0 ? 'Faltante' : 'Sobrante'} de efectivo: ${UI.money(Math.abs(d), sym)}`, 'ok', 4000);
     Pages.caja();

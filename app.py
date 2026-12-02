@@ -279,7 +279,8 @@ def init_db():
         ccols = [r[1] for r in db.execute("PRAGMA table_info(cierres_caja)").fetchall()]
         for col, decl in (("efectivo_esperado", "REAL"), ("ventana_desde", "TEXT"), ("ventana_hasta", "TEXT"),
                           ("fondo_inicial", "REAL NOT NULL DEFAULT 0"),
-                          ("version_calculo", "INTEGER NOT NULL DEFAULT 1")):
+                          ("version_calculo", "INTEGER NOT NULL DEFAULT 1"),
+                          ("efectivo_no_contado", "INTEGER NOT NULL DEFAULT 0")):
             if col not in ccols:
                 db.execute(f"ALTER TABLE cierres_caja ADD COLUMN {col} {decl}")
         acols = [r[1] for r in db.execute("PRAGMA table_info(aperturas_caja)").fetchall()]
@@ -1371,7 +1372,6 @@ def delete_gasto(gid):
 #     categoria): ya estan en lo cobrado. Las fichas de la pantalla "Barra"
 #     (bar_ventas: sin orden y sin medio de pago) se informan, no suman.
 CIERRE_VERSION_CALCULO      = 2
-_CIERRE_NO_CONTADO = "[Efectivo no contado] "
 import threading as _threading_caja      # (el import de _threading esta mas abajo, en respaldos)
 _CIERRE_LOCK = _threading_caja.Lock()
 
@@ -1839,14 +1839,16 @@ def cierre_caja():
                     return jsonify({"requiere": "diferencia", "tipo": tipo, "diferencia": dif,
                                     "efectivo_contado": round(contado, 2), "calculo": calc, "error": msg}), 409
         obs = (d.get("observaciones") or "").strip()
-        if vacio:
-            obs = _CIERRE_NO_CONTADO + obs
+        # Sin contar: efectivo_no_contado=1. diferencia queda en 0 solo porque la columna
+        # es NOT NULL; las pantallas muestran "Sin contar" y no la diferencia.
         uid = insert("""INSERT INTO cierres_caja (usuario_id,fecha,total_ventas,total_gastos,efectivo,tarjeta,
                             transferencia,diferencia,observaciones,created_at,efectivo_esperado,ventana_desde,
-                            ventana_hasta,fondo_inicial,version_calculo) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                            ventana_hasta,fondo_inicial,version_calculo,efectivo_no_contado)
+                            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                      (g.user["id"], calc["fecha"], calc["total_ventas"], calc["gastos"], round(contado, 2),
                       calc["cobrado"].get("tarjeta", 0), calc["cobrado"].get("transferencia", 0), dif, obs,
-                      _ts(ahora), esperado, calc["desde"], calc["hasta"], calc["fondo_inicial"], CIERRE_VERSION_CALCULO))
+                      _ts(ahora), esperado, calc["desde"], calc["hasta"], calc["fondo_inicial"], CIERRE_VERSION_CALCULO,
+                      1 if vacio else 0))
     det = "efectivo no contado" if vacio else (
         "sin diferencia" if dif == 0 else ("faltante " if dif < 0 else "sobrante ") + _fmt_plata(abs(dif)))
     log_action("Cerró caja", f"Turno {calc['fecha']} — ventas {_fmt_plata(calc['total_ventas'])} — {det}")
@@ -3782,7 +3784,8 @@ def print_reporte():
     historial_html = ""
     if rango:
         cierres_r = rows_to_list(q("""
-            SELECT cc.fecha, cc.total_ventas, cc.total_gastos, cc.diferencia, cc.reabierta, cc.version_calculo
+            SELECT cc.fecha, cc.total_ventas, cc.total_gastos, cc.diferencia, cc.reabierta, cc.version_calculo,
+                   cc.efectivo_no_contado
             FROM cierres_caja cc WHERE cc.fecha BETWEEN ? AND ? ORDER BY cc.fecha DESC
         """, (desde, hasta)))
         if cierres_r:
@@ -3790,8 +3793,9 @@ def print_reporte():
                 f"<tr><td>{c['fecha']}</td><td class='r'>{fmt(c['total_ventas'])}</td>"
                 f"<td class='r' style='color:#c00'>{fmt(c['total_gastos'])}</td>"
                 f"<td class='r'>{fmt(float(c['total_ventas'] or 0)-float(c['total_gastos'] or 0))}</td>"
-                f"<td class='r'>{fmt(c['diferencia'])}"
-                f"<br><small>{'efectivo' if (c.get('version_calculo') or 1) >= 2 else 'calc. anterior'}</small></td></tr>"
+                + (f"<td class='r'>Sin contar</td></tr>" if c.get('efectivo_no_contado') else
+                 f"<td class='r'>{fmt(c['diferencia'])}"
+                 f"<br><small>{'efectivo' if (c.get('version_calculo') or 1) >= 2 else 'calc. anterior'}</small></td></tr>")
                 for c in cierres_r)
             historial_html = f"""<hr><div class="sec">HISTORIAL CIERRES</div>
 <table>

@@ -67,7 +67,8 @@ Pages.reporte._load = async function() {
         ? `<div class="stat-card" style="border-left:3px solid var(--green)">
              <div class="stat-label">Cierre registrado</div>
              <div class="stat-value" style="color:var(--green);font-size:15px">${cierre.fecha}</div>
-             <div class="stat-sub">${(cierre.version_calculo || 1) >= 2 ? 'Dif. efectivo' : 'Dif. (cálculo anterior)'}: ${UI.money(cierre.diferencia, sym)}</div>
+             <div class="stat-sub">${cierre.efectivo_no_contado ? 'Efectivo: Sin contar'
+               : `${(cierre.version_calculo || 1) >= 2 ? 'Dif. efectivo' : 'Dif. (cálculo anterior)'}: ${UI.money(cierre.diferencia, sym)}`}</div>
            </div>`
         : `<div class="stat-card" style="border-left:3px solid var(--amber)">
              <div class="stat-label">Estado</div>
@@ -183,9 +184,11 @@ Pages.reporte._load = async function() {
             <td class="font-mono" style="text-align:right;color:var(--red)">${UI.money(c.sub_gastos, sym)}</td>
             <td class="font-mono" style="text-align:right;color:var(--amber);font-weight:700">${UI.money(ventas, sym)}</td>
             <td class="font-mono" style="text-align:right;font-weight:700;color:${neto>=0?'var(--green)':'var(--red)'}">${UI.money(neto, sym)}</td>
-            <td class="font-mono" style="text-align:right;font-size:11px;color:var(--text3)"
+            ${c.efectivo_no_contado
+              ? `<td style="text-align:right;font-size:11px;color:var(--amber)" title="Se cerró sin contar el efectivo">Sin contar</td>`
+              : `<td class="font-mono" style="text-align:right;font-size:11px;color:var(--text3)"
                 title="${(c.version_calculo || 1) >= 2 ? 'Diferencia del efectivo contado contra el esperado' : 'Cálculo anterior: (efectivo + tarjeta + transferencia) − ventas'}">${UI.money(c.diferencia, sym)}
-              <div style="font-size:9px">${(c.version_calculo || 1) >= 2 ? 'efectivo' : 'cálc. anterior'}</div></td>
+              <div style="font-size:9px">${(c.version_calculo || 1) >= 2 ? 'efectivo' : 'cálc. anterior'}</div></td>`}
             <td><span class="badge" style="background:${reab?'var(--text3)':'var(--green)'};color:#fff;font-size:10px">
               ${reab ? 'Reabierto' : 'Cerrado'}</span></td>
           </tr>`;
