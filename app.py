@@ -1828,7 +1828,7 @@ _UPDATE_PREFIXES = ("public/css/", "public/js/")
 _UPDATE_BLOCKED  = ("db/comedorbar", "db/comedor.db", "db/backups/",
                     "public/img/", "_restart", "restart_log.txt",
                     "_update_staging/", ".update_in_progress", "backups/",
-                    "pip_update_log.txt", "backup_log.txt",
+                    "pip_update_log.txt", "backup_log.txt", "server_log",
                     "publicar version.bat", "Publicar version.bat")
 
 def _version_local() -> str:
@@ -1928,6 +1928,7 @@ BASE = os.path.dirname(os.path.abspath(__file__))
 LOG  = os.path.join(BASE, "restart_log.txt")
 OUT  = os.path.join(BASE, "_restart_stdout.tmp")
 ERR  = os.path.join(BASE, "_restart_stderr.tmp")
+SLOG = os.path.join(BASE, "server_log.txt")      # salida del servidor ya en marcha (sin consola)
 
 DETACHED_PROCESS          = 0x00000008
 CREATE_NEW_PROCESS_GROUP  = 0x00000200
@@ -1999,7 +2000,12 @@ def lanzar(P):
     env["CB_PORT"] = str(P["port"])
     out, err = open(OUT, "wb"), open(ERR, "wb")
     kw = dict(cwd=BASE, stdin=subprocess.DEVNULL, stdout=out, stderr=err, env=env, close_fds=True)
-    flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+    # Sin DETACHED_PROCESS: con el, Windows ignora CREATE_NO_WINDOW y el lanzador
+    # del venv (.venv\Scripts\python.exe, que crea como hijo al python real) le da
+    # a ese hijo una consola NUEVA y VISIBLE (cerrarla apaga el servidor). Con
+    # CREATE_NO_WINDOW solo, el lanzador recibe una consola sin ventana y el hijo
+    # la hereda, igual que con iniciar_oculto.vbs.
+    flags = CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
     cmd = [P["server_python"], "app.py"]
     try:
         try:
@@ -2052,6 +2058,16 @@ def volcar_salida():
             log("--- %s del servidor nuevo ---\n%s" % (nombre, txt.rstrip() or "(vacio)"))
         except Exception as ex:
             log("--- %s del servidor nuevo: no se pudo leer (%r)" % (nombre, ex))
+    # Sin consola visible el servidor pasa su salida a server_log.txt justo antes de
+    # atender: un fallo posterior a eso no esta en los .tmp sino aca. Cola de 50 lineas.
+    try:
+        with open(SLOG, encoding="utf-8", errors="replace") as f:
+            cola = f.readlines()[-50:]
+        log("--- ultimas %d lineas de server_log.txt ---\n%s" % (len(cola), "".join(cola).rstrip() or "(vacio)"))
+    except FileNotFoundError:
+        log("--- server_log.txt: no existe")
+    except Exception as ex:
+        log("--- server_log.txt: no se pudo leer (%r)" % (ex,))
 
 def rollback(P):
     bk, ok, n = P["backup_dir"], True, 0
@@ -3897,6 +3913,91 @@ def spa(path):
         return send_from_directory(app.static_folder, path)
     return send_from_directory(app.static_folder, "index.html")
 
+# ─── Salida del servidor cuando no hay consola visible ───────────────────────
+# Lanzado por el auxiliar de reinicio, stdout/stderr son _restart_stdout/stderr.tmp:
+# el servidor los deja abiertos y Werkzeug agrega una linea por peticion (~70 bytes)
+# sin limite. Lanzado por iniciar_oculto.vbs la salida iba a una consola oculta y se
+# perdia. En esos casos (sin ventana de consola visible) la salida pasa a
+# server_log.txt con rotacion, y el log de peticiones de Werkzeug baja a WARNING.
+# Se activa justo antes de app.run(): lo que se imprime al arrancar (errores de
+# init_db, etc.) sigue yendo a los .tmp, que el auxiliar vuelca en restart_log.txt si
+# el health-check falla. Desde una consola visible (desarrollo) no cambia nada.
+_SERVER_LOG     = BASE_DIR / "server_log.txt"
+_SERVER_LOG_ANT = BASE_DIR / "server_log.1.txt"
+_SERVER_LOG_MAX = 1_000_000          # bytes; al pasarlo se rota (queda 1 archivo anterior)
+
+def _consola_visible() -> bool:
+    """True si el proceso tiene una ventana de consola visible. Ante la duda, True
+    (no se toca la salida)."""
+    if os.name != "nt":
+        return True
+    try:
+        import ctypes
+        k32, u32 = ctypes.WinDLL("kernel32"), ctypes.WinDLL("user32")
+        k32.GetConsoleWindow.restype = ctypes.c_void_p
+        h = k32.GetConsoleWindow()
+        return bool(h) and bool(u32.IsWindowVisible(ctypes.c_void_p(h)))
+    except Exception:
+        return True
+
+import io as _io
+
+class _SalidaRotativa(_io.TextIOBase):
+    """Reemplazo de sys.stdout/sys.stderr que escribe en server_log.txt y, al pasar
+    de _SERVER_LOG_MAX, lo renombra a server_log.1.txt y empieza otro. Seguro con
+    varios hilos. Nunca levanta excepciones al escribir."""
+    def __init__(self):
+        self._lock = _threading.Lock()
+        self._f = open(_SERVER_LOG, "a", encoding="utf-8", errors="replace")
+
+    @property
+    def encoding(self):
+        return "utf-8"
+
+    def writable(self):
+        return True
+
+    def write(self, s):
+        try:
+            with self._lock:
+                self._f.write(s)
+                self._f.flush()
+                if self._f.tell() > _SERVER_LOG_MAX:
+                    self._rotar()
+        except Exception:
+            pass
+        return len(s)
+
+    def _rotar(self):
+        self._f.close()
+        try:
+            os.replace(_SERVER_LOG, _SERVER_LOG_ANT)
+            modo = "a"
+        except OSError:
+            modo = "w"           # no se pudo renombrar: se vacia, para no crecer sin limite
+        self._f = open(_SERVER_LOG, modo, encoding="utf-8", errors="replace")
+
+    def flush(self):
+        try:
+            with self._lock:
+                self._f.flush()
+        except Exception:
+            pass
+
+def _redirigir_salida_si_oculto():
+    if getattr(sys, "frozen", False) or _consola_visible():
+        return                   # el .exe ya va a server.log; con consola visible, no se toca
+    try:
+        import logging
+        salida = _SalidaRotativa()
+        sys.stdout = sys.stderr = salida
+        logging.getLogger("werkzeug").setLevel(logging.WARNING)
+        print(f"\n=== {datetime.now().strftime('%Y-%m-%d %H:%M:%S')} servidor {RUNNING_VERSION} "
+              f"(pid {os.getpid()}) iniciando en el puerto {os.environ.get('CB_PORT', 3000)}; "
+              f"log de peticiones en nivel WARNING ===", flush=True)
+    except Exception:
+        pass                     # si algo falla, se sigue con la salida original
+
 # ─── Arrancar ─────────────────────────────────────────────────────────────────
 def _puerto_en_uso(port: int) -> bool:
     try:
@@ -3934,4 +4035,5 @@ if __name__ == "__main__":
         print(f"\n  Comedor-Bar  ->  http://localhost:{port}")
         print("   admin/admin123  |  caja/caja123  |  mozo/mozo123\n")
 
+    _redirigir_salida_si_oculto()
     app.run(host="0.0.0.0", port=port, debug=False, use_reloader=False)

@@ -6,6 +6,9 @@ backups/
 # Cualquier base SQLite suelta (copias, respaldos, pruebas) y el log de respaldos
 *.db
 backup_log.txt
+# Log del servidor cuando corre sin consola visible (y su rotacion)
+server_log.txt
+server_log.1.txt
 
 # Imagenes subidas por el usuario
 public/img/productos/
