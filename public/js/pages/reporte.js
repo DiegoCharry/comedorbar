@@ -547,7 +547,7 @@ Pages.reporte._detalleCierre = function(i) {
     title: `Cierre del ${String(c.fecha).split('-').reverse().join('/')} — ${c.reabierta ? 'Reemplazado' : 'Vigente'}`, size: 'modal-sm',
     body: `<table style="width:100%">
         ${c.cierre_automatico ? fila('Tipo', `Cierre automático (corte ${c.corte_txt || ''})`) : ''}
-        ${fila('Cerrado', c.created_at ? UI.fmtDateTime(c.created_at) : '—')}
+        ${fila('Cerrado', !c.created_at ? '—' : UI.corteDe(c.created_at) ? `a ${UI.fmtHasta(c.created_at)}` : UI.fmtDateTime(c.created_at))}
         ${c.cierre_automatico && c.detectado_at ? fila('Detectado', UI.fmtDateTime(c.detectado_at)) : ''}
         ${fila('Cajero', esc(c.cajero || '—'))}
         ${v2 && c.ventana_desde ? fila('Ventas desde', UI.fmtDateTime(c.ventana_desde)) : ''}

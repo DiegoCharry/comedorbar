@@ -104,6 +104,22 @@ const UI = {
     const eta = new Date(); eta.setHours(h, m, 0, 0); return eta;
   },
   fmtDateTime(iso) { return iso ? `${this.fmtDate(iso)} ${this.fmtTime(iso)}` : '—'; },
+  /* Fin de ventana por hora de corte: el servidor guarda el ultimo milisegundo antes
+     del corte (p.ej. "2026-12-02 18:24:59.999"). Devuelve {hora:"18:25", dia:"02/12"}
+     (la hora de corte) o null si el instante no es un fin de corte. */
+  corteDe(s) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):59\.999/.exec(String(s || ''));
+    if (!m) return null;
+    const d = new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], 59, 999);
+    d.setMilliseconds(d.getMilliseconds() + 1);
+    const p = n => String(n).padStart(2, '0');
+    return { hora: `${p(d.getHours())}:${p(d.getMinutes())}`, dia: `${p(d.getDate())}/${p(d.getMonth() + 1)}` };
+  },
+  /* "las 18:25 del 02/12, hora de corte" si es un fin de corte; si no, fecha y hora. */
+  fmtHasta(s) {
+    const c = this.corteDe(s);
+    return c ? `las ${c.hora} del ${c.dia}, hora de corte` : this.fmtDateTime(s);
+  },
   elapsed(iso) {
     if (!iso) return '';
     const mins = Math.floor((Date.now() - new Date(iso)) / 60000);

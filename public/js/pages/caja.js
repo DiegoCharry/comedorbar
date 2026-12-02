@@ -48,7 +48,7 @@ Pages.caja = async function() {
       const c            = cierre;
       const rol          = App.user().rol;
       const puedeReabrir = rol === 'admin' || rol === 'caja' || rol === 'owner';
-      const fechaHora    = c.created_at ? UI.fmtDateTime(c.created_at) : c.fecha;
+      const fechaHora    = c.created_at ? (UI.corteDe(c.created_at) ? `automáticamente a ${UI.fmtHasta(c.created_at)}` : UI.fmtDateTime(c.created_at)) : c.fecha;
       content.innerHTML = `
         <div class="empty-state" style="padding-top:60px">
           <div class="empty-icon" style="font-size:48px">🔒</div>
@@ -699,7 +699,7 @@ Pages.caja._confirmarDiferencia = function(r, conteoId) {
              ${fila('Efectivo contado', UI.money(r.efectivo_contado, sym), true)}
            </table>
            ${c.gastos > 0 ? `<p style="color:var(--text3);font-size:12px;margin-top:8px">Gastos del turno: ${UI.money(c.gastos, sym)} (los pagan los dueños, no salen de la caja).</p>` : ''}
-           <p style="color:var(--text3);font-size:12px;margin-top:10px">Ventas desde ${_fh(c.desde)} hasta ${_fh(c.hasta)}. Volvé a contar antes de confirmar.</p>
+           <p style="color:var(--text3);font-size:12px;margin-top:10px">Ventas desde ${_fh(c.desde)} hasta ${UI.corteDe(c.hasta) ? UI.fmtHasta(c.hasta) : _fh(c.hasta)}. Volvé a contar antes de confirmar.</p>
            ${conteoId ? '<p style="color:var(--amber);font-size:12px;margin-top:6px">Cargalo solo si el cajón no se tocó desde el cierre.</p>' : ''}`,
     footer: `<button class="btn btn-ghost" onclick="UI.closeModal(this)">Volver a contar</button>
              <button class="btn ${falt ? 'btn-danger' : 'btn-primary'}" onclick="${enviar}">${conteoId ? 'Guardar conteo' : 'Cerrar'} con ${falt ? 'faltante' : 'sobrante'} de ${monto}</button>`
