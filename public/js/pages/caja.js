@@ -528,7 +528,8 @@ Pages.caja._cargarPrevio = async function(sym) {
     box.innerHTML = `Jornada del <b>${p.fecha.split('-').reverse().join('/')}</b>, ventas desde ${_fh(p.desde)}`
       + (p.cruza_dias && !p.cortado_en_fin_jornada ? `<div style="color:var(--amber);margin-top:4px">⚠ El turno cruza la medianoche: el cierre incluye las ventas desde ${_fh(p.desde)}.</div>` : '')
       + (p.cortado_en_fin_jornada ? `<div style="color:var(--amber);margin-top:4px">⚠ La jornada del ${p.fecha.split('-').reverse().join('/').slice(0, 5)} fue hasta las ${String(p.corte_at || '').slice(11, 16)} del ${String(p.corte_at || '').slice(8, 10)}/${String(p.corte_at || '').slice(5, 7)} (hora de corte): el cierre incluye las ventas hasta el corte. Lo cobrado después es de la jornada siguiente.</div>` : '')
-      + (p.fondo_inicial > 0 ? `<div style="margin-top:4px">Fondo inicial: <b>${UI.money(p.fondo_inicial, sym)}</b></div>` : '');
+      + (p.fondo_inicial > 0 ? `<div style="margin-top:4px">Fondo inicial: <b>${UI.money(p.fondo_inicial, sym)}</b></div>` : '')
+      + Pages.caja._avisoDeliveries(p.deliveries_pendientes, sym);
     med.innerHTML = (p.medios_mostrar || []).map(m => `
       <div class="form-group"><label>${UI.medioNombre(m)} <span style="font-weight:400;color:var(--text3)">según el sistema</span></label>
         <input class="form-control font-mono" id="cc-sis-${m}" readonly tabindex="-1" style="opacity:.8" value="${UI.money(p.cobrado[m], sym)}">
@@ -583,6 +584,10 @@ Pages.caja._enviarCierre = async function() {
     App.setCajaAbierta(false);
     await App.checkCaja();
     const d = parseFloat(res.diferencia || 0);
+    const dp = res.deliveries_pendientes;
+    if (dp && dp.cantidad > 0)
+      setTimeout(() => UI.toast(`Quedaron ${dp.cantidad} delivery${dp.cantidad === 1 ? '' : 's'} sin entregar (${UI.money(dp.total, sym)}): `
+        + `se cobran al entregarlos, en la jornada en que se entreguen.`, 'warn', 6000), 600);
     UI.toast(res.no_contado ? 'Caja cerrada (efectivo sin contar)'
       : d === 0 ? 'Caja cerrada sin diferencia'
       : `Caja cerrada. ${d < 0 ? 'Faltante' : 'Sobrante'} de efectivo: ${UI.money(Math.abs(d), sym)}`, 'ok', 4000);
@@ -592,6 +597,13 @@ Pages.caja._enviarCierre = async function() {
     if (e.status === 409 && e.data && e.data.requiere === 'mesas_abiertas') return Pages.caja._mesasAbiertas(e.data.mesas || []);
     UI.toast(e.message, 'error');
   }
+};
+
+/* Aviso informativo (no bloquea): deliveries cargados y sin entregar al cerrar. */
+Pages.caja._avisoDeliveries = function(dp, sym) {
+  if (!dp || !(dp.cantidad > 0)) return '';
+  return `<div id="cc-deliveries" style="color:var(--amber);margin-top:4px">ℹ Hay ${dp.cantidad} delivery${dp.cantidad === 1 ? '' : 's'} sin entregar `
+    + `(${UI.money(dp.total, sym)}). No entran en este cierre: se cobran al entregarlos. Podés cerrar igual.</div>`;
 };
 
 /* Antiguedad legible de una mesa abierta (minutos) */
