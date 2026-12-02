@@ -1806,7 +1806,7 @@ def _ventas_por_sector(w):
                               SUM(it.cantidad) AS u, SUM(it.cantidad*it.precio_snapshot) AS imp
                        FROM {tabla} it JOIN {cab} o ON o.id=it.{col}
                        LEFT JOIN productos p ON p.id=it.producto_id LEFT JOIN categorias c ON c.id=p.categoria_id
-                       WHERE {cond} GROUP BY 1, 2""", W):
+                       WHERE {cond} GROUP BY 1, 2 HAVING SUM(it.cantidad) > 0""", W):
             s = fila(str(r["sector"]).strip().lower())
             pr = s["productos"].setdefault(r["nombre"], {"producto": r["nombre"], "unidades": 0, "importe": 0.0})
             pr["unidades"] += int(r["u"] or 0); pr["importe"] += float(r["imp"] or 0)
