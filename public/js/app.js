@@ -105,7 +105,7 @@ const App = (() => {
     if (!el) return;
     const f = s => String(s || '').split('-').reverse().join('/');
     let txt = '';
-    if (_conteosPend.length) {
+    if (_conteosPend.length && _puedeContar()) {
       const c = _conteosPend[0];
       txt = `⚠ La caja de la jornada del ${f(c.fecha)} se cerró automáticamente a la hora de corte: el efectivo está pendiente de conteo (ver Caja).`;
     } else if (_cajaVencido) {
@@ -341,11 +341,13 @@ const App = (() => {
   function setCajaAbierta(v)    { _cajaAbierta = v; if (v) _cajaCierre = null; }
   function cajaTurnoVencido()   { return _cajaVencido; }
   function conteosPendientes()  { return _conteosPend; }
+  /* El conteo pendiente (banner y aviso) es solo para quien puede contar la caja. */
+  function _puedeContar() { return !!_user && ['admin', 'caja', 'owner'].includes(_user.rol); }
   function page()               { return _page; }
   /* Al entrar al sistema o abrir la caja: ofrecer cargar el conteo de un cierre automatico */
   function _avisarConteo(lista) {
     const l = lista || _conteosPend;
-    if (!l || !l.length || !_user || !['admin','caja','owner'].includes(_user.rol)) return;
+    if (!l || !l.length || !_puedeContar()) return;
     if (typeof Pages !== 'undefined' && Pages.caja && Pages.caja._conteoPendiente) Pages.caja._conteoPendiente(l[0]);
   }
   function jornadaSinCerrar()   { return _jornadaSinCerrar; }
