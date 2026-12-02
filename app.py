@@ -1076,9 +1076,25 @@ def update_orden_pago(oid):
 @app.post("/api/ordenes/<int:oid>/cancelar")
 @auth_required
 def cancelar_orden(oid):
+    """Cancelar una mesa (endpoint viejo; ninguna pantalla lo usa): motivo obligatorio,
+    mismos roles que "Anular", queda con motivo/usuario/hora, en el log y en "Mesas
+    anuladas". Sirve para una mesa abierta o cobrada de una jornada sin cerrar."""
+    if g.user["rol"] not in ("caja", "admin", "owner"):
+        return jsonify({"error": "Sin permiso"}), 403
     if _orden_cerrada(oid): return jsonify({"error": _MSG_JORNADA_CERRADA}), 409
-    q("UPDATE ordenes SET estado='cancelada',cerrada_at=? WHERE id=?", (datetime.now().isoformat(), oid))
-    return jsonify({"ok":True})
+    motivo = str((request.get_json(silent=True) or {}).get("motivo") or "").strip()[:300]
+    if not motivo:
+        return jsonify({"error": "Indicá el motivo de la cancelación"}), 400
+    o = row_to_dict(qone("SELECT o.*, m.nombre AS mesa FROM ordenes o JOIN mesas m ON m.id=o.mesa_id WHERE o.id=?", (oid,)))
+    if not o:
+        return jsonify({"error": "Orden no encontrada"}), 404
+    if o["estado"] == "cancelada":
+        return jsonify({"error": "La mesa ya está cancelada"}), 409
+    q("UPDATE ordenes SET estado='cancelada', cerrada_at=?, anulada_motivo=?, anulada_por=? WHERE id=?",
+      (_ahora().isoformat(), motivo, g.user.get("nombre", ""), oid))
+    log_action("Canceló mesa", f"{o['mesa']} — orden #{oid}, {_fmt_plata(o['total'] or 0)} "
+                               f"({'cobrada' if o['estado'] == 'pagada' else 'abierta'}) — motivo: {motivo}")
+    return jsonify({"ok": True})
 
 @app.post("/api/ordenes/<int:oid>/anular")
 @auth_required
