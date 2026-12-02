@@ -74,8 +74,10 @@ Pages.reporte._load = async function() {
         ? `<div class="stat-card" style="border-left:3px solid var(--green)">
              <div class="stat-label">Cierre registrado</div>
              <div class="stat-value" style="color:var(--green);font-size:15px">${cierre.fecha}</div>
-             <div class="stat-sub">${cierre.efectivo_no_contado ? 'Efectivo: Sin contar'
-               : `${(cierre.version_calculo || 1) >= 2 ? 'Dif. efectivo' : 'Dif. (cálculo anterior)'}: ${UI.money(cierre.diferencia, sym)}`}</div>
+             ${cierre.cierre_automatico ? `<div class="stat-sub" style="color:var(--amber)" id="rep-cierre-auto">Cierre automático (corte)</div>` : ''}
+             <div class="stat-sub">${cierre.conteo_estado === 'pendiente' ? 'Efectivo: Pendiente de conteo'
+               : cierre.efectivo_no_contado ? 'Efectivo: Sin contar'
+               : `${(cierre.version_calculo || 1) >= 2 ? 'Dif. efectivo' : 'Dif. (cálculo anterior)'}: ${UI.money(cierre.diferencia, sym)}${cierre.conteo_estado === 'contado_tarde' ? ' (contado tarde)' : ''}`}</div>
              ${cierre.veces_reabierto ? `<div class="stat-sub" style="color:var(--amber)">Reabierto ${cierre.veces_reabierto} ${cierre.veces_reabierto === 1 ? 'vez' : 'veces'}</div>` : ''}
              ${anuladasRep ? `<div class="stat-sub" style="color:var(--amber)" id="rep-anuladas-cierre">${anuladasRep}</div>` : ''}
              ${mesasAnRep ? `<div class="stat-sub" style="color:var(--amber)" id="rep-mesas-anuladas">${mesasAnRep}</div>` : ''}
@@ -196,13 +198,18 @@ Pages.reporte._load = async function() {
             <td class="font-mono" style="text-align:right;color:var(--red)">${UI.money(c.sub_gastos, sym)}</td>
             <td class="font-mono" style="text-align:right;color:var(--amber);font-weight:700">${UI.money(ventas, sym)}</td>
             <td class="font-mono" style="text-align:right;font-weight:700;color:${neto>=0?'var(--green)':'var(--red)'}">${UI.money(neto, sym)}</td>
-            ${c.efectivo_no_contado
+            ${c.conteo_estado === 'pendiente'
+              ? `<td style="text-align:right;font-size:11px;color:var(--amber)" title="Cierre automático: el efectivo todavía no se contó">Pendiente de conteo</td>`
+              : c.efectivo_no_contado
               ? `<td style="text-align:right;font-size:11px;color:var(--amber)" title="Se cerró sin contar el efectivo">Sin contar</td>`
               : `<td class="font-mono" style="text-align:right;font-size:11px;color:var(--text3)"
                 title="${(c.version_calculo || 1) >= 2 ? 'Diferencia del efectivo contado contra el esperado' : 'Cálculo anterior: (efectivo + tarjeta + transferencia) − ventas'}">${UI.money(c.diferencia, sym)}
-              <div style="font-size:9px">${(c.version_calculo || 1) >= 2 ? 'efectivo' : 'cálc. anterior'}</div></td>`}
+              <div style="font-size:9px">${(c.version_calculo || 1) >= 2 ? 'efectivo' : 'cálc. anterior'}${c.conteo_estado === 'contado_tarde' ? ' · contado tarde' : ''}</div></td>`}
             <td><span class="badge" style="background:${reab?'var(--text3)':'var(--green)'};color:#fff;font-size:10px">
               ${reab ? 'Reemplazado' : 'Cerrado'}</span>
+              ${c.cierre_automatico ? `<div class="hist-auto" style="font-size:9px;color:var(--amber);margin-top:2px" title="Se cerró sola a la hora de corte (${c.corte_txt || ''})">Cierre automático</div>` : ''}
+              ${c.conteo_estado === 'contado_tarde' ? `<div style="font-size:9px;color:var(--amber);margin-top:2px" title="Conteo posterior de ${String(c.conteo_por || '').replace(/"/g, '')} el ${c.conteo_at ? UI.fmtDateTime(c.conteo_at) : ''}">Contado tarde</div>` : ''}
+              ${c.aviso ? `<div style="font-size:9px;color:var(--amber);margin-top:2px" title="${String(c.aviso).replace(/"/g, '')}">Quedaron mesas abiertas</div>` : ''}
               ${!reab && c.veces_reabierto ? `<div style="font-size:9px;color:var(--amber);margin-top:2px">Reabierto ${c.veces_reabierto} ${c.veces_reabierto === 1 ? 'vez' : 'veces'}</div>` : ''}
               ${c.modificado_despues_cierre ? `<div style="font-size:9px;color:var(--amber);margin-top:2px" title="Se usó 'Editar pago' en una venta de esta jornada después de este cierre (ver el log)">Modificado después del cierre</div>` : ''}
               ${mesasAnTxt(c.mesas_anuladas) ? `<div class="hist-mesas-anuladas" style="font-size:9px;color:var(--amber);margin-top:2px" title="Mesas abiertas anuladas con motivo en esta jornada (no suman; detalle en el log)">${mesasAnTxt(c.mesas_anuladas)}</div>` : ''}
@@ -490,22 +497,28 @@ Pages.reporte._detalleCierre = function(i) {
   const fila = (k, v) => `<tr><td style="color:var(--text3);padding:3px 0">${k}</td><td class="font-mono" style="text-align:right;padding:3px 0">${v}</td></tr>`;
   const v2 = (c.version_calculo || 1) >= 2;
   const esc = s => String(s ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
-  const dif = c.efectivo_no_contado ? 'Sin contar'
+  const dif = c.conteo_estado === 'pendiente' ? 'Pendiente de conteo'
+    : c.efectivo_no_contado ? 'Sin contar'
     : `${UI.money(c.diferencia, sym)}${v2 ? '' : ' (cálculo anterior)'}`;
   UI.modal({
     title: `Cierre del ${String(c.fecha).split('-').reverse().join('/')} — ${c.reabierta ? 'Reemplazado' : 'Vigente'}`, size: 'modal-sm',
     body: `<table style="width:100%">
+        ${c.cierre_automatico ? fila('Tipo', `Cierre automático (corte ${c.corte_txt || ''})`) : ''}
         ${fila('Cerrado', c.created_at ? UI.fmtDateTime(c.created_at) : '—')}
+        ${c.cierre_automatico && c.detectado_at ? fila('Detectado', UI.fmtDateTime(c.detectado_at)) : ''}
         ${fila('Cajero', esc(c.cajero || '—'))}
         ${v2 && c.ventana_desde ? fila('Ventas desde', UI.fmtDateTime(c.ventana_desde)) : ''}
         ${fila('Total ventas', UI.money(c.total_ventas, sym))}
         ${v2 ? fila('Fondo inicial', UI.money(c.fondo_inicial, sym)) : ''}
         ${v2 && c.efectivo_esperado != null ? fila('Efectivo esperado', UI.money(c.efectivo_esperado, sym)) : ''}
-        ${fila('Efectivo contado', c.efectivo_no_contado ? 'Sin contar' : UI.money(c.efectivo, sym))}
+        ${fila('Efectivo contado', c.conteo_estado === 'pendiente' ? 'Pendiente de conteo' : c.efectivo_no_contado ? 'Sin contar' : UI.money(c.efectivo, sym))}
         ${fila('Diferencia', dif)}
+        ${c.conteo_estado === 'contado_tarde' ? fila('Contado tarde', `${esc(c.conteo_por || '')} · ${c.conteo_at ? UI.fmtDateTime(c.conteo_at) : ''}`) : ''}
+        ${c.conteo_estado === 'sin_contar' && c.cierre_automatico ? fila('No se pudo contar', `${esc(c.conteo_por || '')} · ${c.conteo_at ? UI.fmtDateTime(c.conteo_at) : ''}`) : ''}
         ${fila('Transferencia', UI.money(c.transferencia, sym))}
         ${parseFloat(c.tarjeta || 0) ? fila('Tarjeta', UI.money(c.tarjeta, sym)) : ''}
         ${c.observaciones ? fila('Observaciones', esc(c.observaciones)) : ''}
+        ${c.aviso ? fila('Aviso', esc(c.aviso)) : ''}
         ${c.mesas_anuladas && c.mesas_anuladas.cantidad ? fila('Mesas anuladas (jornada)', `${c.mesas_anuladas.cantidad} (${UI.money(c.mesas_anuladas.total, sym)})`) : ''}
         ${c.fichas_anuladas && c.fichas_anuladas.cantidad ? fila('Fichas anuladas (jornada)', `${c.fichas_anuladas.cantidad} (${UI.money(c.fichas_anuladas.total, sym)})`) : ''}
       </table>

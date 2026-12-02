@@ -9,6 +9,7 @@ const App = (() => {
   let _cajaVencido     = null;   // turno abierto de una jornada ya terminada (se sigue vendiendo)
   let _cajaCorte       = '08:00';
   let _jornada         = null;     // jornada actual segun el SERVIDOR (no la fecha del navegador)
+  let _conteosPend     = [];       // cierres automaticos con el efectivo pendiente de conteo
   let _jornadaSinCerrar = null;  // 'YYYY-MM-DD' de una jornada anterior sin cierre (aviso)
   let _cajaSinApertura = true;
   let _cajaCierre      = null;
@@ -45,8 +46,9 @@ const App = (() => {
     if (stored && API.getToken()) {
       _user = JSON.parse(stored);
       await loadConfig();
-      await checkCaja();
+      await checkCaja('inicio');
       showApp();
+      _avisarConteo();
     } else {
       showLogin();
     }
@@ -64,8 +66,9 @@ const App = (() => {
         _user = data.user;
         localStorage.setItem('cb_user', JSON.stringify(_user));
         await loadConfig();
-        await checkCaja();
+        await checkCaja('inicio');
         showApp();
+        _avisarConteo();
       } catch(err) {
         errEl.textContent = err.message;
         errEl.style.display = 'block';
@@ -78,9 +81,12 @@ const App = (() => {
     applyConfig();
   }
 
-  async function checkCaja() {
+  /* pantalla: el servidor evalua el cierre automatico por corte al entrar al sistema
+     ('inicio') y en las pantallas de caja/cierre/reporte. */
+  async function checkCaja(pantalla) {
     try {
-      const r = await API.get('/api/caja/estado');
+      const r = await API.get(`/api/caja/estado?pantalla=${encodeURIComponent(pantalla || _page || '')}`);
+      _conteosPend     = r.conteos_pendientes || [];
       _cajaAbierta     = r.abierta;
       _cajaSinApertura = r.sin_apertura || false;
       _cajaCierre      = r.cierre || null;
@@ -99,7 +105,10 @@ const App = (() => {
     if (!el) return;
     const f = s => String(s || '').split('-').reverse().join('/');
     let txt = '';
-    if (_cajaVencido) {
+    if (_conteosPend.length) {
+      const c = _conteosPend[0];
+      txt = `⚠ La caja de la jornada del ${f(c.fecha)} se cerró automáticamente a la hora de corte: el efectivo está pendiente de conteo (ver Caja).`;
+    } else if (_cajaVencido) {
       txt = `⚠ La jornada del ${f(_cajaVencido.fecha)} terminó (corte ${_cajaCorte}) y la caja quedó sin cerrar. `
           + `Se puede seguir vendiendo: lo cobrado desde el corte es de la jornada nueva. Cerrá la caja desde Caja.`;
     } else if (_cajaAbierta && _jornadaSinCerrar) {
@@ -331,6 +340,14 @@ const App = (() => {
   function cajaCierre()         { return _cajaCierre; }
   function setCajaAbierta(v)    { _cajaAbierta = v; if (v) _cajaCierre = null; }
   function cajaTurnoVencido()   { return _cajaVencido; }
+  function conteosPendientes()  { return _conteosPend; }
+  function page()               { return _page; }
+  /* Al entrar al sistema o abrir la caja: ofrecer cargar el conteo de un cierre automatico */
+  function _avisarConteo(lista) {
+    const l = lista || _conteosPend;
+    if (!l || !l.length || !_user || !['admin','caja','owner'].includes(_user.rol)) return;
+    if (typeof Pages !== 'undefined' && Pages.caja && Pages.caja._conteoPendiente) Pages.caja._conteoPendiente(l[0]);
+  }
   function jornadaSinCerrar()   { return _jornadaSinCerrar; }
 
   let _fondoPend = null;
@@ -360,10 +377,11 @@ const App = (() => {
     }
     UI.closeAllModals();
     try {
-      await API.post('/api/caja/abrir', dejarSinCerrar ? { fondo_inicial: fondo, dejar_sin_cerrar: true } : { fondo_inicial: fondo });
+      const res = await API.post('/api/caja/abrir', dejarSinCerrar ? { fondo_inicial: fondo, dejar_sin_cerrar: true } : { fondo_inicial: fondo });
       _fondoPend = null;
       await checkCaja();
-      navigate(_page);
+      await navigate(_page);
+      _avisarConteo(res && res.conteos_pendientes);   // no bloquea: la caja ya quedo abierta
     } catch(e) {
       // La jornada anterior quedo sin cerrar: confirmar que se abre igual, o ir a cerrarla.
       if (e.status === 409 && e.data && e.data.requiere === 'jornada_sin_cerrar') {
@@ -405,7 +423,7 @@ const App = (() => {
   // Jornada actual (YYYY-MM-DD) segun el servidor; si todavia no respondio, la fecha local.
   function jornada() { return _jornada || new Date().toLocaleDateString('sv'); }
 
-  return { init, logout, navigate, setActivePage, toggleTheme, user, config, reloadConfig, jornada, cajaAbierta, cajaSinApertura, cajaCierre, setCajaAbierta, cajaTurnoVencido, jornadaSinCerrar, checkCaja, abrirCaja, _confirmarApertura, shutdown };
+  return { init, logout, navigate, setActivePage, toggleTheme, user, config, reloadConfig, jornada, cajaAbierta, cajaSinApertura, cajaCierre, setCajaAbierta, cajaTurnoVencido, jornadaSinCerrar, conteosPendientes, page, checkCaja, abrirCaja, _confirmarApertura, shutdown };
 })();
 
 document.addEventListener('DOMContentLoaded', () => App.init());

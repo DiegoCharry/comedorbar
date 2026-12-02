@@ -282,7 +282,10 @@ def init_db():
                           ("version_calculo", "INTEGER NOT NULL DEFAULT 1"),
                           ("efectivo_no_contado", "INTEGER NOT NULL DEFAULT 0"),
                           # reapertura: el cierre queda "Reemplazado" (reabierta=1)
-                          ("reabierto_at", "TEXT"), ("reabierto_por", "TEXT"), ("reabierto_motivo", "TEXT")):
+                          ("reabierto_at", "TEXT"), ("reabierto_por", "TEXT"), ("reabierto_motivo", "TEXT"),
+                          # cierre automatico por corte: conteo_estado pendiente -> contado_tarde | sin_contar
+                          ("cierre_automatico", "INTEGER NOT NULL DEFAULT 0"), ("conteo_estado", "TEXT"),
+                          ("conteo_por", "TEXT"), ("conteo_at", "TEXT"), ("detectado_at", "TEXT"), ("aviso", "TEXT")):
             if col not in ccols:
                 db.execute(f"ALTER TABLE cierres_caja ADD COLUMN {col} {decl}")
         acols = [r[1] for r in db.execute("PRAGMA table_info(aperturas_caja)").fetchall()]
@@ -1728,9 +1731,18 @@ def _calculo_cierre(ap, ahora):
         "cruza_dias": desde[:10] != hasta[:10],
         "jornada": ap["fecha"], "inicio_jornada": _ts(inicio_jornada(ap["fecha"])),
         "fin_jornada": _ts(fin_jornada(ap["fecha"])),
+        "corte_at": _ts(_corte_de(ap["fecha"])),
         # cierre despues del fin de la jornada: lo cobrado desde el corte es de la siguiente
         "cortado_en_fin_jornada": cortado,
     }
+
+def _corte_de(dia):
+    """Instante del corte que termina la jornada `dia` (= inicio de la siguiente)."""
+    return inicio_jornada(dia) + _td_jornada(days=1)
+
+def _txt_corte(dia):
+    c = _corte_de(dia)
+    return f"{c.strftime('%d/%m')} {c.strftime('%H:%M')}"
 
 def _fmt_plata(x):
     """$1.234,50 (con signo menos si es negativo: el esperado puede serlo si los gastos
@@ -2022,6 +2034,7 @@ def entregar_delivery(pid):
 @auth_required
 def resumen():
     if g.user["rol"] not in ("caja","admin","owner"): return jsonify({"error":"Sin permiso"}), 403
+    _auto_cierre("pantalla Caja")
     # Sin ?fecha: la ventana del turno abierto (= lo que va a cerrar) o la jornada actual.
     w, info = _ventana_pantalla(request.args.get("fecha"))
     fecha, W = info["jornada"], _sql_args(w)
@@ -2066,10 +2079,142 @@ def resumen():
                     "detalle_delivery": rows_to_list(detalle_del),
                     "cierre": cierre})
 
+# ─── CIERRE AUTOMATICO POR CORTE ─────────────────────────────────────────────
+# Evaluacion perezosa (sin hilos): al iniciar el servidor, al abrir la caja y en las
+# pantallas de caja/cierre/reporte (y al entrar al sistema), si el turno abierto es de
+# una jornada que ya termino, se cierra solo:
+#   - La ventana termina en el CORTE (fin de la jornada de la apertura), no cuando se
+#     detecta: lo cobrado despues del corte es de la jornada nueva.
+#   - created_at = el corte (detectado_at = cuando se detecto). Usuario: el de la apertura.
+#   - Efectivo pendiente de conteo (efectivo_no_contado=1, conteo_estado='pendiente').
+#     Al proximo ingreso se ofrece cargar el conteo ("Conteo posterior": contado_tarde,
+#     con usuario y hora) o "No se puede contar" (sin_contar). Se resuelve UNA vez.
+#   - Mesas con consumo sin cobrar NO lo frenan: quedan abiertas, el aviso las informa y
+#     su cobro va a la jornada en que se cobra.
+CONTEO_ESTADOS = {"pendiente": "Pendiente de conteo", "contado_tarde": "Contado tarde", "sin_contar": "Sin contar"}
+
+def _auto_cierre(origen=""):
+    """Cierra el turno abierto cuya jornada ya termino. Devuelve el id del cierre o None."""
+    with _CIERRE_LOCK:
+        ap, c = _turno_actual()
+        if not ap or c:
+            return None
+        ahora = _ahora()
+        tope = fin_jornada(ap["fecha"])
+        if ahora <= tope:
+            return None
+        calc = _calculo_cierre(ap, tope)
+        pend = _mesas_con_consumo(ref=_corte_de(ap["fecha"]), abiertas_hasta=_ts(tope))
+        aviso = ""
+        if pend:
+            n = len(pend)
+            aviso = (f"Quedaron {n} mesa{'s' if n != 1 else ''} abierta{'s' if n != 1 else ''} "
+                     f"({_fmt_plata(sum(m['importe'] for m in pend))}, la más antigua de hace "
+                     f"{_hace(pend[0]['minutos'])}) y pasa{'n' if n != 1 else ''} al turno siguiente")
+        cid = insert("""INSERT INTO cierres_caja (usuario_id,fecha,total_ventas,total_gastos,efectivo,tarjeta,
+                            transferencia,diferencia,observaciones,created_at,efectivo_esperado,ventana_desde,
+                            ventana_hasta,fondo_inicial,version_calculo,efectivo_no_contado,cierre_automatico,
+                            conteo_estado,detectado_at,aviso)
+                            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,1,'pendiente',?,?)""",
+                     (ap["usuario_id"], calc["fecha"], calc["total_ventas"], calc["gastos"], 0,
+                      calc["cobrado"].get("tarjeta", 0), calc["cobrado"].get("transferencia", 0), 0, "",
+                      _ts(tope), calc["efectivo_esperado"], calc["desde"], calc["hasta"], calc["fondo_inicial"],
+                      CIERRE_VERSION_CALCULO, _ts(ahora), aviso))
+    log_action("Cierre automático",
+               f"Turno {calc['fecha']} cerrado por la hora de corte (hasta las {_txt_corte(ap['fecha'])}; detectado "
+               f"{ahora.strftime('%d/%m %H:%M')}{', ' + origen if origen else ''}) — ventas {_fmt_plata(calc['total_ventas'])}"
+               f" — efectivo esperado {_fmt_plata(calc['efectivo_esperado'])}, pendiente de conteo"
+               + (f" — {aviso}" if aviso else ""), nombre="Sistema", color="")
+    hacer_respaldo_async("cierre")
+    return cid
+
+def auto_cierre_al_iniciar():
+    """Al arrancar el servidor (fuera de un pedido): cierre automatico si corresponde."""
+    try:
+        with app.app_context():
+            return _auto_cierre("al iniciar el servidor")
+    except Exception as ex:
+        print(f"[cierre automatico] {ex}")
+        return None
+
+def _conteos_pendientes():
+    """Cierres automaticos vigentes con el efectivo pendiente de conteo (mas viejo primero)."""
+    filas = rows_to_list(q("""SELECT id, fecha, created_at, detectado_at, efectivo_esperado, fondo_inicial,
+                                     total_ventas, ventana_desde, ventana_hasta, aviso
+                              FROM cierres_caja WHERE conteo_estado='pendiente' AND reabierta=0 ORDER BY id"""))
+    for f in filas:
+        f["corte_txt"] = _txt_corte(f["fecha"])
+    return filas
+
+_PANTALLAS_AUTO_CIERRE = {"caja", "reporte", "inicio"}
+
+@app.post("/api/cierre/<int:cid>/conteo")
+@auth_required
+def conteo_posterior(cid):
+    """Resuelve el efectivo de un cierre automatico pendiente, UNA sola vez:
+    {efectivo, confirmar_diferencia} -> Contado tarde (mismo flujo de diferencia que el
+    cierre: 409 requiere=diferencia), o {no_se_puede_contar: true} -> Sin contar."""
+    if g.user["rol"] not in ("caja","admin","owner"): return jsonify({"error":"Sin permiso"}), 403
+    d = request.get_json(silent=True) or {}
+    no_se_puede = d.get("no_se_puede_contar") is True
+    contado = 0.0
+    if not no_se_puede:
+        raw = d.get("efectivo")
+        if raw is None or (isinstance(raw, str) and not raw.strip()):
+            return jsonify({"error": "Cargá el efectivo contado o elegí 'No se puede contar'"}), 400
+        try:
+            contado = float(raw)
+        except (TypeError, ValueError):
+            return jsonify({"error": "Efectivo contado inválido"}), 400
+        if contado < 0:
+            return jsonify({"error": "El efectivo contado no puede ser negativo"}), 400
+    quien = g.user.get("nombre", "")
+    with _CIERRE_LOCK:
+        c = row_to_dict(qone("SELECT * FROM cierres_caja WHERE id=?", (cid,)))
+        if not c:
+            return jsonify({"error": "Cierre no encontrado"}), 404
+        if c.get("conteo_estado") != "pendiente":
+            ya = CONTEO_ESTADOS.get(c.get("conteo_estado") or "", "no es un cierre automático pendiente")
+            return jsonify({"error": f"Este cierre ya no está pendiente de conteo ({ya}): se resuelve una sola vez."}), 409
+        ahora = _ts(_ahora())
+        if no_se_puede:
+            q("UPDATE cierres_caja SET conteo_estado='sin_contar', conteo_por=?, conteo_at=? WHERE id=?", (quien, ahora, cid))
+            dif = None
+        else:
+            esperado = float(c["efectivo_esperado"] or 0)
+            dif = round(contado - esperado, 2)
+            if abs(dif) >= 0.005:
+                conf = d.get("confirmar_diferencia")
+                try:
+                    ok = conf is not None and round(float(conf), 2) == dif
+                except (TypeError, ValueError):
+                    ok = False
+                if not ok:
+                    tipo = "faltante" if dif < 0 else "sobrante"
+                    msg = (f"Falta efectivo: {_fmt_plata(abs(dif))}." if dif < 0 else f"Sobra efectivo: {_fmt_plata(dif)}.") + \
+                          f" Esperado {_fmt_plata(esperado)}, contado {_fmt_plata(contado)}."
+                    return jsonify({"requiere": "diferencia", "tipo": tipo, "diferencia": dif, "efectivo_contado": round(contado, 2),
+                                    "calculo": {"fondo_inicial": c["fondo_inicial"], "efectivo_esperado": esperado,
+                                                "desde": c["ventana_desde"], "hasta": c["ventana_hasta"]},
+                                    "error": msg}), 409
+            q("""UPDATE cierres_caja SET efectivo=?, diferencia=?, efectivo_no_contado=0, conteo_estado='contado_tarde',
+                 conteo_por=?, conteo_at=? WHERE id=?""", (round(contado, 2), dif, quien, ahora, cid))
+    if no_se_puede:
+        log_action("Cierre sin contar", f"Cierre automático #{cid} de la jornada {c['fecha']}: no se puede contar el "
+                                        f"efectivo (esperado {_fmt_plata(c['efectivo_esperado'] or 0)}) — queda Sin contar")
+        return jsonify({"ok": True, "conteo_estado": "sin_contar"})
+    det = "sin diferencia" if dif == 0 else ("faltante " if dif < 0 else "sobrante ") + _fmt_plata(abs(dif))
+    log_action("Conteo posterior", f"Cierre automático #{cid} de la jornada {c['fecha']}: contado {_fmt_plata(contado)}, "
+                                   f"esperado {_fmt_plata(c['efectivo_esperado'] or 0)} — {det}")
+    return jsonify({"ok": True, "conteo_estado": "contado_tarde", "diferencia": dif})
+
 @app.get("/api/caja/estado")
 @auth_required
 def caja_estado():
+    if request.args.get("pantalla") in _PANTALLAS_AUTO_CIERRE:
+        _auto_cierre(f"pantalla {request.args.get('pantalla')}")
     est = _estado_caja()
+    est["conteos_pendientes"] = _conteos_pendientes()
     est["cierre"] = _con_reaperturas(est["cierre"])
     return jsonify(est)
 
@@ -2078,6 +2223,7 @@ def caja_estado():
 def abrir_caja():
     if g.user["rol"] not in ("caja","admin","owner"):
         return jsonify({"error":"Sin permiso"}), 403
+    _auto_cierre("al abrir la caja")
     est = _estado_caja()
     if est["cierre"]:
         # Un solo cierre vigente por turno: el turno de hoy ya se cerro; para seguir
@@ -2104,7 +2250,7 @@ def abrir_caja():
     if est["turno_vencido"]:
         log_action("Jornada sin cerrar", f"Jornada {est['turno_vencido']['fecha']} quedó sin cierre")
     log_action("Apertura de caja", "Turno abierto" + (f" — fondo inicial {_fmt_plata(fondo)}" if fondo else ""))
-    return jsonify({"ok": True})
+    return jsonify({"ok": True, "conteos_pendientes": _conteos_pendientes()})
 
 @app.get("/api/cierre/mesas-abiertas")
 @auth_required
@@ -2118,6 +2264,7 @@ def cierre_mesas_abiertas():
 def cierre_previo():
     """Lo que el sistema sabe del turno abierto (para autocompletar el cierre)."""
     if g.user["rol"] not in ("caja","admin","owner"): return jsonify({"error":"Sin permiso"}), 403
+    _auto_cierre("pantalla de cierre")
     est = _estado_caja()
     if not _turno_a_cerrar(est):
         return jsonify({"error": "No hay un turno abierto"}), 409
@@ -2239,6 +2386,7 @@ def get_cierres():
 @auth_required
 def get_cierres_historial():
     if g.user["rol"] not in ("caja","admin","owner"): return jsonify({"error":"Sin permiso"}), 403
+    _auto_cierre("historial de cierres")
     hoy   = jornada_de(_ahora()).isoformat()
     desde = _jornada_arg(request.args.get("desde"), hoy[:8] + "01")
     hasta = _jornada_arg(request.args.get("hasta"), hoy)
@@ -2252,6 +2400,9 @@ def get_cierres_historial():
     for c in cierres:
         f = c["fecha"]
         c["veces_reabierto"] = 0 if c["reabierta"] else _veces_reabierto(f)
+        c["corte_txt"] = _txt_corte(f)
+        if c.get("cierre_automatico"):
+            c["cajero"] = "Automático"
         wj = ventana_jornadas(f)
         # Vigente: subtotales de la JORNADA (suman su total_ventas). Reemplazado: los de
         # SU ventana, lo que ese cierre contaba cuando se hizo.
@@ -4237,6 +4388,30 @@ def print_reporte():
         except: return s
 
     titulo = f"Reporte {desde} / {hasta}" if rango else f"Reporte del día — {desde}"
+    cierre_html = ""
+    if not rango:
+        cv = _cierre_vigente(desde)
+        if cv:
+            partes = ["Cierre automático (corte " + _txt_corte(desde) + ")" if cv.get("cierre_automatico") else
+                      "Cierre " + str(cv["created_at"])[8:10] + "/" + str(cv["created_at"])[5:7] + " " + str(cv["created_at"])[11:16]]
+            ce = cv.get("conteo_estado")
+            if ce == "pendiente":
+                partes.append("Pendiente de conteo")
+            elif ce == "contado_tarde":
+                partes.append(f"Contado tarde ({cv.get('conteo_por') or ''} {str(cv.get('conteo_at') or '')[8:10]}/{str(cv.get('conteo_at') or '')[5:7]} "
+                              f"{str(cv.get('conteo_at') or '')[11:16]}): dif. {fmt(cv['diferencia'])}")
+            elif cv.get("efectivo_no_contado"):
+                partes.append("Sin contar")
+            elif (cv.get("version_calculo") or 1) >= 2:
+                partes.append(f"dif. efectivo {fmt(cv['diferencia'])}")
+            nre = _veces_reabierto(desde)
+            if nre:
+                partes.append(f"Reabierto {nre} {'vez' if nre == 1 else 'veces'}")
+            cierre_html = f"<div class='titulo'>{' — '.join(partes)}</div>"
+            if cv.get("aviso"):
+                cierre_html += f"<div class='titulo'><small>{cv['aviso']}</small></div>"
+        else:
+            cierre_html = "<div class='titulo'>Sin cierre</div>"
 
     filas_bar = "".join(
         f"<tr><td>{b['producto_nombre']}</td><td class='c'>{b['qty']}</td>"
@@ -4258,7 +4433,7 @@ def print_reporte():
     if rango:
         cierres_r = rows_to_list(q("""
             SELECT cc.fecha, cc.total_ventas, cc.total_gastos, cc.diferencia, cc.reabierta, cc.version_calculo,
-                   cc.efectivo_no_contado, cc.created_at
+                   cc.efectivo_no_contado, cc.created_at, cc.cierre_automatico, cc.conteo_estado
             FROM cierres_caja cc WHERE cc.fecha BETWEEN ? AND ? ORDER BY cc.fecha DESC, cc.id DESC
         """, (desde, hasta)))
         for c in cierres_r:
@@ -4272,6 +4447,10 @@ def print_reporte():
             c["_etq"] = ("<br><small>Reemplazado</small>" if c["reabierta"] else
                          f"<br><small>Reabierto {n} {'vez' if n == 1 else 'veces'}</small>" if n else "")
             c["_estilo"] = " style='color:#888'" if c["reabierta"] else ""
+            if c.get("cierre_automatico"):
+                c["_etq"] += "<br><small>Cierre automático</small>"
+                if c.get("conteo_estado") == "contado_tarde":
+                    c["_etq"] += "<br><small>Contado tarde</small>"
             if c["_mod"]:
                 c["_etq"] += "<br><small>Pago modificado después del cierre</small>"
             for t in (_txt_anuladas(_fichas_anuladas(wj)), _txt_mesas_anuladas(_mesas_anuladas(wj))):
@@ -4282,7 +4461,8 @@ def print_reporte():
                 f"<tr{c['_estilo']}><td>{c['fecha']}{c['_etq']}</td><td class='r'>{fmt(c['total_ventas'])}</td>"
                 f"<td class='r' style='color:#c00'>{fmt(c['total_gastos'])}</td>"
                 f"<td class='r'>{fmt(float(c['total_ventas'] or 0)-float(c['total_gastos'] or 0))}</td>"
-                + (f"<td class='r'>Sin contar</td></tr>" if c.get('efectivo_no_contado') else
+                + ("<td class='r'>Pendiente de conteo</td></tr>" if c.get('conteo_estado') == 'pendiente' else
+                   f"<td class='r'>Sin contar</td></tr>" if c.get('efectivo_no_contado') else
                  f"<td class='r'>{fmt(c['diferencia'])}"
                  f"<br><small>{'efectivo' if (c.get('version_calculo') or 1) >= 2 else 'calc. anterior'}</small></td></tr>")
                 for c in cierres_r)
@@ -4313,6 +4493,7 @@ td.c{{text-align:center;padding:2px 4px}}
 </style></head><body>
 {f'<div class="local">{cfg_nombre(cfg)}</div>' if cfg_nombre(cfg) else ""}
 <div class="titulo">{titulo}</div>
+{cierre_html}
 <hr>
 <div class="sec">BARRA</div>
 <table>
@@ -4766,6 +4947,7 @@ if __name__ == "__main__":
         sys.exit(2)
 
     init_db()
+    auto_cierre_al_iniciar()          # turno de una jornada ya terminada: cierre automatico
     # Respaldo de arranque en su hilo (no demora el inicio); solo si el último
     # respaldo exitoso tiene más de 1 hora. Ver _respaldo_inicio().
     _threading.Thread(target=_respaldo_inicio, daemon=True, name="respaldo-inicio").start()

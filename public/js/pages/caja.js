@@ -31,6 +31,7 @@ Pages.caja = async function() {
       content.innerHTML = `
         <div class="empty-state" style="padding-top:80px">
           <div style="font-size:56px;margin-bottom:12px">🔒</div>
+          ${Pages.caja._bannerConteo(sym)}
           <h3 style="margin-bottom:8px">Turno sin abrir</h3>
           ${puedeAbrir
             ? `<p style="color:var(--text3);margin-bottom:24px">Abrí el turno para comenzar a operar.</p>
@@ -71,6 +72,7 @@ Pages.caja = async function() {
     const v = res.ventana || {};
     const esTurno = v.tipo === 'turno';
     content.innerHTML = `
+      ${Pages.caja._bannerConteo(sym)}
       <div class="text-muted text-sm" style="margin-bottom:8px" title="Lo que se muestra es lo que va a cerrar el cierre de caja">
         ${esTurno ? `Turno de la jornada del ${String(v.jornada).split('-').reverse().join('/')} · desde ${UI.fmtDateTime(v.desde)} hasta ahora`
                   : `Jornada del ${String(res.fecha).split('-').reverse().join('/')}`}
@@ -352,10 +354,91 @@ Pages.caja._confirmarReabrir = async function(cid) {
 /* Texto de la diferencia de un cierre: v2 = solo efectivo; v1 = calculo anterior. */
 Pages.caja._difTexto = function(c, sym) {
   if ((c.version_calculo || 1) < 2) return `Diferencia (cálculo anterior): <strong>${UI.money(c.diferencia, sym)}</strong>`;
+  if (c.conteo_estado === 'pendiente') return `Efectivo: <strong>Pendiente de conteo</strong>`;
   if (c.efectivo_no_contado) return `Efectivo: <strong>Sin contar</strong>`;
   const d = parseFloat(c.diferencia || 0);
-  return d === 0 ? `Efectivo: <strong>sin diferencia</strong>`
-    : `${d < 0 ? 'Faltante' : 'Sobrante'} de efectivo: <strong>${UI.money(Math.abs(d), sym)}</strong>`;
+  const tarde = c.conteo_estado === 'contado_tarde' ? ' (contado tarde)' : '';
+  return d === 0 ? `Efectivo: <strong>sin diferencia</strong>${tarde}`
+    : `${d < 0 ? 'Faltante' : 'Sobrante'} de efectivo: <strong>${UI.money(Math.abs(d), sym)}</strong>${tarde}`;
+};
+
+/* Estado de un cierre automatico para mostrar ('' si es un cierre comun) */
+Pages.caja._estadoAuto = function(c) {
+  if (!c || !c.cierre_automatico) return '';
+  return { pendiente: 'Cierre automático · Pendiente de conteo', contado_tarde: 'Cierre automático · Contado tarde',
+           sin_contar: 'Cierre automático · Sin contar' }[c.conteo_estado] || 'Cierre automático';
+};
+
+/* ── Cierre automatico por corte: conteo posterior del efectivo ─────────────── */
+Pages.caja._bannerConteo = function(sym) {
+  const l = (App.conteosPendientes && App.conteosPendientes()) || [];
+  const puede = ['admin','caja','owner'].includes(App.user().rol);
+  return l.map(c => `<div class="card" style="border-left:3px solid var(--amber);margin-bottom:12px;padding:10px 14px;text-align:left">
+      <div style="color:var(--amber);font-weight:700">Cierre automático de la jornada del ${String(c.fecha).split('-').reverse().join('/')}: efectivo pendiente de conteo</div>
+      <div style="color:var(--text2);font-size:12px;margin-top:4px">Se cerró sola a la hora de corte (${c.corte_txt}). Efectivo esperado: <b>${UI.money(c.efectivo_esperado, sym)}</b>.</div>
+      ${c.aviso ? `<div style="color:var(--amber);font-size:12px;margin-top:4px">${c.aviso}.</div>` : ''}
+      ${puede ? `<button class="btn btn-primary btn-sm" style="margin-top:8px" onclick="Pages.caja._conteoPendiente(App.conteosPendientes().find(x => x.id === ${c.id}))">Cargar el conteo</button>` : ''}
+    </div>`).join('');
+};
+
+Pages.caja._conteoPendiente = function(c) {
+  if (!c) return;
+  const sym = App.config().moneda || '$';
+  const j = String(c.fecha).split('-').reverse().join('/');
+  Pages.caja._pendConteo = null;
+  UI.closeAllModals();
+  UI.modal({
+    title: 'Cierre automático: efectivo pendiente de conteo', size: 'modal-sm',
+    body: `<p style="color:var(--text2);line-height:1.5;margin-bottom:8px">La caja de la jornada del <b>${j}</b> se cerró automáticamente
+             a la hora de corte (${c.corte_txt}). El cierre incluye las ventas hasta el corte.</p>
+           ${c.aviso ? `<p style="color:var(--amber);font-size:12px;margin-bottom:8px">${c.aviso}.</p>` : ''}
+           <p style="margin-bottom:8px">Efectivo esperado: <b>${UI.money(c.efectivo_esperado, sym)}</b></p>
+           <p style="color:var(--amber);font-weight:600;margin-bottom:8px" id="cp-aviso">Cargalo solo si el cajón no se tocó desde el cierre.</p>
+           <div class="form-group"><label>Efectivo contado</label>
+             <input class="form-control font-mono" id="cp-ef" type="number" step="0.01" min="0"></div>
+           <p style="color:var(--text3);font-size:12px">Se resuelve una sola vez: queda como <b>Contado tarde</b> (con tu usuario y la hora) o <b>Sin contar</b>.</p>`,
+    footer: `<button class="btn btn-ghost" onclick="UI.closeModal(this)">Más tarde</button>
+             <button class="btn btn-ghost" onclick="Pages.caja._noSePuedeContar(${c.id})">No se puede contar</button>
+             <button class="btn btn-primary" onclick="Pages.caja._cargarConteo(${c.id})">Cargar conteo</button>`
+  });
+  setTimeout(() => document.getElementById('cp-ef')?.focus(), 100);
+};
+
+Pages.caja._cargarConteo = function(cid) {
+  const raw = String(document.getElementById('cp-ef')?.value || '').trim();
+  const ef = parseFloat(raw);
+  if (raw === '' || isNaN(ef) || ef < 0) { UI.toast('Cargá el efectivo contado (o elegí "No se puede contar")', 'error'); return; }
+  Pages.caja._pendConteo = { efectivo: ef };
+  return Pages.caja._enviarConteo(cid);
+};
+
+Pages.caja._noSePuedeContar = function(cid) {
+  UI.confirm('El efectivo de este cierre queda <b>Sin contar</b> de forma definitiva. ¿Confirmás?', () => {
+    Pages.caja._pendConteo = { no_se_puede_contar: true };
+    Pages.caja._enviarConteo(cid);
+  });
+};
+
+/* Mismo flujo que el cierre: un 409 con diferencia pide confirmar ESE monto. */
+Pages.caja._enviarConteo = async function(cid) {
+  const sym = App.config().moneda || '$';
+  const body = Pages.caja._pendConteo;
+  if (!body) return;
+  try {
+    const r = await API.post(`/api/cierre/${cid}/conteo`, body);
+    Pages.caja._pendConteo = null;
+    UI.closeAllModals();
+    const d = parseFloat(r.diferencia || 0);
+    UI.toast(r.conteo_estado === 'sin_contar' ? 'El cierre quedó Sin contar'
+      : d === 0 ? 'Conteo cargado: sin diferencia'
+      : `Conteo cargado. ${d < 0 ? 'Faltante' : 'Sobrante'} de efectivo: ${UI.money(Math.abs(d), sym)}`, 'ok', 4000);
+    await App.checkCaja();
+    if (App.page && App.page() === 'caja') Pages.caja();          // saca el aviso de la pantalla
+  } catch(e) {
+    if (e.status === 409 && e.data && e.data.requiere === 'diferencia') return Pages.caja._confirmarDiferencia(e.data, cid);
+    UI.toast(e.message, 'error', 6000);
+    await App.checkCaja();
+  }
 };
 
 const _fh = s => s ? `${s.slice(8,10)}/${s.slice(5,7)} ${s.slice(11,16)}` : '';
@@ -444,7 +527,7 @@ Pages.caja._cargarPrevio = async function(sym) {
     Pages.caja._previo = p;
     box.innerHTML = `Jornada del <b>${p.fecha.split('-').reverse().join('/')}</b>, ventas desde ${_fh(p.desde)}`
       + (p.cruza_dias && !p.cortado_en_fin_jornada ? `<div style="color:var(--amber);margin-top:4px">⚠ El turno cruza la medianoche: el cierre incluye las ventas desde ${_fh(p.desde)}.</div>` : '')
-      + (p.cortado_en_fin_jornada ? `<div style="color:var(--amber);margin-top:4px">⚠ La jornada terminó el ${_fh(p.fin_jornada)}: el cierre incluye las ventas hasta esa hora. Lo cobrado después es de la jornada siguiente.</div>` : '')
+      + (p.cortado_en_fin_jornada ? `<div style="color:var(--amber);margin-top:4px">⚠ La jornada del ${p.fecha.split('-').reverse().join('/').slice(0, 5)} fue hasta las ${String(p.corte_at || '').slice(11, 16)} del ${String(p.corte_at || '').slice(8, 10)}/${String(p.corte_at || '').slice(5, 7)} (hora de corte): el cierre incluye las ventas hasta el corte. Lo cobrado después es de la jornada siguiente.</div>` : '')
       + (p.fondo_inicial > 0 ? `<div style="margin-top:4px">Fondo inicial: <b>${UI.money(p.fondo_inicial, sym)}</b></div>` : '');
     med.innerHTML = (p.medios_mostrar || []).map(m => `
       <div class="form-group"><label>${UI.medioNombre(m)} <span style="font-weight:400;color:var(--text3)">según el sistema</span></label>
@@ -579,12 +662,19 @@ Pages.caja._confirmarAnularMesa = async function(ordenId) {
   } catch(e) { UI.toast(e.message, 'error'); }
 };
 
-Pages.caja._confirmarDiferencia = function(r) {
+Pages.caja._confirmarDiferencia = function(r, conteoId) {
   const sym = App.config().moneda || '$';
   const c = r.calculo || {}, falt = r.tipo === 'faltante', monto = UI.money(Math.abs(r.diferencia), sym);
   const fila = (t, v, fuerte) => `<tr><td style="padding:3px 0;${fuerte ? 'font-weight:700' : 'color:var(--text2)'}">${t}</td>
     <td class="font-mono" style="text-align:right;${fuerte ? 'font-weight:700' : ''}">${v}</td></tr>`;
-  Pages.caja._pend = { ...Pages.caja._pend, confirmar_diferencia: r.diferencia };
+  const enviar = conteoId ? `Pages.caja._enviarConteo(${conteoId})` : 'Pages.caja._enviarCierre()';
+  if (conteoId) Pages.caja._pendConteo = { ...Pages.caja._pendConteo, confirmar_diferencia: r.diferencia };
+  else Pages.caja._pend = { ...Pages.caja._pend, confirmar_diferencia: r.diferencia };
+  // el conteo posterior no trae el desglose: efectivo cobrado = esperado - fondo
+  const desglose = c.cobrado
+    ? `${fila('+ Efectivo cobrado (mesas y delivery)', UI.money(((c.cobrado || {}).efectivo || 0) - ((c.barra || {}).efectivo || 0), sym))}
+       ${fila('+ Barra cobrada en efectivo', UI.money((c.barra || {}).efectivo, sym))}`
+    : fila('+ Efectivo cobrado (mesas, delivery y barra)', UI.money(parseFloat(c.efectivo_esperado || 0) - parseFloat(c.fondo_inicial || 0), sym));
   UI.closeAllModals();
   UI.modal({
     title: falt ? `Faltante de efectivo: ${monto}` : `Sobrante de efectivo: ${monto}`, size: 'modal-sm',
@@ -592,14 +682,14 @@ Pages.caja._confirmarDiferencia = function(r) {
              ${falt ? `En la caja hay ${monto} MENOS de lo esperado.` : `En la caja hay ${monto} MÁS de lo esperado.`}</p>
            <table style="width:100%;font-size:13px">
              ${fila('Fondo inicial', UI.money(c.fondo_inicial, sym))}
-             ${fila('+ Efectivo cobrado (mesas y delivery)', UI.money(((c.cobrado || {}).efectivo || 0) - ((c.barra || {}).efectivo || 0), sym))}
-             ${fila('+ Barra cobrada en efectivo', UI.money((c.barra || {}).efectivo, sym))}
+             ${desglose}
              ${fila('= Efectivo esperado', UI.money(c.efectivo_esperado, sym), true)}
              ${fila('Efectivo contado', UI.money(r.efectivo_contado, sym), true)}
            </table>
            ${c.gastos > 0 ? `<p style="color:var(--text3);font-size:12px;margin-top:8px">Gastos del turno: ${UI.money(c.gastos, sym)} (los pagan los dueños, no salen de la caja).</p>` : ''}
-           <p style="color:var(--text3);font-size:12px;margin-top:10px">Ventas desde ${_fh(c.desde)} hasta ${_fh(c.hasta)}. Volvé a contar antes de confirmar.</p>`,
+           <p style="color:var(--text3);font-size:12px;margin-top:10px">Ventas desde ${_fh(c.desde)} hasta ${_fh(c.hasta)}. Volvé a contar antes de confirmar.</p>
+           ${conteoId ? '<p style="color:var(--amber);font-size:12px;margin-top:6px">Cargalo solo si el cajón no se tocó desde el cierre.</p>' : ''}`,
     footer: `<button class="btn btn-ghost" onclick="UI.closeModal(this)">Volver a contar</button>
-             <button class="btn ${falt ? 'btn-danger' : 'btn-primary'}" onclick="Pages.caja._enviarCierre()">Cerrar con ${falt ? 'faltante' : 'sobrante'} de ${monto}</button>`
+             <button class="btn ${falt ? 'btn-danger' : 'btn-primary'}" onclick="${enviar}">${conteoId ? 'Guardar conteo' : 'Cerrar'} con ${falt ? 'faltante' : 'sobrante'} de ${monto}</button>`
   });
 };
