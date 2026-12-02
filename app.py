@@ -1483,11 +1483,11 @@ def _sql_jornada(col):
 #   - Los gastos los pagan los dueños: NO salen de la caja. Se informan, no restan.
 #   - Barra = venta de mostrador de la pantalla "Barra" (bar_ventas, una ficha por
 #     producto, sin mesa). Se cobra en el momento en la misma caja: su efectivo entra
-#     al cajon y su transferencia a la transferencia "segun el sistema". Las fichas
-#     viejas sin medio cuentan como efectivo. total_ventas = mesas + barra + delivery.
+#     al cajon y lo demas (transferencia, tarjeta: cualquier medio activo) a su medio
+#     "segun el sistema". Las fichas viejas sin medio cuentan como efectivo.
+#     total_ventas = mesas + barra + delivery.
 #   - Los productos de sector barra de una ORDEN se cobran con la orden (mesas).
 CIERRE_VERSION_CALCULO      = 2
-BARRA_MEDIOS = ("efectivo", "transferencia")
 # medio de una ficha de barra (vacio/NULL en las viejas -> efectivo)
 _SQL_MEDIO_BARRA = "COALESCE(NULLIF(LOWER(TRIM(medio_pago)),''),'efectivo')"
 
@@ -3851,9 +3851,7 @@ def bar_imprimir():
     pid = d.get('producto_id')
     if not pid: return jsonify({"error":"Falta producto_id"}), 400
     medio = str(d.get("medio_pago") or "efectivo").strip().lower()
-    if medio not in BARRA_MEDIOS and medio in MEDIOS_PAGO:
-        return jsonify({"error": "En la barra se cobra en efectivo o transferencia"}), 400
-    err = _medio_rechazado(medio)
+    err = _medio_rechazado(medio)          # cualquier medio activo de Configuracion
     if err: return jsonify({"error": err}), 400
 
     prod = row_to_dict(qone(
@@ -3993,13 +3991,11 @@ def _ficha_txt(f):
 @app.put("/api/bar/ventas/<int:fid>/medio")
 @auth_required
 def cambiar_medio_ficha(fid):
-    """Corrige el medio de una ficha de barra (efectivo/transferencia activos) mientras
+    """Corrige el medio de una ficha de barra (cualquier medio activo) mientras
     su jornada no tenga cierre vigente ni haya pasado el corte. Queda en el log."""
     f, err = _ficha_editable(fid)
     if err: return err
     nuevo = str((request.get_json(silent=True) or {}).get("medio_pago") or "").strip().lower()
-    if nuevo not in BARRA_MEDIOS:
-        return jsonify({"error": "En la barra se cobra en efectivo o transferencia"}), 400
     e = _medio_rechazado(nuevo)
     if e: return jsonify({"error": e}), 400
     if nuevo == f["medio"]:

@@ -33,10 +33,10 @@ Pages.bar = async function() {
 
 Pages.bar._productos   = [];
 /* Medio de pago de las fichas (venta de mostrador): queda elegido para los toques
-   siguientes; por defecto efectivo. Solo efectivo/transferencia activos. */
+   siguientes; por defecto efectivo. Cualquier medio activo de Configuración. */
 Pages.bar._medio       = 'efectivo';
 Pages.bar._mediosBarra = function() {
-  return UI.mediosActivos().filter(m => m === 'efectivo' || m === 'transferencia');
+  return UI.mediosActivos();
 };
 Pages.bar._medioActual = function() {
   const ok = Pages.bar._mediosBarra();
@@ -122,7 +122,7 @@ Pages.bar._render = function() {
          ${medios.map(m => `<button class="btn btn-sm ${m === medio ? 'btn-primary' : 'btn-ghost'}" data-medio="${m}"
              onclick="Pages.bar._setMedio('${m}')">${UI.medioNombre(m)}</button>`).join('')}
        </div>`
-    : `<div class="bar-filter-row" id="bar-medio" style="color:var(--red)">No hay Efectivo ni Transferencia activos en Configuración: no se puede vender en la barra.</div>`;
+    : `<div class="bar-filter-row" id="bar-medio" style="color:var(--red)">No hay formas de pago activas en Configuración: no se puede vender en la barra.</div>`;
 
   content.innerHTML = `
     ${medioHtml}
@@ -137,7 +137,7 @@ Pages.bar._imprimir = async function(pid) {
   }
 
   const medio = Pages.bar._medioActual();
-  if (!medio) { UI.toast('No hay Efectivo ni Transferencia activos en Configuración.', 'warn'); return; }
+  if (!medio) { UI.toast('No hay formas de pago activas en Configuración.', 'warn'); return; }
   const btn = document.getElementById(`bar-btn-${pid}`);
   if (!btn || btn.dataset.printing) return;
 

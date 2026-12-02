@@ -379,7 +379,7 @@ Pages.caja._avisoSinCerrar = function() {
 Pages.caja._filaFicha = function(v, sym) {
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const medio = v.medio || 'efectivo';
-  const medios = UI.mediosActivos().filter(m => m === 'efectivo' || m === 'transferencia');
+  const medios = UI.mediosActivos().slice();
   if (!medios.includes(medio)) medios.unshift(medio);
   if (v.anulada_at) {
     return `<tr style="opacity:.5" title="Anulada por ${esc(v.anulada_por)}: ${esc(v.anulada_motivo)}">
