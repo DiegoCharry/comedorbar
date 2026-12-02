@@ -1023,6 +1023,9 @@ def cobrar(oid):
     # Con turno vencido o sin caja abierta NO se rechaza (lo toma la jornada nueva).
     if _estado_caja()["cierre"]:
         return jsonify({"error": _MSG_CAJA_CERRADA}), 403
+    # Una mesa sin productos no se cobra (seria una venta de $0): se libera.
+    if not qone("SELECT 1 FROM orden_items WHERE orden_id=? AND cantidad>0 LIMIT 1", (oid,)):
+        return jsonify({"error": "La mesa no tiene productos: liberala"}), 400
     desc  = float(d.get("descuento",0) or 0)
     total = max(0, float(orden["subtotal"]) - desc)
     now   = _ahora().isoformat()

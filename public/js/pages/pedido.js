@@ -295,6 +295,7 @@ Pages.pedido.cobrar = function(ordenId) {
   const sym = App.config().moneda || '$';
   const ord = Pages.pedido._orden;
   if (!ord) return;
+  if (!(ord.items || []).some(i => (i.cantidad || 0) > 0)) { UI.toast('La mesa no tiene productos: liberala', 'warn'); return; }
   // Solo las formas de pago activas en Configuración; la primera queda elegida.
   const medios = UI.mediosActivos();
   const tabs   = medios.map((m, i) =>
