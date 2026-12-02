@@ -3866,9 +3866,26 @@ def get_bar_ventas():
 @app.delete("/api/bar/ventas")
 @auth_required
 def clear_bar_ventas():
-    fecha = request.args.get("fecha", date.today().isoformat())
-    q("DELETE FROM bar_ventas WHERE fecha=?", (fecha,))
-    return jsonify({"ok": True})
+    """Borra las fichas de barra de la JORNADA ACTUAL, solo si no tiene cierre vigente,
+    con confirmacion (409 requiere=confirmar con cantidad y total) y registro en el log."""
+    if g.user["rol"] not in ("caja", "admin", "owner"):
+        return jsonify({"error": "Sin permiso"}), 403
+    actual = jornada_de(_ahora()).isoformat()
+    j = _jornada_arg(request.args.get("fecha"), actual)
+    jtxt = f"{j[8:10]}/{j[5:7]}"
+    if j != actual:
+        return jsonify({"error": f"Solo se pueden borrar las fichas de la jornada actual (no las del {jtxt})."}), 409
+    if _cierre_vigente(j):
+        return jsonify({"error": "Jornada cerrada: reabrí la caja para modificar"}), 409
+    w = ventana_jornadas(j); W = _sql_args(w)
+    n, tot = qone(f"SELECT COUNT(*), COALESCE(SUM(precio),0) FROM bar_ventas WHERE {_sql_en('created_at', w)}", W)
+    if (request.get_json(silent=True) or {}).get("confirmar") is not True:
+        return jsonify({"requiere": "confirmar", "cantidad": n, "total": float(tot or 0),
+                        "error": f"Se van a borrar {n} fichas de barra ({_fmt_plata(tot or 0)}) de la jornada del {jtxt}. "
+                                 f"Confirmá para borrarlas."}), 409
+    q(f"DELETE FROM bar_ventas WHERE {_sql_en('created_at', w)}", W)
+    log_action("Borró fichas de barra", f"Jornada {j}: {n} fichas, {_fmt_plata(tot or 0)}")
+    return jsonify({"ok": True, "borradas": n})
 
 @app.get("/print/bar-resumen")
 @auth_required
