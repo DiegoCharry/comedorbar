@@ -1872,7 +1872,9 @@ def _ventas_por_sector(w):
 def _deliveries_pendientes():
     """{cantidad, total} de los deliveries cargados y todavia sin entregar (aviso al cerrar:
     no entran en el cierre; se cobran al entregarlos, en la jornada en que se entregan)."""
-    n, tot = qone("SELECT COUNT(*), COALESCE(SUM(total),0) FROM pedidos_delivery WHERE estado<>'entregado'")
+    # Solo los pendientes reales (venta por cobrar): ni entregados, ni cancelados, ni
+    # cualquier otro estado que no sea 'pendiente'.
+    n, tot = qone("SELECT COUNT(*), COALESCE(SUM(total),0) FROM pedidos_delivery WHERE estado='pendiente'")
     return {"cantidad": int(n or 0), "total": float(tot or 0)}
 
 def _corte_de(dia):
