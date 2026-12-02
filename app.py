@@ -300,6 +300,9 @@ def init_db():
             db.execute("ALTER TABLE ordenes ADD COLUMN monto_pago2 REAL DEFAULT 0")
         if 'pago_modificado_at' not in cols:      # "Editar pago": ultima modificacion
             db.execute("ALTER TABLE ordenes ADD COLUMN pago_modificado_at TEXT")
+        for col in ("anulada_motivo", "anulada_por"):   # "Anular con motivo" (mesa abierta)
+            if col not in cols:
+                db.execute(f"ALTER TABLE ordenes ADD COLUMN {col} TEXT")
         db.commit()
     except Exception:
         pass
@@ -903,8 +906,8 @@ def abrir_mesa(mesa_id):
     if ya: return jsonify({"error":"Mesa ya abierta","orden_id":ya["id"]}), 400
     d    = request.json or {}
     ref  = d.get("referencia", "")
-    oid  = insert("INSERT INTO ordenes (mesa_id,mesero_id,referencia) VALUES (?,?,?)",
-                  (mesa_id, g.user["id"], ref))
+    oid  = insert("INSERT INTO ordenes (mesa_id,mesero_id,referencia,abierta_at) VALUES (?,?,?,?)",
+                  (mesa_id, g.user["id"], ref, _ahora().strftime("%Y-%m-%d %H:%M:%S")))
     mesa = row_to_dict(qone("SELECT nombre FROM mesas WHERE id=?", (mesa_id,)))
     det  = (mesa["nombre"] if mesa else f"Mesa {mesa_id}") + (f' — "{ref}"' if ref else "")
     log_action("Abrió mesa", det)
@@ -992,7 +995,7 @@ def cobrar(oid):
         return jsonify({"error": "Caja cerrada: reabrila para cobrar"}), 403
     desc  = float(d.get("descuento",0) or 0)
     total = max(0, float(orden["subtotal"]) - desc)
-    now   = datetime.now().isoformat()
+    now   = _ahora().isoformat()
     fp1 = d.get("forma_pago") or medios_activos()[0]
     fp2 = d.get("forma_pago2") or ""
     mp2 = float(d.get("monto_pago2",0) or 0)
@@ -1046,6 +1049,31 @@ def cancelar_orden(oid):
     if _orden_cerrada(oid): return jsonify({"error": _MSG_JORNADA_CERRADA}), 409
     q("UPDATE ordenes SET estado='cancelada',cerrada_at=? WHERE id=?", (datetime.now().isoformat(), oid))
     return jsonify({"ok":True})
+
+@app.post("/api/ordenes/<int:oid>/anular")
+@auth_required
+def anular_orden(oid):
+    """Anula una mesa ABIERTA con consumo sin cobrar (motivo obligatorio). No se borra:
+    queda cancelada con motivo, usuario y hora; no cuenta en ningun total; queda en el
+    log y se informa en historial y reporte ("Mesas anuladas")."""
+    if g.user["rol"] not in ("caja", "admin", "owner"):
+        return jsonify({"error": "Sin permiso"}), 403
+    motivo = str((request.get_json(silent=True) or {}).get("motivo") or "").strip()[:300]
+    if not motivo:
+        return jsonify({"error": "Indicá el motivo de la anulación"}), 400
+    o = row_to_dict(qone("SELECT o.*, m.nombre AS mesa FROM ordenes o JOIN mesas m ON m.id=o.mesa_id WHERE o.id=?", (oid,)))
+    if not o:
+        return jsonify({"error": "Orden no encontrada"}), 404
+    if o["estado"] != "abierta":
+        return jsonify({"error": "Solo se anula una mesa abierta (esta ya está cobrada o cancelada)"}), 409
+    items = q("SELECT nombre_snapshot, cantidad FROM orden_items WHERE orden_id=? AND cantidad>0", (oid,))
+    ahora = _ahora()
+    q("UPDATE ordenes SET estado='cancelada', cerrada_at=?, anulada_motivo=?, anulada_por=? WHERE id=?",
+      (ahora.isoformat(), motivo, g.user.get("nombre", ""), oid))
+    det_items = ", ".join(f"{r['cantidad']}x {r['nombre_snapshot']}" for r in items) or "sin productos"
+    log_action("Anuló mesa", f"{o['mesa']} — orden #{oid}, {_fmt_plata(o['total'] or 0)} ({det_items}), "
+                             f"abierta {str(o['abierta_at'])[8:10]}/{str(o['abierta_at'])[5:7]} {str(o['abierta_at'])[11:16]} — motivo: {motivo}")
+    return jsonify({"ok": True})
 
 def _recalc(oid):
     row = qone("SELECT COALESCE(SUM(cantidad*precio_snapshot),0) AS s FROM orden_items WHERE orden_id=?", (oid,))
@@ -1711,6 +1739,44 @@ def _fmt_plata(x):
     s = f"{abs(float(x)):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
     return f"{'-' if float(x) < 0 else ''}{sym}{s}"
 
+def _hace(minutos):
+    m = max(0, int(minutos))
+    if m < 60:
+        return f"{m} minuto{'s' if m != 1 else ''}"
+    h = m // 60
+    return f"{h} hora{'s' if h != 1 else ''}"
+
+def _mesas_con_consumo(ref=None, abiertas_hasta=None):
+    """Mesas ABIERTAS con productos (las vacias se ignoran), la mas antigua primero:
+    [{orden_id, mesa_id, mesa, importe, abierta_at, minutos}]. minutos = antiguedad a la
+    hora `ref` (por defecto ahora). abiertas_hasta: solo las abiertas hasta ese instante."""
+    ref = ref or _ahora()
+    extra, args = "", ()
+    if abiertas_hasta:
+        extra, args = " AND julianday(o.abierta_at) <= julianday(?)", (abiertas_hasta,)
+    filas = rows_to_list(q(f"""
+        SELECT o.id AS orden_id, m.id AS mesa_id, m.nombre AS mesa, o.abierta_at, o.total AS importe
+        FROM ordenes o JOIN mesas m ON m.id=o.mesa_id
+        WHERE o.estado='abierta' AND EXISTS (SELECT 1 FROM orden_items oi WHERE oi.orden_id=o.id AND oi.cantidad>0){extra}
+        ORDER BY julianday(o.abierta_at), o.id""", args))
+    for f in filas:
+        try:
+            ab = datetime.fromisoformat(str(f["abierta_at"]).strip().replace(" ", "T")[:26])
+            f["minutos"] = max(0, int((ref - ab).total_seconds() // 60))
+        except Exception:
+            f["minutos"] = 0
+        f["importe"] = float(f["importe"] or 0)
+    return filas
+
+def _mesas_anuladas(w):
+    """{cantidad, total} de las mesas anuladas con motivo en la ventana w (no suman)."""
+    n, tot = qone(f"SELECT COUNT(*), COALESCE(SUM(total),0) FROM ordenes WHERE estado='cancelada' "
+                  f"AND anulada_motivo IS NOT NULL AND {_sql_en('cerrada_at', w)}", _sql_args(w))
+    return {"cantidad": int(n or 0), "total": float(tot or 0)}
+
+def _txt_mesas_anuladas(ma):
+    return f"Mesas anuladas: {ma['cantidad']} ({_fmt_plata(ma['total'])})" if ma["cantidad"] else ""
+
 def _entrega_at(created_at, hora_entrega):
     """Fecha-hora de entrega de un pedido: la primera vez que llega su hora_entrega
     ("HH:MM") desde que se cargo (con 1 h de tolerancia: un pedido cargado 20:30 para
@@ -2040,6 +2106,13 @@ def abrir_caja():
     log_action("Apertura de caja", "Turno abierto" + (f" — fondo inicial {_fmt_plata(fondo)}" if fondo else ""))
     return jsonify({"ok": True})
 
+@app.get("/api/cierre/mesas-abiertas")
+@auth_required
+def cierre_mesas_abiertas():
+    """Mesas con consumo sin cobrar (bloquean el cierre manual)."""
+    if g.user["rol"] not in ("caja","admin","owner"): return jsonify({"error":"Sin permiso"}), 403
+    return jsonify(_mesas_con_consumo())
+
 @app.get("/api/cierre/previo")
 @auth_required
 def cierre_previo():
@@ -2061,10 +2134,14 @@ def cierre_caja():
     409 requiere="diferencia": diferencia != 0 y confirmar_diferencia no coincide
         (si entro otro cobro, el monto cambio y se vuelve a preguntar)."""
     if g.user["rol"] not in ("caja","admin","owner"): return jsonify({"error":"Sin permiso"}), 403
-    mesas_ocupadas = q("SELECT m.nombre FROM mesas m JOIN ordenes o ON o.mesa_id=m.id WHERE o.estado='abierta' AND m.activa=1")
-    if mesas_ocupadas:
-        nombres = ", ".join(r["nombre"] for r in mesas_ocupadas)
-        return jsonify({"error": f"Hay mesas ocupadas: {nombres}"}), 409
+    # Mesas con consumo sin cobrar: no se cierra (las abiertas sin productos se ignoran).
+    pend = _mesas_con_consumo()
+    if pend:
+        n = len(pend)
+        return jsonify({"requiere": "mesas_abiertas", "mesas": pend,
+                        "error": f"Hay {n} mesa{'s' if n != 1 else ''} con consumo sin cobrar "
+                                 f"({_fmt_plata(sum(m['importe'] for m in pend))}): "
+                                 f"{', '.join(m['mesa'] for m in pend)}. Cobralas o anulalas con motivo."}), 409
     d = request.json or {}
     raw = d.get("efectivo")
     vacio = raw is None or (isinstance(raw, str) and not raw.strip())
@@ -2190,6 +2267,7 @@ def get_cierres_historial():
             f"AND pago_modificado_at IS NOT NULL AND julianday(pago_modificado_at) > julianday(?) LIMIT 1",
             _sql_args(wj) + (c["created_at"],)))
         c["fichas_anuladas"] = _fichas_anuladas(wj)          # de la jornada (no suman)
+        c["mesas_anuladas"]  = _mesas_anuladas(wj)
     return jsonify(cierres)
 
 @app.get("/api/reporte")
@@ -2294,6 +2372,7 @@ def get_reporte():
                     "total":total_mesas+total_bar+total_delivery, "cierre":cierre,
                     "por_forma_pago": por_forma_pago, "bar_por_medio": bar_por_medio,
                     "fichas_anuladas": _fichas_anuladas(w),        # del periodo (no suman)
+                    "mesas_anuladas": _mesas_anuladas(w),
                     "por_dia": por_dia,
                     "top_productos": top_productos})
 
@@ -4140,6 +4219,7 @@ def print_reporte():
     total_gen      = total_mesas + total_bar + total_delivery
     bar_medio      = _barra_por_medio(w)
     anuladas_txt   = _txt_anuladas(_fichas_anuladas(w))
+    mesas_an_txt   = _txt_mesas_anuladas(_mesas_anuladas(w))
     fp_tot = {}                      # por medio: mesas (con pago dividido) + delivery + barra
     for m in mesas:
         mp2 = float(m.get("monto_pago2") or 0) if m.get("forma_pago2") else 0.0
@@ -4194,9 +4274,9 @@ def print_reporte():
             c["_estilo"] = " style='color:#888'" if c["reabierta"] else ""
             if c["_mod"]:
                 c["_etq"] += "<br><small>Pago modificado después del cierre</small>"
-            fa_txt = _txt_anuladas(_fichas_anuladas(wj))
-            if fa_txt:
-                c["_etq"] += f"<br><small>{fa_txt}</small>"
+            for t in (_txt_anuladas(_fichas_anuladas(wj)), _txt_mesas_anuladas(_mesas_anuladas(wj))):
+                if t:
+                    c["_etq"] += f"<br><small>{t}</small>"
         if cierres_r:
             filas_h = "".join(
                 f"<tr{c['_estilo']}><td>{c['fecha']}{c['_etq']}</td><td class='r'>{fmt(c['total_ventas'])}</td>"
@@ -4248,6 +4328,7 @@ td.c{{text-align:center;padding:2px 4px}}
 <tr class="th"><td>Mesa</td><td class="c">Hora</td><td>Pago</td><td class="r">Total</td></tr>
 {filas_mesas}
 <tr class="sub"><td colspan="3">Subtotal MESAS</td><td class="r">{fmt(total_mesas)}</td></tr>
+{f"<tr><td colspan='4'><small>{mesas_an_txt} — no suman</small></td></tr>" if mesas_an_txt else ""}
 </table>
 <hr>
 <div class="sec">DELIVERY</div>

@@ -462,20 +462,10 @@ Pages.caja._cerrar = async function() {
   const obs = document.getElementById('cc-obs').value;
   const sym = App.config().moneda || '$';
 
+  // Mesas con consumo sin cobrar: no se cierra (las abiertas sin productos no cuentan)
   try {
-    const mesas = await API.get('/api/mesas');
-    const ocupadas = mesas.filter(m => m.orden_id);
-    if (ocupadas.length > 0) {
-      const nombres = ocupadas.map(m => m.nombre).join(', ');
-      UI.modal({
-        title: 'No se puede cerrar la caja', size: 'modal-sm',
-        body: `<p style="color:var(--text2);margin-bottom:10px">Hay <strong>${ocupadas.length} mesa${ocupadas.length>1?'s':''} ocupada${ocupadas.length>1?'s':''}</strong>:</p>
-               <p style="color:var(--amber);font-weight:600">${nombres}</p>
-               <p style="color:var(--text3);font-size:12px;margin-top:10px">Cerrá o cobrá todas las mesas antes de cerrar la caja.</p>`,
-        footer: `<button class="btn btn-primary" onclick="UI.closeModal(this)">Entendido</button>`
-      });
-      return;
-    }
+    const pend = await API.get('/api/cierre/mesas-abiertas');
+    if (pend.length > 0) return Pages.caja._mesasAbiertas(pend);
   } catch(e) { UI.toast(e.message, 'error'); return; }
 
   // Efectivo vacío NO es cero: hay que confirmar que no se contó.
@@ -516,8 +506,77 @@ Pages.caja._enviarCierre = async function() {
     Pages.caja();
   } catch(e) {
     if (e.status === 409 && e.data && e.data.requiere === 'diferencia') return Pages.caja._confirmarDiferencia(e.data);
+    if (e.status === 409 && e.data && e.data.requiere === 'mesas_abiertas') return Pages.caja._mesasAbiertas(e.data.mesas || []);
     UI.toast(e.message, 'error');
   }
+};
+
+/* Antiguedad legible de una mesa abierta (minutos) */
+Pages.caja._antiguedad = function(min) {
+  min = Math.max(0, parseInt(min || 0, 10));
+  if (min < 60) return `${min} min`;
+  const h = Math.floor(min / 60), m = min % 60;
+  return `${h} h${m ? ` ${m} min` : ''}`;
+};
+
+/* Lista de mesas con consumo sin cobrar que bloquean el cierre: Cobrar / Anular con motivo */
+Pages.caja._mesasAbiertas = function(pend) {
+  const sym = App.config().moneda || '$';
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  Pages.caja._pendMesas = pend;
+  const total = pend.reduce((s, m) => s + parseFloat(m.importe || 0), 0);
+  UI.closeAllModals();
+  UI.modal({
+    title: 'No se puede cerrar la caja', size: 'modal-md',
+    body: `<p style="color:var(--text2);margin-bottom:10px">Hay <strong>${pend.length} mesa${pend.length > 1 ? 's' : ''} con consumo sin cobrar</strong>
+             (${UI.money(total, sym)}). Cobralas o anulalas con motivo; las mesas abiertas sin productos no cuentan.</p>
+           <table style="width:100%;font-size:13px" id="cc-mesas-abiertas">
+             <thead><tr><th style="text-align:left">Mesa</th><th style="text-align:right">Importe</th><th style="text-align:right">Abierta hace</th><th></th></tr></thead>
+             <tbody>${pend.map(m => `<tr>
+               <td style="padding:4px 0;font-weight:600">${esc(m.mesa)}</td>
+               <td class="font-mono" style="text-align:right">${UI.money(m.importe, sym)}</td>
+               <td style="text-align:right;color:var(--text3)">${Pages.caja._antiguedad(m.minutos)}</td>
+               <td style="text-align:right;white-space:nowrap">
+                 <button class="btn btn-primary btn-sm" onclick="Pages.caja._cobrarMesa(${m.mesa_id}, ${m.orden_id})">Cobrar</button>
+                 <button class="btn btn-ghost btn-sm" onclick="Pages.caja._anularMesa(${m.orden_id})">Anular</button></td>
+             </tr>`).join('')}</tbody>
+           </table>`,
+    footer: `<button class="btn btn-ghost" onclick="UI.closeModal(this)">Volver</button>`
+  });
+};
+
+Pages.caja._cobrarMesa = async function(mesaId, ordenId) {
+  UI.closeAllModals();
+  await App.navigate('mesas');
+  Pages.pedido(mesaId, ordenId);
+};
+
+Pages.caja._anularMesa = function(ordenId) {
+  const sym = App.config().moneda || '$';
+  const m = (Pages.caja._pendMesas || []).find(x => x.orden_id === ordenId) || {};
+  UI.closeAllModals();
+  UI.modal({
+    title: 'Anular mesa', size: 'modal-sm',
+    body: `<p style="color:var(--text2);margin-bottom:10px">${String(m.mesa || '').replace(/</g, '&lt;')} — ${UI.money(m.importe, sym)}, abierta hace ${Pages.caja._antiguedad(m.minutos)}.
+             La mesa se cierra sin cobrar: no cuenta en las ventas, queda registrada con el motivo y el dueño la ve en el historial.</p>
+           <div class="form-group"><label>Motivo *</label><input class="form-control" id="anm-motivo" maxlength="300"
+             placeholder="Ej.: se fueron sin pagar, mesa cargada por error"></div>`,
+    footer: `<button class="btn btn-ghost" onclick="Pages.caja._mesasAbiertas(Pages.caja._pendMesas || [])">Volver</button>
+             <button class="btn btn-danger" onclick="Pages.caja._confirmarAnularMesa(${ordenId})">Anular mesa</button>`
+  });
+  setTimeout(() => document.getElementById('anm-motivo')?.focus(), 100);
+};
+
+Pages.caja._confirmarAnularMesa = async function(ordenId) {
+  const motivo = String(document.getElementById('anm-motivo')?.value || '').trim();
+  if (!motivo) return UI.toast('Indicá el motivo', 'warn');
+  try {
+    await API.post(`/api/ordenes/${ordenId}/anular`, { motivo });
+    UI.toast('Mesa anulada', 'success');
+    const pend = await API.get('/api/cierre/mesas-abiertas');
+    if (pend.length) Pages.caja._mesasAbiertas(pend);
+    else { UI.closeAllModals(); UI.toast('No quedan mesas con consumo: ya podés cerrar la caja', 'success'); }
+  } catch(e) { UI.toast(e.message, 'error'); }
 };
 
 Pages.caja._confirmarDiferencia = function(r) {
