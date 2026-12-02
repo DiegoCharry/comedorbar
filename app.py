@@ -448,6 +448,9 @@ def init_db():
         fecha           TEXT NOT NULL DEFAULT (date('now','localtime')),
         created_at      TEXT NOT NULL DEFAULT (datetime('now','localtime'))
     )""")
+    # Migración: medio de pago de la venta de mostrador (vacio en las fichas viejas = efectivo)
+    if "medio_pago" not in [r[1] for r in db.execute("PRAGMA table_info(bar_ventas)").fetchall()]:
+        db.execute("ALTER TABLE bar_ventas ADD COLUMN medio_pago TEXT DEFAULT ''")
     db.commit()
     db.close()
 
@@ -1472,12 +1475,23 @@ def _sql_jornada(col):
 #   - Cierres viejos (version_calculo=1) no se recalculan: diferencia = (efectivo +
 #     tarjeta + transferencia) - ventas. Los nuevos (2): diferencia SOLO del efectivo.
 
-# EFECTIVO ESPERADO = fondo inicial + efectivo cobrado en mesas y delivery.
+# EFECTIVO ESPERADO = fondo inicial + efectivo cobrado en mesas, delivery y barra.
 #   - Los gastos los pagan los dueños: NO salen de la caja. Se informan, no restan.
-#   - Los productos de barra van en la misma orden que la comida (sector de la
-#     categoria): ya estan en lo cobrado. Las fichas de la pantalla "Barra"
-#     (bar_ventas: sin orden y sin medio de pago) se informan, no suman.
+#   - Barra = venta de mostrador de la pantalla "Barra" (bar_ventas, una ficha por
+#     producto, sin mesa). Se cobra en el momento en la misma caja: su efectivo entra
+#     al cajon y su transferencia a la transferencia "segun el sistema". Las fichas
+#     viejas sin medio cuentan como efectivo. total_ventas = mesas + barra + delivery.
+#   - Los productos de sector barra de una ORDEN se cobran con la orden (mesas).
 CIERRE_VERSION_CALCULO      = 2
+BARRA_MEDIOS = ("efectivo", "transferencia")
+# medio de una ficha de barra (vacio/NULL en las viejas -> efectivo)
+_SQL_MEDIO_BARRA = "COALESCE(NULLIF(LOWER(TRIM(medio_pago)),''),'efectivo')"
+
+def _barra_por_medio(w):
+    """{medio: monto} de las fichas de barra dentro de la ventana w (_sql_en)."""
+    return {r[0]: float(r[1] or 0) for r in q(
+        f"SELECT {_SQL_MEDIO_BARRA}, COALESCE(SUM(precio),0) FROM bar_ventas WHERE {_sql_en('created_at', w)} "
+        f"GROUP BY 1", _sql_args(w))}
 import threading as _threading_caja      # (el import de _threading esta mas abajo, en respaldos)
 _CIERRE_LOCK = _threading_caja.Lock()
 
@@ -1643,7 +1657,14 @@ def _calculo_cierre(ap, ahora):
     for dv in q(f"SELECT total, forma_pago FROM pedidos_delivery WHERE estado='entregado' AND {en_w('entregado_at')}", w):
         ventas += float(dv["total"] or 0)
         sumar(dv["forma_pago"], float(dv["total"] or 0))
-    barra  = float(qone(f"SELECT COALESCE(SUM(precio),0) FROM bar_ventas WHERE {en_w('created_at')}", w)[0] or 0)
+    barra_medio = {}
+    for b in q(f"SELECT {_SQL_MEDIO_BARRA} AS medio, COALESCE(SUM(precio),0) AS tot FROM bar_ventas "
+               f"WHERE {en_w('created_at')} GROUP BY 1", w):
+        tot = float(b["tot"] or 0)
+        ventas += tot
+        sumar(b["medio"], tot)
+        k = _medio_cierre(b["medio"]); barra_medio[k] = barra_medio.get(k, 0.0) + tot
+    barra  = sum(barra_medio.values())
     gastos = float(qone(f"SELECT COALESCE(SUM(monto),0)  FROM gastos     WHERE {en_w('created_at')}", w)[0] or 0)
     fondo  = float(ap.get("fondo_inicial") or 0)
     esperado = fondo + cobrado["efectivo"]
@@ -1654,8 +1675,10 @@ def _calculo_cierre(ap, ahora):
         "fondo_inicial": r2(fondo),
         "cobrado": {k: r2(v) for k, v in cobrado.items()},
         "qr_como_transferencia": r2(qr_viejo),
-        # informativos (no entran en el esperado)
+        # gastos: informativo (no entra en el esperado). Barra: incluida en cobrado y
+        # en total_ventas; aca su total y su desglose por medio para mostrarlo.
         "gastos": r2(gastos), "fichas_barra": r2(barra), "total_ventas": r2(ventas),
+        "barra": {k: r2(v) for k, v in barra_medio.items()},
         "efectivo_esperado": r2(esperado),
         # autocompletado: solo medios activos (distintos de efectivo) con cobros en la ventana
         "medios_mostrar": [m for m in MEDIOS_PAGO if m != "efectivo" and m in activos and cobrado.get(m, 0) > 0.004],
@@ -1942,11 +1965,14 @@ def resumen():
                    WHERE o.estado='pagada' AND {_sql_en('o.cerrada_at', w)} ORDER BY o.cerrada_at""", W)
     detalle_del = q(f"""SELECT id, nombre AS mesa, entregado_at AS cerrada_at, total, forma_pago, hora_entrega, 0 AS descuento, 1 AS es_delivery
                    FROM pedidos_delivery WHERE estado='entregado' AND {_sql_en('entregado_at', w)} ORDER BY entregado_at""", W)
-    tv = float(ventas["tot"] or 0) + float(ventas_del["tot"] or 0)
+    bar_medio = _barra_por_medio(w)
+    total_bar = sum(bar_medio.values())
+    # total_ventas = mesas + barra + delivery (como el cierre)
+    tv = float(ventas["tot"] or 0) + float(ventas_del["tot"] or 0) + total_bar
     tg = float(gastos["tot"] or 0)
-    # Combinar por_forma_pago (mesas + delivery)
+    # Combinar por_forma_pago (mesas + delivery + barra)
     pago_map = {}
-    for r in list(por_pago) + list(por_pago_del):
+    for r in list(por_pago) + list(por_pago_del) + [{"forma_pago": k, "total": v} for k, v in bar_medio.items()]:
         k = r["forma_pago"] or "efectivo"
         pago_map[k] = pago_map.get(k, 0) + float(r["total"] or 0)
     combined_pago = [{"forma_pago": k, "total": v} for k, v in pago_map.items()]
@@ -1954,6 +1980,7 @@ def resumen():
     return jsonify({"fecha":fecha, "ventana": info,
                     "cant_ordenes": int(ventas["cnt"] or 0) + int(ventas_del["cnt"] or 0),
                     "total_ventas": tv, "por_forma_pago": combined_pago,
+                    "total_bar": total_bar, "bar_por_medio": bar_medio,
                     "total_gastos": tg, "diferencia": tv - tg,
                     "detalle": rows_to_list(detalle),
                     "detalle_delivery": rows_to_list(detalle_del),
@@ -2187,6 +2214,9 @@ def get_reporte():
     for d in delivery:
         fp = (d["forma_pago"] or "efectivo").lower()
         fp_map[fp] = fp_map.get(fp, 0) + float(d["total"] or 0)
+    bar_por_medio = _barra_por_medio(w)
+    for fp, v in bar_por_medio.items():
+        fp_map[fp] = fp_map.get(fp, 0) + v
     order_fp = ["efectivo", "tarjeta", "transferencia", "qr"]
     por_forma_pago = [{"forma_pago": k, "monto": round(fp_map.pop(k), 2)}
                       for k in order_fp if k in fp_map]
@@ -2247,7 +2277,7 @@ def get_reporte():
                     "total_mesas":total_mesas, "total_bar":total_bar,
                     "total_delivery":total_delivery, "total_gastos":total_gastos,
                     "total":total_mesas+total_bar+total_delivery, "cierre":cierre,
-                    "por_forma_pago": por_forma_pago,
+                    "por_forma_pago": por_forma_pago, "bar_por_medio": bar_por_medio,
                     "por_dia": por_dia,
                     "top_productos": top_productos})
 
@@ -3816,6 +3846,11 @@ def bar_imprimir():
     d   = request.json or {}
     pid = d.get('producto_id')
     if not pid: return jsonify({"error":"Falta producto_id"}), 400
+    medio = str(d.get("medio_pago") or "efectivo").strip().lower()
+    if medio not in BARRA_MEDIOS and medio in MEDIOS_PAGO:
+        return jsonify({"error": "En la barra se cobra en efectivo o transferencia"}), 400
+    err = _medio_rechazado(medio)
+    if err: return jsonify({"error": err}), 400
 
     prod = row_to_dict(qone(
         "SELECT p.*, c.nombre AS cat_nombre FROM productos p "
@@ -3863,9 +3898,9 @@ def bar_imprimir():
     try:
         _enviar_impresora(e.build(), cfg)
         # Registrar en bar_ventas
-        q("INSERT INTO bar_ventas (producto_id,producto_nombre,precio,usuario_nombre) VALUES (?,?,?,?)",
-          (pid, prod["nombre"], prod["precio"], g.user.get("nombre","")))
-        log_action("Imprimió BAR", prod["nombre"])
+        q("INSERT INTO bar_ventas (producto_id,producto_nombre,precio,usuario_nombre,medio_pago) VALUES (?,?,?,?,?)",
+          (pid, prod["nombre"], prod["precio"], g.user.get("nombre",""), medio))
+        log_action("Imprimió BAR", f"{prod['nombre']} — {_MEDIO_NOMBRE.get(medio, medio)}")
         return jsonify({"ok": True})
     except Exception as ex:
         return jsonify({"error": str(ex)}), 500
@@ -3925,7 +3960,7 @@ def bar_list_printers():
 def get_bar_ventas():
     w, _ = _ventana_pantalla(request.args.get("fecha"))   # turno abierto o jornada
     rows  = rows_to_list(q(
-        f"SELECT * FROM bar_ventas WHERE {_sql_en('created_at', w)} ORDER BY created_at DESC", _sql_args(w)))
+        f"SELECT *, {_SQL_MEDIO_BARRA} AS medio FROM bar_ventas WHERE {_sql_en('created_at', w)} ORDER BY created_at DESC", _sql_args(w)))
     return jsonify(rows)
 
 @app.delete("/api/bar/ventas")
@@ -3965,6 +4000,7 @@ def print_bar_resumen():
     sym   = cfg.get("moneda", "$")
     total = sum(v["subtotal"] for v in ventas)
     cant  = sum(v["qty"] for v in ventas)
+    por_medio = _barra_por_medio(w)
 
     def fmt(n): return f"{sym}{int(round(float(n or 0))):,}".replace(",",".")
 
@@ -3999,6 +4035,7 @@ td.c{{text-align:center;padding:3px 4px}}
 <tr class="th"><td>Producto</td><td class="c">Qty</td><td class="r">P.Unit</td><td class="r">Total</td></tr>
 {filas}
 <tr class="tt"><td colspan="2">TOTAL ({cant} items)</td><td></td><td class="r">{fmt(total)}</td></tr>
+{"".join(f"<tr><td colspan='3'>{_MEDIO_NOMBRE.get(m, m)}</td><td class='r'>{fmt(v)}</td></tr>" for m, v in sorted(por_medio.items()))}
 </table>
 <hr>
 <div class="c" style="font-size:11px">{datetime.now().strftime('%d/%m/%Y %H:%M')}</div><br>
@@ -4014,7 +4051,7 @@ def print_reporte():
     hasta  = _jornada_arg(request.args.get("hasta"), desde)
     w = ventana_jornadas(desde, hasta); W = _sql_args(w)
     rango  = desde != hasta
-    mesas  = rows_to_list(q(f"""SELECT o.id, m.nombre AS mesa, o.cerrada_at, o.total, o.forma_pago
+    mesas  = rows_to_list(q(f"""SELECT o.id, m.nombre AS mesa, o.cerrada_at, o.total, o.forma_pago, o.forma_pago2, o.monto_pago2
                FROM ordenes o JOIN mesas m ON m.id=o.mesa_id
                WHERE o.estado='pagada' AND {_sql_en('o.cerrada_at', w)}
                ORDER BY o.cerrada_at""", W))
@@ -4030,6 +4067,16 @@ def print_reporte():
     total_bar      = sum(float(b["subtotal"] or 0) for b in bar)
     total_delivery = sum(float(d["total"] or 0) for d in deliv)
     total_gen      = total_mesas + total_bar + total_delivery
+    bar_medio      = _barra_por_medio(w)
+    fp_tot = {}                      # por medio: mesas (con pago dividido) + delivery + barra
+    for m in mesas:
+        mp2 = float(m.get("monto_pago2") or 0) if m.get("forma_pago2") else 0.0
+        k = (m["forma_pago"] or "efectivo").lower(); fp_tot[k] = fp_tot.get(k, 0) + float(m["total"] or 0) - mp2
+        if mp2 > 0: k2 = m["forma_pago2"].lower(); fp_tot[k2] = fp_tot.get(k2, 0) + mp2
+    for d in deliv:
+        k = (d["forma_pago"] or "efectivo").lower(); fp_tot[k] = fp_tot.get(k, 0) + float(d["total"] or 0)
+    for k, v in bar_medio.items():
+        fp_tot[k] = fp_tot.get(k, 0) + v
 
     def fmt(n): return f"{sym}{int(round(float(n or 0))):,}".replace(",",".")
     def fmtt(s):
@@ -4117,6 +4164,7 @@ td.c{{text-align:center;padding:2px 4px}}
 <tr class="th"><td>Producto</td><td class="c">Qty</td><td class="r">P.Unit</td><td class="r">Total</td></tr>
 {filas_bar}
 <tr class="sub"><td colspan="2">Subtotal BARRA</td><td></td><td class="r">{fmt(total_bar)}</td></tr>
+{"".join(f"<tr><td colspan='3'>&nbsp;&nbsp;{_MEDIO_NOMBRE.get(k, k)}</td><td class='r'>{fmt(v)}</td></tr>" for k, v in sorted(bar_medio.items()))}
 </table>
 <hr>
 <div class="sec">MESAS</div>
@@ -4134,6 +4182,8 @@ td.c{{text-align:center;padding:2px 4px}}
 </table>
 {historial_html}
 <hr>
+<div class="sec">POR FORMA DE PAGO</div>
+<table>{"".join(f"<tr><td colspan='3'>{_MEDIO_NOMBRE.get(k, k)}</td><td class='r'>{fmt(v)}</td></tr>" for k, v in sorted(fp_tot.items()) if abs(v) > 0.004)}</table>
 <table><tr class="tt"><td colspan="3">TOTAL GENERAL</td><td class="r">{fmt(total_gen)}</td></tr></table>
 <hr>
 <div class="c" style="font-size:10px">{datetime.now().strftime('%d/%m/%Y %H:%M')}</div><br>
