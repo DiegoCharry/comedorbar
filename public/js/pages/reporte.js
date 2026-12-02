@@ -4,8 +4,9 @@
 Pages.reporte = async function() {
   const content = document.getElementById('content');
   const hdrAct  = document.getElementById('header-actions');
-  const hoy     = new Date().toLocaleDateString('sv');
-  const mes1    = (() => { const d = new Date(); d.setDate(1); return d.toLocaleDateString('sv'); })();
+  // Fechas = JORNADAS (la de hoy la decide el servidor: a las 02:00 sigue siendo la de ayer)
+  const hoy     = App.jornada();
+  const mes1    = hoy.slice(0, 8) + '01';
 
   hdrAct.innerHTML = `
     <label style="font-size:12px;color:var(--text3);margin-right:2px">Desde</label>
@@ -36,7 +37,7 @@ Pages.reporte._load = async function() {
   const content = document.getElementById('content');
   const sym     = App.config().moneda || '$';
 
-  const desde = document.getElementById('rep-desde')?.value || new Date().toLocaleDateString('sv');
+  const desde = document.getElementById('rep-desde')?.value || App.jornada();
   const hasta = document.getElementById('rep-hasta')?.value || desde;
 
   content.innerHTML = `<div class="spinner" style="margin:40px auto;display:block"></div>`;
@@ -192,7 +193,8 @@ Pages.reporte._load = async function() {
               <div style="font-size:9px">${(c.version_calculo || 1) >= 2 ? 'efectivo' : 'cálc. anterior'}</div></td>`}
             <td><span class="badge" style="background:${reab?'var(--text3)':'var(--green)'};color:#fff;font-size:10px">
               ${reab ? 'Reemplazado' : 'Cerrado'}</span>
-              ${!reab && c.veces_reabierto ? `<div style="font-size:9px;color:var(--amber);margin-top:2px">Reabierto ${c.veces_reabierto} ${c.veces_reabierto === 1 ? 'vez' : 'veces'}</div>` : ''}</td>
+              ${!reab && c.veces_reabierto ? `<div style="font-size:9px;color:var(--amber);margin-top:2px">Reabierto ${c.veces_reabierto} ${c.veces_reabierto === 1 ? 'vez' : 'veces'}</div>` : ''}
+              ${c.modificado_despues_cierre ? `<div style="font-size:9px;color:var(--amber);margin-top:2px" title="Se usó 'Editar pago' en una venta de esta jornada después de este cierre (ver el log)">Modificado después del cierre</div>` : ''}</td>
           </tr>`;
         }).join('');
 
@@ -500,7 +502,7 @@ Pages.reporte._detalleCierre = function(i) {
 };
 
 Pages.reporte._print = function() {
-  const desde = Pages.reporte._desde || new Date().toLocaleDateString('sv');
+  const desde = Pages.reporte._desde || App.jornada();
   const hasta = Pages.reporte._hasta || desde;
   printWindow(`/print/reporte?desde=${desde}&hasta=${hasta}`);
 };

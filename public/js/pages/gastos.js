@@ -2,7 +2,7 @@
 Pages.gastos = async function() {
   const content = document.getElementById('content');
   const hdrAct  = document.getElementById('header-actions');
-  const hoy     = new Date().toLocaleDateString('sv');
+  const hoy     = App.jornada();   // jornada del servidor
   const sym     = App.config().moneda || '$';
 
   if (!App.cajaAbierta()) return Pages._cajaCerrada(content, hdrAct);
@@ -11,14 +11,14 @@ Pages.gastos = async function() {
   content.innerHTML = `<div class="spinner" style="margin:40px auto;display:block"></div>`;
 
   try {
-    const gastos = await API.get(`/api/gastos?fecha=${hoy}`);
+    const gastos = await API.get('/api/gastos');
     const total  = gastos.reduce((a, g) => a + g.monto, 0);
 
     content.innerHTML = `
       <div style="display:grid;grid-template-columns:1fr 320px;gap:16px">
         <div class="card">
           <div class="card-header">
-            <div class="card-title">Gastos del día <span class="text-muted text-sm">${hoy}</span></div>
+            <div class="card-title">Gastos de la jornada <span class="text-muted text-sm">${hoy.split('-').reverse().join('/')}</span></div>
             <div class="font-mono" style="color:var(--red);font-weight:700">${UI.money(total,sym)}</div>
           </div>
           <div class="table-wrap">

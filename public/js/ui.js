@@ -96,6 +96,13 @@ const UI = {
     if (!iso) return '—';
     return new Date(iso).toLocaleDateString('es-AR');
   },
+  // Hora de entrega de un pedido: entrega_at del servidor (calculada desde la hora de
+  // carga, cruza la medianoche bien); si no viene, hoy a la hora_entrega.
+  etaDelivery(p) {
+    if (p && p.entrega_at) return new Date(p.entrega_at);
+    const [h, m] = ((p && p.hora_entrega) || '00:00').split(':').map(Number);
+    const eta = new Date(); eta.setHours(h, m, 0, 0); return eta;
+  },
   fmtDateTime(iso) { return iso ? `${this.fmtDate(iso)} ${this.fmtTime(iso)}` : '—'; },
   elapsed(iso) {
     if (!iso) return '';

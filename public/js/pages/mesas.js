@@ -123,9 +123,7 @@ Pages.mesas._render = function(mesas, reservas, delivery) {
   if (dvPendientes.length > 0) {
     const now = new Date();
     const hayUrgente = dvPendientes.some(p => {
-      const [h, m] = (p.hora_entrega || '00:00').split(':').map(Number);
-      const eta = new Date(); eta.setHours(h, m, 0, 0);
-      return Math.round((eta - now) / 60000) <= 15;
+      return Math.round((UI.etaDelivery(p) - now) / 60000) <= 15;
     });
     const btnColor = hayUrgente ? 'var(--amber)' : 'var(--green)';
     const btnBg    = hayUrgente ? 'rgba(245,158,11,.15)' : 'rgba(34,197,94,.12)';

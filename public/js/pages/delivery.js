@@ -35,11 +35,9 @@ Pages.delivery = async function() {
   }
 };
 
-Pages.delivery._timeBadge = function(hora_entrega) {
-  const now  = new Date();
-  const [h, m] = (hora_entrega || '00:00').split(':').map(Number);
-  const eta  = new Date(); eta.setHours(h, m, 0, 0);
-  const diff = Math.round((eta - now) / 60000);
+Pages.delivery._timeBadge = function(p) {
+  const hora_entrega = p.hora_entrega;
+  const diff = Math.round((UI.etaDelivery(p) - new Date()) / 60000);
   if (diff < 0)
     return `<span class="badge badge-red">⚠ ${Math.abs(diff)}min tarde</span>`;
   if (diff <= 30)
@@ -68,7 +66,7 @@ Pages.delivery._card = function(p, sym) {
         <span class="font-bold" style="font-size:15px">Pedido #${p.id}</span>
         <span style="margin-left:8px;color:var(--text2)">${p.nombre}</span>
       </div>
-      ${Pages.delivery._timeBadge(p.hora_entrega)}
+      ${Pages.delivery._timeBadge(p)}
     </div>
     <div style="padding:0 16px 8px;display:flex;flex-direction:column;gap:4px">
       ${p.direccion ? `<div class="text-sm">📍 ${p.direccion}</div>` : ''}

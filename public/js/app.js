@@ -8,6 +8,7 @@ const App = (() => {
   let _cajaAbierta     = false;
   let _cajaVencido     = null;   // turno abierto de una jornada ya terminada (se sigue vendiendo)
   let _cajaCorte       = '08:00';
+  let _jornada         = null;     // jornada actual segun el SERVIDOR (no la fecha del navegador)
   let _jornadaSinCerrar = null;  // 'YYYY-MM-DD' de una jornada anterior sin cierre (aviso)
   let _cajaSinApertura = true;
   let _cajaCierre      = null;
@@ -86,6 +87,7 @@ const App = (() => {
       _cajaVencido     = r.turno_vencido || null;
       _jornadaSinCerrar = r.jornada_sin_cerrar || null;
       _cajaCorte       = r.corte || '08:00';
+      _jornada         = r.jornada || null;
     } catch {}
     _pintarAvisoJornada();
   }
@@ -231,9 +233,7 @@ const App = (() => {
       let badge = 0;
       for (const p of pendientes) {
         badge++;
-        const [h, m] = (p.hora_entrega || '00:00').split(':').map(Number);
-        const eta  = new Date(); eta.setHours(h, m, 0, 0);
-        const diff = Math.round((eta - now) / 60000);
+        const diff = Math.round((UI.etaDelivery(p) - now) / 60000);
 
         const k30 = `${p.id}-30`;
         const k0  = `${p.id}-0`;
@@ -402,7 +402,10 @@ const App = (() => {
 
   function setActivePage(page) { _page = page; }
 
-  return { init, logout, navigate, setActivePage, toggleTheme, user, config, reloadConfig, cajaAbierta, cajaSinApertura, cajaCierre, setCajaAbierta, cajaTurnoVencido, jornadaSinCerrar, checkCaja, abrirCaja, _confirmarApertura, shutdown };
+  // Jornada actual (YYYY-MM-DD) segun el servidor; si todavia no respondio, la fecha local.
+  function jornada() { return _jornada || new Date().toLocaleDateString('sv'); }
+
+  return { init, logout, navigate, setActivePage, toggleTheme, user, config, reloadConfig, jornada, cajaAbierta, cajaSinApertura, cajaCierre, setCajaAbierta, cajaTurnoVencido, jornadaSinCerrar, checkCaja, abrirCaja, _confirmarApertura, shutdown };
 })();
 
 document.addEventListener('DOMContentLoaded', () => App.init());

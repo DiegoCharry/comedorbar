@@ -3,15 +3,15 @@ Pages.caja = async function() {
   const content = document.getElementById('content');
   const hdrAct  = document.getElementById('header-actions');
   const sym     = App.config().moneda || '$';
-  const hoy     = new Date().toLocaleDateString('sv');
 
   hdrAct.innerHTML = `<button class="btn btn-ghost btn-sm" onclick="Pages.caja()">${UI.icons.reload}</button>`;
   content.innerHTML = `<div class="spinner" style="margin:40px auto;display:block"></div>`;
 
   try {
     const [res, barVentas] = await Promise.all([
-      API.get(`/api/resumen?fecha=${hoy}`),
-      API.get(`/api/bar/ventas?fecha=${hoy}`)
+      // sin fecha: el servidor devuelve la ventana EXACTA del turno abierto (la que cierra)
+      API.get('/api/resumen'),
+      API.get('/api/bar/ventas')
     ]);
 
 
@@ -65,7 +65,13 @@ Pages.caja = async function() {
       return;
     }
 
+    const v = res.ventana || {};
+    const esTurno = v.tipo === 'turno';
     content.innerHTML = `
+      <div class="text-muted text-sm" style="margin-bottom:8px" title="Lo que se muestra es lo que va a cerrar el cierre de caja">
+        ${esTurno ? `Turno de la jornada del ${String(v.jornada).split('-').reverse().join('/')} · desde ${UI.fmtDateTime(v.desde)} hasta ahora`
+                  : `Jornada del ${String(res.fecha).split('-').reverse().join('/')}`}
+      </div>
       <!-- Stats -->
       <div class="stats-row">
         <div class="stat-card">
@@ -84,7 +90,7 @@ Pages.caja = async function() {
           <div class="stat-sub">${(res.detalle_delivery||[]).length} pedido${(res.detalle_delivery||[]).length !== 1 ? 's' : ''}</div>
         </div>
         <div class="stat-card">
-          <div class="stat-label">Total del día</div>
+          <div class="stat-label">${esTurno ? 'Total del turno' : 'Total de la jornada'}</div>
           <div class="stat-value" style="color:var(--amber)">${UI.money(totalDia, sym)}</div>
         </div>
         <div class="stat-card">
@@ -166,7 +172,7 @@ Pages.caja = async function() {
               <div class="card-title">Barra</div>
               <div style="display:flex;gap:6px;align-items:center">
                 <span class="badge" style="background:var(--blue);color:#fff">${UI.money(totalBar, sym)}</span>
-                <button class="btn btn-ghost btn-sm" onclick="printWindow('/print/bar-resumen?fecha=${hoy}')">${UI.icons.print} Detalle</button>
+                <button class="btn btn-ghost btn-sm" onclick="printWindow('/print/bar-resumen')">${UI.icons.print} Detalle</button>
               </div>
             </div>
             <div class="table-wrap">
