@@ -89,7 +89,7 @@ Pages.delivery._card = function(p, sym) {
       <button class="btn btn-ghost btn-sm" onclick="Pages.delivery.editar(${p.id})">${UI.icons.edit}</button>
       <button class="btn btn-ghost btn-sm" onclick="Pages.delivery.imprimirComanda(${p.id})">${UI.icons.print} Comanda</button>
       <button class="btn btn-success btn-sm" onclick="Pages.delivery.entregar(${p.id},'${(p.nombre||'').replace(/'/g,"\\'")}')">${UI.icons.check} Entregar</button>
-      <button class="btn btn-ghost btn-sm" style="color:var(--red);margin-left:auto" onclick="Pages.delivery.cancelar(${p.id})">${UI.icons.trash}</button>
+      ${['caja', 'admin', 'owner'].includes((App.user() || {}).rol) ? `<button class="btn btn-ghost btn-sm" style="color:var(--red);margin-left:auto" title="Cancelar pedido (con motivo)" onclick="Pages.delivery.cancelar(${p.id})">${UI.icons.trash}</button>` : ''}
     </div>
   </div>`;
 };
@@ -450,12 +450,28 @@ Pages.delivery.entregar = function(pid, nombre) {
 };
 
 /* ── Cancelar ────────────────────────────────────────────── */
+/* Cancelar un pedido pendiente: motivo obligatorio. No se borra: queda cancelado con
+   motivo, usuario y hora, en el log y en "Deliveries cancelados" (no suma). */
 Pages.delivery.cancelar = function(pid) {
-  UI.confirm(`¿Cancelar el pedido #${pid}? Se eliminará permanentemente.`, async () => {
-    try {
-      await API.del(`/api/delivery/${pid}`);
-      UI.toast('Pedido cancelado');
-      Pages.delivery();
-    } catch(e) { UI.toast(e.message,'error'); }
+  UI.modal({
+    title: `Cancelar pedido #${pid}`, size: 'modal-sm',
+    body: `<p style="color:var(--text2);margin-bottom:10px">El pedido queda <b>cancelado</b> (no se borra): no cuenta en las ventas,
+             queda registrado con el motivo y el dueño lo ve en "Deliveries cancelados".</p>
+           <div class="form-group"><label>Motivo *</label><input class="form-control" id="dc-motivo" maxlength="300"
+             placeholder="Ej.: el cliente lo canceló, pedido duplicado"></div>`,
+    footer: `<button class="btn btn-ghost" onclick="UI.closeModal(this)">Volver</button>
+             <button class="btn btn-danger" onclick="Pages.delivery._confirmarCancelar(${pid})">Cancelar pedido</button>`
   });
+  setTimeout(() => document.getElementById('dc-motivo')?.focus(), 100);
+};
+
+Pages.delivery._confirmarCancelar = async function(pid) {
+  const motivo = String(document.getElementById('dc-motivo')?.value || '').trim();
+  if (!motivo) return UI.toast('Indicá el motivo', 'warn');
+  try {
+    await API.post(`/api/delivery/${pid}/cancelar`, { motivo });
+    UI.closeAllModals();
+    UI.toast('Pedido cancelado');
+    Pages.delivery();
+  } catch(e) { UI.toast(e.message, 'error'); }
 };
