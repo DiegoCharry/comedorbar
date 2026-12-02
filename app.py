@@ -1922,9 +1922,11 @@ def _mesas_con_consumo(ref=None, abiertas_hasta=None):
     return filas
 
 def _mesas_anuladas(w):
-    """{cantidad, total} de las mesas anuladas con motivo en la ventana w (no suman)."""
-    n, tot = qone(f"SELECT COUNT(*), COALESCE(SUM(total),0) FROM ordenes WHERE estado='cancelada' "
-                  f"AND anulada_motivo IS NOT NULL AND {_sql_en('cerrada_at', w)}", _sql_args(w))
+    """{cantidad, total} de las mesas anuladas con motivo en la ventana w (no suman).
+    Las mesas VACIAS (sin consumo) no cuentan: no hubo venta que anular."""
+    n, tot = qone(f"SELECT COUNT(*), COALESCE(SUM(total),0) FROM ordenes o WHERE estado='cancelada' "
+                  f"AND anulada_motivo IS NOT NULL AND {_sql_en('cerrada_at', w)} "
+                  f"AND EXISTS (SELECT 1 FROM orden_items it WHERE it.orden_id=o.id AND it.cantidad>0)", _sql_args(w))
     return {"cantidad": int(n or 0), "total": float(tot or 0)}
 
 def _txt_mesas_anuladas(ma):
