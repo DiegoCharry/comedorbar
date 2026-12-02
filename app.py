@@ -451,6 +451,10 @@ def init_db():
     # Migración: medio de pago de la venta de mostrador (vacio en las fichas viejas = efectivo)
     if "medio_pago" not in [r[1] for r in db.execute("PRAGMA table_info(bar_ventas)").fetchall()]:
         db.execute("ALTER TABLE bar_ventas ADD COLUMN medio_pago TEXT DEFAULT ''")
+    bcols = [r[1] for r in db.execute("PRAGMA table_info(bar_ventas)").fetchall()]
+    for col in ("anulada_at", "anulada_por", "anulada_motivo"):     # ficha anulada: no cuenta
+        if col not in bcols:
+            db.execute(f"ALTER TABLE bar_ventas ADD COLUMN {col} TEXT")
     db.commit()
     db.close()
 
@@ -1490,7 +1494,7 @@ _SQL_MEDIO_BARRA = "COALESCE(NULLIF(LOWER(TRIM(medio_pago)),''),'efectivo')"
 def _barra_por_medio(w):
     """{medio: monto} de las fichas de barra dentro de la ventana w (_sql_en)."""
     return {r[0]: float(r[1] or 0) for r in q(
-        f"SELECT {_SQL_MEDIO_BARRA}, COALESCE(SUM(precio),0) FROM bar_ventas WHERE {_sql_en('created_at', w)} "
+        f"SELECT {_SQL_MEDIO_BARRA}, COALESCE(SUM(precio),0) FROM bar_ventas WHERE anulada_at IS NULL AND {_sql_en('created_at', w)} "
         f"GROUP BY 1", _sql_args(w))}
 import threading as _threading_caja      # (el import de _threading esta mas abajo, en respaldos)
 _CIERRE_LOCK = _threading_caja.Lock()
@@ -1659,7 +1663,7 @@ def _calculo_cierre(ap, ahora):
         sumar(dv["forma_pago"], float(dv["total"] or 0))
     barra_medio = {}
     for b in q(f"SELECT {_SQL_MEDIO_BARRA} AS medio, COALESCE(SUM(precio),0) AS tot FROM bar_ventas "
-               f"WHERE {en_w('created_at')} GROUP BY 1", w):
+               f"WHERE anulada_at IS NULL AND {en_w('created_at')} GROUP BY 1", w):
         tot = float(b["tot"] or 0)
         ventas += tot
         sumar(b["medio"], tot)
@@ -2167,7 +2171,7 @@ def get_cierres_historial():
         w = _ventana_de_cierre(c) if c["reabierta"] else wj; W = _sql_args(w)
         c["subtotales_de"] = "ventana" if c["reabierta"] else "jornada"
         c["sub_mesas"]    = float(qone(f"SELECT COALESCE(SUM(total),0) FROM ordenes WHERE estado='pagada' AND {_sql_en('cerrada_at', w)}", W)[0] or 0)
-        c["sub_bar"]      = float(qone(f"SELECT COALESCE(SUM(precio),0) FROM bar_ventas WHERE {_sql_en('created_at', w)}", W)[0] or 0)
+        c["sub_bar"]      = float(qone(f"SELECT COALESCE(SUM(precio),0) FROM bar_ventas WHERE anulada_at IS NULL AND {_sql_en('created_at', w)}", W)[0] or 0)
         c["sub_delivery"] = float(qone(f"SELECT COALESCE(SUM(total),0) FROM pedidos_delivery WHERE estado='entregado' AND {_sql_en('entregado_at', w)}", W)[0] or 0)
         c["sub_gastos"]   = float(qone(f"SELECT COALESCE(SUM(monto),0) FROM gastos WHERE {_sql_en('created_at', w)}", W)[0] or 0)
         # "Editar pago" de una venta de esta jornada hecho despues de este cierre
@@ -2192,7 +2196,7 @@ def get_reporte():
                ORDER BY o.cerrada_at""", W))
     bar = rows_to_list(q(f"""SELECT producto_nombre, COUNT(*) AS qty, SUM(precio) AS subtotal,
                ROUND(SUM(precio)*1.0/COUNT(*),2) AS precio_prom
-               FROM bar_ventas WHERE {_sql_en('created_at', w)}
+               FROM bar_ventas WHERE anulada_at IS NULL AND {_sql_en('created_at', w)}
                GROUP BY producto_nombre ORDER BY qty DESC""", W))
     delivery = rows_to_list(q(f"""SELECT id, nombre, total, forma_pago, hora_entrega, entregado_at
                FROM pedidos_delivery WHERE estado='entregado' AND {_sql_en('entregado_at', w)}
@@ -2228,7 +2232,7 @@ def get_reporte():
                FROM ordenes WHERE estado='pagada' AND {_sql_en('cerrada_at', w)}
                GROUP BY 1""", W))
     dias_bar_q   = rows_to_list(q(f"""SELECT {_sql_jornada('created_at')} AS fecha, SUM(precio) as bar_tot
-               FROM bar_ventas WHERE {_sql_en('created_at', w)}
+               FROM bar_ventas WHERE anulada_at IS NULL AND {_sql_en('created_at', w)}
                GROUP BY 1""", W))
     dias_del_q   = rows_to_list(q(f"""SELECT {_sql_jornada('entregado_at')} as fecha, SUM(total) as del_tot
                FROM pedidos_delivery WHERE estado='entregado' AND {_sql_en('entregado_at', w)}
@@ -2256,7 +2260,7 @@ def get_reporte():
                GROUP BY oi.nombre_snapshot""", W))
     top_bar_q   = rows_to_list(q(f"""SELECT producto_nombre AS nombre,
                COUNT(*) AS qty, SUM(precio) AS subtotal
-               FROM bar_ventas WHERE {_sql_en('created_at', w)}
+               FROM bar_ventas WHERE anulada_at IS NULL AND {_sql_en('created_at', w)}
                GROUP BY producto_nombre""", W))
     top_map = {}
     for r in top_mesas_q + top_bar_q:
@@ -3961,7 +3965,64 @@ def get_bar_ventas():
     w, _ = _ventana_pantalla(request.args.get("fecha"))   # turno abierto o jornada
     rows  = rows_to_list(q(
         f"SELECT *, {_SQL_MEDIO_BARRA} AS medio FROM bar_ventas WHERE {_sql_en('created_at', w)} ORDER BY created_at DESC", _sql_args(w)))
+    # editable: se puede cambiar el medio o anular (jornada sin cierre vigente ni pasado el corte)
+    cerrada = {}
+    for r in rows:
+        j = jornada_de(r["created_at"]).isoformat()
+        if j not in cerrada:
+            cerrada[j] = _jornada_cerrada(r["created_at"])
+        r["editable"] = not r.get("anulada_at") and not cerrada[j]
     return jsonify(rows)
+
+def _ficha_editable(fid):
+    """(ficha, None) si se puede cambiar/anular; si no (None, (respuesta, status))."""
+    if g.user["rol"] not in ("caja", "admin", "owner"):
+        return None, (jsonify({"error": "Sin permiso"}), 403)
+    f = row_to_dict(qone(f"SELECT *, {_SQL_MEDIO_BARRA} AS medio FROM bar_ventas WHERE id=?", (fid,)))
+    if not f:
+        return None, (jsonify({"error": "Ficha no encontrada"}), 404)
+    if _jornada_cerrada(f["created_at"]):        # cierre vigente o pasado el corte
+        return None, (jsonify({"error": _MSG_JORNADA_CERRADA}), 409)
+    if f.get("anulada_at"):
+        return None, (jsonify({"error": "La ficha ya está anulada"}), 409)
+    return f, None
+
+def _ficha_txt(f):
+    return f"Ficha #{f['id']} ({f['producto_nombre']}, {_fmt_plata(f['precio'] or 0)}, {str(f['created_at'])[11:16]})"
+
+@app.put("/api/bar/ventas/<int:fid>/medio")
+@auth_required
+def cambiar_medio_ficha(fid):
+    """Corrige el medio de una ficha de barra (efectivo/transferencia activos) mientras
+    su jornada no tenga cierre vigente ni haya pasado el corte. Queda en el log."""
+    f, err = _ficha_editable(fid)
+    if err: return err
+    nuevo = str((request.get_json(silent=True) or {}).get("medio_pago") or "").strip().lower()
+    if nuevo not in BARRA_MEDIOS:
+        return jsonify({"error": "En la barra se cobra en efectivo o transferencia"}), 400
+    e = _medio_rechazado(nuevo)
+    if e: return jsonify({"error": e}), 400
+    if nuevo == f["medio"]:
+        return jsonify({"ok": True, "sin_cambios": True})
+    q("UPDATE bar_ventas SET medio_pago=? WHERE id=?", (nuevo, fid))
+    log_action("Cambió medio de ficha de barra",
+               f"{_ficha_txt(f)}: {_MEDIO_NOMBRE.get(f['medio'], f['medio'])} → {_MEDIO_NOMBRE[nuevo]}")
+    return jsonify({"ok": True})
+
+@app.post("/api/bar/ventas/<int:fid>/anular")
+@auth_required
+def anular_ficha(fid):
+    """Anula una ficha suelta (motivo obligatorio). No se borra: queda marcada, no cuenta
+    en ningun total y queda en el log. Mismo criterio de jornada que cambiar el medio."""
+    f, err = _ficha_editable(fid)
+    if err: return err
+    motivo = str((request.get_json(silent=True) or {}).get("motivo") or "").strip()[:300]
+    if not motivo:
+        return jsonify({"error": "Indicá el motivo de la anulación"}), 400
+    q("UPDATE bar_ventas SET anulada_at=?, anulada_por=?, anulada_motivo=? WHERE id=?",
+      (_ts(_ahora()), g.user.get("nombre", ""), motivo, fid))
+    log_action("Anuló ficha de barra", f"{_ficha_txt(f)} — {_MEDIO_NOMBRE.get(f['medio'], f['medio'])} — motivo: {motivo}")
+    return jsonify({"ok": True})
 
 @app.delete("/api/bar/ventas")
 @auth_required
@@ -3978,7 +4039,7 @@ def clear_bar_ventas():
     if _cierre_vigente(j):
         return jsonify({"error": "Jornada cerrada: reabrí la caja para modificar"}), 409
     w = ventana_jornadas(j); W = _sql_args(w)
-    n, tot = qone(f"SELECT COUNT(*), COALESCE(SUM(precio),0) FROM bar_ventas WHERE {_sql_en('created_at', w)}", W)
+    n, tot = qone(f"SELECT COUNT(*), COALESCE(SUM(precio),0) FROM bar_ventas WHERE anulada_at IS NULL AND {_sql_en('created_at', w)}", W)
     if (request.get_json(silent=True) or {}).get("confirmar") is not True:
         return jsonify({"requiere": "confirmar", "cantidad": n, "total": float(tot or 0),
                         "error": f"Se van a borrar {n} fichas de barra ({_fmt_plata(tot or 0)}) de la jornada del {jtxt}. "
@@ -3994,7 +4055,7 @@ def print_bar_resumen():
     fecha  = info["jornada"]
     ventas = rows_to_list(q(
         f"""SELECT producto_nombre, precio, COUNT(*) AS qty, SUM(precio) AS subtotal
-           FROM bar_ventas WHERE {_sql_en('created_at', w)}
+           FROM bar_ventas WHERE anulada_at IS NULL AND {_sql_en('created_at', w)}
            GROUP BY producto_nombre, precio ORDER BY producto_nombre""", _sql_args(w)))
     cfg   = get_config_dict()
     sym   = cfg.get("moneda", "$")
@@ -4056,7 +4117,7 @@ def print_reporte():
                WHERE o.estado='pagada' AND {_sql_en('o.cerrada_at', w)}
                ORDER BY o.cerrada_at""", W))
     bar    = rows_to_list(q(f"""SELECT producto_nombre, precio, COUNT(*) AS qty, SUM(precio) AS subtotal
-               FROM bar_ventas WHERE {_sql_en('created_at', w)}
+               FROM bar_ventas WHERE anulada_at IS NULL AND {_sql_en('created_at', w)}
                GROUP BY producto_nombre, precio ORDER BY producto_nombre""", W))
     deliv  = rows_to_list(q(f"""SELECT id, nombre, total, forma_pago, entregado_at
                FROM pedidos_delivery WHERE estado='entregado' AND {_sql_en('entregado_at', w)}
