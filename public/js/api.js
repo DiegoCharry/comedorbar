@@ -42,7 +42,11 @@ const API = (() => {
     if (res.status === 403 && json.must_change_password) {
       ForzarPassword.pedir().then(ok => { if (ok) location.reload(); });
     }
-    if (!res.ok) throw new Error(json.error || `Error ${res.status}`);
+    if (!res.ok) {
+      const err = new Error(json.error || `Error ${res.status}`);
+      err.status = res.status; err.data = json;      // p.ej. el 409 del cierre con el monto
+      throw err;
+    }
     return json;
   }
 

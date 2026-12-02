@@ -305,9 +305,28 @@ const App = (() => {
   function cajaCierre()         { return _cajaCierre; }
   function setCajaAbierta(v)    { _cajaAbierta = v; if (v) _cajaCierre = null; }
 
-  async function abrirCaja() {
+  function abrirCaja() {
+    const sym = (_config && _config.moneda) || '$';
+    UI.modal({
+      title: 'Abrir turno', size: 'modal-sm',
+      body: `<div class="form-group"><label>Fondo inicial (opcional)</label>
+               <input class="form-control" id="ap-fondo" type="number" step="0.01" min="0" placeholder="0.00">
+               <div style="font-size:12px;color:var(--text3);margin-top:6px">Efectivo con el que arranca la caja (${sym}).
+                 Se suma al efectivo esperado del cierre. Vacío = 0.</div>
+             </div>`,
+      footer: `<button class="btn btn-ghost" onclick="UI.closeModal(this)">Cancelar</button>
+               <button class="btn btn-primary" onclick="App._confirmarApertura()">Abrir turno</button>`
+    });
+    setTimeout(() => document.getElementById('ap-fondo')?.focus(), 100);
+  }
+
+  async function _confirmarApertura() {
+    const v = (document.getElementById('ap-fondo')?.value || '').trim();
+    const fondo = v === '' ? 0 : parseFloat(v);
+    if (isNaN(fondo) || fondo < 0) { UI.toast('Fondo inicial inválido', 'error'); return; }
+    UI.closeAllModals();
     try {
-      await API.post('/api/caja/abrir');
+      await API.post('/api/caja/abrir', { fondo_inicial: fondo });
       _cajaAbierta     = true;
       _cajaSinApertura = false;
       _cajaCierre      = null;
@@ -336,7 +355,7 @@ const App = (() => {
 
   function setActivePage(page) { _page = page; }
 
-  return { init, logout, navigate, setActivePage, toggleTheme, user, config, reloadConfig, cajaAbierta, cajaSinApertura, cajaCierre, setCajaAbierta, checkCaja, abrirCaja, shutdown };
+  return { init, logout, navigate, setActivePage, toggleTheme, user, config, reloadConfig, cajaAbierta, cajaSinApertura, cajaCierre, setCajaAbierta, checkCaja, abrirCaja, _confirmarApertura, shutdown };
 })();
 
 document.addEventListener('DOMContentLoaded', () => App.init());

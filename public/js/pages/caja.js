@@ -14,11 +14,6 @@ Pages.caja = async function() {
       API.get(`/api/bar/ventas?fecha=${hoy}`)
     ]);
 
-    const ppMap = {};
-    for (const pp of (res.por_forma_pago || [])) ppMap[pp.forma_pago] = pp.total;
-    // Campo del cierre visible si la forma de pago está activa o si hoy hubo cobros con ella
-    const _activos = UI.mediosActivos();
-    const verCampo = m => _activos.includes(m) || parseFloat(ppMap[m] || 0) > 0;
 
     const totalBar      = barVentas.reduce((s, v) => s + parseFloat(v.precio || 0), 0);
     const totalMesas    = (res.detalle || []).reduce((s, d) => s + parseFloat(d.total || 0), 0);
@@ -59,7 +54,7 @@ Pages.caja = async function() {
           <p style="color:var(--text2);margin-bottom:16px">
             Ventas: <strong>${UI.money(c.total_ventas, sym)}</strong> &nbsp;|&nbsp;
             Gastos: <strong>${UI.money(c.total_gastos, sym)}</strong> &nbsp;|&nbsp;
-            Diferencia: <strong>${UI.money(c.diferencia, sym)}</strong>
+            ${Pages.caja._difTexto(c, sym)}
           </p>
           <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
             <button class="btn btn-primary" onclick="App.navigate('reporte')">Ver Reporte del día</button>
@@ -195,15 +190,11 @@ Pages.caja = async function() {
         <!-- Cierre -->
         <div class="card caja-sticky" style="position:sticky;top:14px">
           <div class="card-header"><div class="card-title">Cierre de Caja</div></div>
-          <div class="form-group" style="${verCampo('efectivo') ? '' : 'display:none'}"><label>Efectivo contado</label>
-            <input class="form-control" id="cc-ef" type="number" step="0.01" placeholder="0.00">
+          <div id="cc-turno" style="font-size:12px;color:var(--text3);margin-bottom:10px">Cargando turno…</div>
+          <div class="form-group"><label>Efectivo contado</label>
+            <input class="form-control" id="cc-ef" type="number" step="0.01" min="0" placeholder="Contá el efectivo de la caja">
           </div>
-          <div class="form-group" style="${verCampo('tarjeta') ? '' : 'display:none'}"><label>Tarjeta</label>
-            <input class="form-control" id="cc-tar" type="number" step="0.01" placeholder="0.00">
-          </div>
-          <div class="form-group" style="${verCampo('transferencia') ? '' : 'display:none'}"><label>Transferencia</label>
-            <input class="form-control" id="cc-tra" type="number" step="0.01" placeholder="0.00">
-          </div>
+          <div id="cc-medios"></div>
           <div class="form-group"><label>Observaciones</label>
             <textarea class="form-control" id="cc-obs" rows="2"></textarea>
           </div>
@@ -212,6 +203,7 @@ Pages.caja = async function() {
         </div>
 
       </div>`;
+    Pages.caja._cargarPrevio(sym);
 
   } catch(e) {
     content.innerHTML = `<div class="empty-state"><p class="text-red">${e.message}</p></div>`;
@@ -332,12 +324,38 @@ Pages.caja._reabrir = function(cid) {
   });
 };
 
+/* Texto de la diferencia de un cierre: v2 = solo efectivo; v1 = calculo anterior. */
+Pages.caja._difTexto = function(c, sym) {
+  if ((c.version_calculo || 1) < 2) return `Diferencia (cálculo anterior): <strong>${UI.money(c.diferencia, sym)}</strong>`;
+  if (String(c.observaciones || '').startsWith('[Efectivo no contado]')) return `Efectivo: <strong>no contado</strong>`;
+  const d = parseFloat(c.diferencia || 0);
+  return d === 0 ? `Efectivo: <strong>sin diferencia</strong>`
+    : `${d < 0 ? 'Faltante' : 'Sobrante'} de efectivo: <strong>${UI.money(Math.abs(d), sym)}</strong>`;
+};
+
+const _fh = s => s ? `${s.slice(8,10)}/${s.slice(5,7)} ${s.slice(11,16)}` : '';
+
+/* Lo que el sistema sabe del turno: ventana y cobros por medio ("según el sistema"). */
+Pages.caja._cargarPrevio = async function(sym) {
+  const box = document.getElementById('cc-turno'), med = document.getElementById('cc-medios');
+  if (!box) return;
+  try {
+    const p = await API.get('/api/cierre/previo');
+    Pages.caja._previo = p;
+    box.innerHTML = `Turno del <b>${p.fecha.split('-').reverse().join('/')}</b>, ventas desde ${_fh(p.desde)}`
+      + (p.cruza_dias ? `<div style="color:var(--amber);margin-top:4px">⚠ El turno cruza la medianoche: el cierre incluye las ventas desde ${_fh(p.desde)}.</div>` : '')
+      + (p.fondo_inicial > 0 ? `<div style="margin-top:4px">Fondo inicial: <b>${UI.money(p.fondo_inicial, sym)}</b></div>` : '');
+    med.innerHTML = (p.medios_mostrar || []).map(m => `
+      <div class="form-group"><label>${UI.medioNombre(m)} <span style="font-weight:400;color:var(--text3)">según el sistema</span></label>
+        <input class="form-control font-mono" id="cc-sis-${m}" readonly tabindex="-1" style="opacity:.8" value="${UI.money(p.cobrado[m], sym)}">
+        ${m === 'transferencia' && p.qr_como_transferencia > 0
+          ? `<div style="font-size:11px;color:var(--text3);margin-top:3px">Incluye ${UI.money(p.qr_como_transferencia, sym)} de cobros QR anteriores.</div>` : ''}
+      </div>`).join('');
+  } catch(e) { box.textContent = e.message; }
+};
+
 Pages.caja._cerrar = async function() {
-  const _val = id => { const el = document.getElementById(id);
-    return (el && el.closest('.form-group').style.display !== 'none') ? (parseFloat(el.value) || 0) : 0; };
-  const ef  = _val('cc-ef');
-  const tar = _val('cc-tar');
-  const tra = _val('cc-tra');
+  const raw = String(document.getElementById('cc-ef').value || '').trim();
   const obs = document.getElementById('cc-obs').value;
   const sym = App.config().moneda || '$';
 
@@ -357,13 +375,69 @@ Pages.caja._cerrar = async function() {
     }
   } catch(e) { UI.toast(e.message, 'error'); return; }
 
-  UI.confirm(`¿Cerrar la caja ahora?<br>Se creará un backup. Los datos quedan disponibles en Reporte.`, async () => {
-    try {
-      const res = await API.post('/api/cierre', { efectivo: ef, tarjeta: tar, transferencia: tra, observaciones: obs });
-      App.setCajaAbierta(false);
-      await App.checkCaja();
-      UI.toast(`Caja cerrada. Diferencia: ${UI.money(res.diferencia, sym)}`);
-      Pages.caja();
-    } catch(e) { UI.toast(e.message, 'error'); }
+  // Efectivo vacío NO es cero: hay que confirmar que no se contó.
+  if (raw === '') {
+    Pages.caja._pend = { no_conte: true, observaciones: obs };
+    UI.modal({
+      title: 'Falta el efectivo contado', size: 'modal-sm',
+      body: `<p style="color:var(--text2);line-height:1.5">No cargaste el efectivo contado. Vacío <b>no</b> se toma como cero.</p>
+             <p style="color:var(--text3);font-size:12px;line-height:1.5;margin-top:8px">Si cerrás igual, el cierre queda marcado
+             como <b>efectivo no contado</b> y sin diferencia.</p>`,
+      footer: `<button class="btn btn-primary" onclick="UI.closeModal(this);document.getElementById('cc-ef')?.focus()">Cargar el efectivo</button>
+               <button class="btn btn-ghost" onclick="Pages.caja._enviarCierre()">No conté el efectivo: cerrar igual</button>`
+    });
+    return;
+  }
+  const ef = parseFloat(raw);
+  if (isNaN(ef) || ef < 0) { UI.toast('Efectivo contado inválido', 'error'); return; }
+  Pages.caja._pend = { efectivo: ef, observaciones: obs };
+  UI.confirm(`¿Cerrar la caja ahora?<br>Se creará un backup. Los datos quedan disponibles en Reporte.`, () => Pages.caja._enviarCierre());
+};
+
+/* Envía el cierre pendiente. Un 409 con diferencia pide confirmar ESE monto; si mientras
+   tanto entró otro cobro, el servidor vuelve a preguntar con el monto nuevo. */
+Pages.caja._enviarCierre = async function() {
+  const sym  = App.config().moneda || '$';
+  const body = Pages.caja._pend;
+  if (!body) return;
+  try {
+    const res = await API.post('/api/cierre', body);
+    Pages.caja._pend = null;
+    UI.closeAllModals();
+    App.setCajaAbierta(false);
+    await App.checkCaja();
+    const d = parseFloat(res.diferencia || 0);
+    UI.toast(res.no_contado ? 'Caja cerrada (efectivo no contado)'
+      : d === 0 ? 'Caja cerrada sin diferencia'
+      : `Caja cerrada. ${d < 0 ? 'Faltante' : 'Sobrante'} de efectivo: ${UI.money(Math.abs(d), sym)}`, 'ok', 4000);
+    Pages.caja();
+  } catch(e) {
+    if (e.status === 409 && e.data && e.data.requiere === 'diferencia') return Pages.caja._confirmarDiferencia(e.data);
+    UI.toast(e.message, 'error');
+  }
+};
+
+Pages.caja._confirmarDiferencia = function(r) {
+  const sym = App.config().moneda || '$';
+  const c = r.calculo || {}, falt = r.tipo === 'faltante', monto = UI.money(Math.abs(r.diferencia), sym);
+  const fila = (t, v, fuerte) => `<tr><td style="padding:3px 0;${fuerte ? 'font-weight:700' : 'color:var(--text2)'}">${t}</td>
+    <td class="font-mono" style="text-align:right;${fuerte ? 'font-weight:700' : ''}">${v}</td></tr>`;
+  Pages.caja._pend = { ...Pages.caja._pend, confirmar_diferencia: r.diferencia };
+  UI.closeAllModals();
+  UI.modal({
+    title: falt ? `Faltante de efectivo: ${monto}` : `Sobrante de efectivo: ${monto}`, size: 'modal-sm',
+    body: `<p style="color:${falt ? 'var(--red)' : 'var(--amber)'};font-weight:600;margin-bottom:10px">
+             ${falt ? `En la caja hay ${monto} MENOS de lo esperado.` : `En la caja hay ${monto} MÁS de lo esperado.`}</p>
+           <table style="width:100%;font-size:13px">
+             ${fila('Fondo inicial', UI.money(c.fondo_inicial, sym))}
+             ${fila('+ Efectivo cobrado (mesas y delivery)', UI.money((c.cobrado || {}).efectivo, sym))}
+             ${c.barra_es_efectivo ? fila('+ Barra', UI.money(c.barra, sym)) : ''}
+             ${c.gastos_salen_de_caja ? fila('− Gastos', UI.money(c.gastos, sym)) : ''}
+             ${fila('= Efectivo esperado', UI.money(c.efectivo_esperado, sym), true)}
+             ${fila('Efectivo contado', UI.money(r.efectivo_contado, sym), true)}
+           </table>
+           <p style="color:var(--text3);font-size:12px;margin-top:10px">Ventas desde ${_fh(c.desde)} hasta ${_fh(c.hasta)}. Volvé a contar antes de confirmar.</p>`,
+    footer: `<button class="btn btn-ghost" onclick="UI.closeModal(this)">Volver a contar</button>
+             <button class="btn ${falt ? 'btn-danger' : 'btn-primary'}" onclick="Pages.caja._enviarCierre()">Cerrar con ${falt ? 'faltante' : 'sobrante'} de ${monto}</button>`
   });
 };

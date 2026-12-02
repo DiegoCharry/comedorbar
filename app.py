@@ -273,6 +273,21 @@ def init_db():
         created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
     )""")
     db.commit()
+    # Migración: cierre por turno (v2). Solo agrega columnas; los cierres viejos
+    # quedan con version_calculo=1 y sus valores intactos.
+    try:
+        ccols = [r[1] for r in db.execute("PRAGMA table_info(cierres_caja)").fetchall()]
+        for col, decl in (("efectivo_esperado", "REAL"), ("ventana_desde", "TEXT"), ("ventana_hasta", "TEXT"),
+                          ("fondo_inicial", "REAL NOT NULL DEFAULT 0"),
+                          ("version_calculo", "INTEGER NOT NULL DEFAULT 1")):
+            if col not in ccols:
+                db.execute(f"ALTER TABLE cierres_caja ADD COLUMN {col} {decl}")
+        acols = [r[1] for r in db.execute("PRAGMA table_info(aperturas_caja)").fetchall()]
+        if "fondo_inicial" not in acols:
+            db.execute("ALTER TABLE aperturas_caja ADD COLUMN fondo_inicial REAL NOT NULL DEFAULT 0")
+        db.commit()
+    except Exception as ex:
+        print(f"[init_db] migracion de cierre por turno: {ex}")
     # Migración: columnas split payment en ordenes
     try:
         cols = [r[1] for r in db.execute("PRAGMA table_info(ordenes)").fetchall()]
@@ -1333,41 +1348,142 @@ def delete_gasto(gid):
 
 # ─── DELIVERY ─────────────────────────────────────────────────────────────────
 
-# Regla de caja: UN SOLO CIERRE VIGENTE POR DIA (fecha calendario).
-#   - Un cierre "vigente" es una fila de cierres_caja con reabierta=0.
-#   - Si hoy ya hay un cierre vigente, la caja esta cerrada y NO se puede abrir de
-#     nuevo: la unica forma de seguir operando ese dia es reabrir ese cierre
-#     (DELETE /api/cierre/<id>), que lo marca reabierta=1 y lo conserva.
-#   - Los cierres reabiertos se muestran en el historial pero no cuentan en sumas.
-# LIMITACION CONOCIDA: el cierre se calcula POR FECHA (date.today() y date(...) de
-# ventas/gastos), no por turno. No soporta varios turnos por dia ni turnos que
-# cruzan la medianoche: si la caja queda abierta despues de las 00:00, el cierre
-# toma solo las ventas del dia nuevo y las del dia anterior quedan sin cierre.
-def _cierre_vigente(fecha):
-    """Cierre vigente (reabierta=0) de esa fecha, o None."""
+# ─── TURNOS DE CAJA ───────────────────────────────────────────────────────────
+# Regla: UN CIERRE VIGENTE POR TURNO.
+#   - Un turno empieza con una apertura (aperturas_caja; puede traer fondo_inicial)
+#     y termina con el cierre vigente (cierres_caja.reabierta=0) creado despues.
+#   - La fecha del turno (y de su cierre) es la de la APERTURA: un cierre de
+#     madrugada cierra el turno de la noche anterior, no la caja del dia nuevo.
+#   - Si el turno de HOY ya tiene cierre vigente, la caja esta cerrada y no se puede
+#     abrir otro turno (409): para seguir operando hay que reabrir ese cierre
+#     (DELETE /api/cierre/<id> lo marca reabierta=1 y lo conserva).
+#   - Si el ultimo turno cerrado es de un dia anterior, la caja queda "sin apertura"
+#     y se abre un turno nuevo como cualquier dia.
+#   - Ventana del cierre: desde las 00:00 del dia de la apertura, o desde el final
+#     del ultimo cierre vigente si es posterior, hasta ahora. Cierre el mismo dia =
+#     lo mismo que el calculo viejo por fecha. Ver _calculo_cierre.
+#   - Cierres viejos (version_calculo=1) no se recalculan: diferencia = (efectivo +
+#     tarjeta + transferencia) - ventas. Los nuevos (2): diferencia SOLO del efectivo.
+
+# Supuestos del EFECTIVO ESPERADO (a confirmar con Diego): se ajustan SOLO aca.
+CIERRE_BARRA_ES_EFECTIVO    = True    # la barra se cobra en efectivo
+CIERRE_GASTOS_SALEN_DE_CAJA = True    # los gastos se pagan con la plata de la caja
+CIERRE_VERSION_CALCULO      = 2
+_CIERRE_NO_CONTADO = "[Efectivo no contado] "
+import threading as _threading_caja      # (el import de _threading esta mas abajo, en respaldos)
+_CIERRE_LOCK = _threading_caja.Lock()
+
+def _ahora():
+    """Reloj de la caja (las pruebas lo reemplazan para simular la madrugada)."""
+    return datetime.now()
+
+def _ts(dt):
+    return dt.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+
+def _turno_actual():
+    """(apertura del ultimo turno, su cierre vigente o None). (None, None) si nunca se abrio."""
+    ap = row_to_dict(qone("SELECT * FROM aperturas_caja ORDER BY id DESC LIMIT 1"))
+    if not ap:
+        return None, None
+    c = row_to_dict(qone(
+        "SELECT * FROM cierres_caja WHERE reabierta=0 AND julianday(created_at) >= julianday(?) "
+        "ORDER BY id DESC LIMIT 1", (ap["created_at"],)))
+    return ap, c
+
+def _cierre_vigente(fecha=None):
+    """Sin fecha: el cierre vigente del turno actual (o None). Con fecha (reportes):
+    el cierre vigente de ese dia de trabajo."""
+    if fecha is None:
+        return _turno_actual()[1]
     return row_to_dict(qone(
         "SELECT * FROM cierres_caja WHERE fecha=? AND reabierta=0 ORDER BY id DESC LIMIT 1", (fecha,)))
 
 def _estado_caja():
-    """Estado de caja segun la regla de un cierre vigente por dia.
-    Devuelve dict: abierta, sin_apertura (hay que abrir caja hoy), cierre (cierre vigente de hoy o None)."""
-    hoy = date.today().isoformat()
-    cierre_hoy = _cierre_vigente(hoy)
-    if cierre_hoy:
-        return {"abierta": False, "sin_apertura": False, "cierre": cierre_hoy}
-    ultima_apertura = qone("SELECT created_at FROM aperturas_caja ORDER BY id DESC LIMIT 1")
-    if ultima_apertura:
-        cerrada_despues = qone(
-            "SELECT id FROM cierres_caja WHERE reabierta=0 AND created_at >= ? ORDER BY id DESC LIMIT 1",
-            (ultima_apertura[0],))
-        if cerrada_despues is None:
-            return {"abierta": True, "sin_apertura": False, "cierre": None}
-    # Nunca se abrio, o la ultima apertura ya fue cerrada en un dia anterior.
-    return {"abierta": False, "sin_apertura": True, "cierre": None}
+    """abierta, sin_apertura (hay que abrir un turno), cierre (cierre vigente del turno
+    de hoy, que bloquea abrir otro) y turno (apertura del turno abierto o None)."""
+    hoy = _ahora().date().isoformat()
+    ap, c = _turno_actual()
+    if ap is None:
+        ch = _cierre_vigente(hoy)          # base sin aperturas: regla vieja por fecha
+        return {"abierta": False, "sin_apertura": ch is None, "cierre": ch, "turno": None}
+    if c is None:
+        return {"abierta": True, "sin_apertura": False, "cierre": None, "turno": ap}
+    if c["fecha"] == hoy:
+        return {"abierta": False, "sin_apertura": False, "cierre": c, "turno": None}
+    return {"abierta": False, "sin_apertura": True, "cierre": None, "turno": None}
 
 def _caja_esta_abierta():
-    """True si la caja esta abierta (ver _estado_caja)."""
+    """True si hay un turno abierto (ver _estado_caja)."""
     return _estado_caja()["abierta"]
+
+def _ventana_turno(ap, ahora):
+    """(desde, hasta, desde_es_cierre) del turno de la apertura ap."""
+    desde = ap["fecha"] + " 00:00:00.000"
+    ult = qone("""SELECT COALESCE(NULLIF(ventana_hasta,''), created_at) AS fin FROM cierres_caja
+                  WHERE reabierta=0 ORDER BY julianday(COALESCE(NULLIF(ventana_hasta,''), created_at)) DESC LIMIT 1""")
+    desde_es_cierre = False
+    if ult and ult["fin"]:
+        mayor = qone("SELECT julianday(?) > julianday(?) AS m", (ult["fin"], desde))
+        if mayor and mayor["m"]:
+            desde, desde_es_cierre = ult["fin"], True
+    return desde, _ts(ahora), desde_es_cierre
+
+def _medio_cierre(m):
+    """Medio con el que se cuenta un cobro en el cierre ('qr' viejo -> transferencia)."""
+    m = (m or "efectivo").strip().lower()
+    return MEDIOS_RETIRADOS.get(m, m)
+
+def _calculo_cierre(ap, ahora):
+    """Todo lo que el cierre necesita, calculado en la ventana del turno."""
+    desde, hasta, desde_es_cierre = _ventana_turno(ap, ahora)
+    op = ">" if desde_es_cierre else ">="
+    en_w = lambda col: f"julianday({col}) {op} julianday(:desde) AND julianday({col}) <= julianday(:hasta)"
+    w = {"desde": desde, "hasta": hasta}
+    cobrado = {m: 0.0 for m in MEDIOS_PAGO}
+    qr_viejo = 0.0
+    def sumar(medio, monto):
+        nonlocal qr_viejo
+        if monto <= 0: return
+        k = _medio_cierre(medio)
+        cobrado[k] = cobrado.get(k, 0.0) + monto
+        if (medio or "").strip().lower() in MEDIOS_RETIRADOS: qr_viejo += monto
+    ventas = 0.0
+    for o in q(f"SELECT total, forma_pago, forma_pago2, monto_pago2 FROM ordenes WHERE estado='pagada' AND {en_w('cerrada_at')}", w):
+        tot = float(o["total"] or 0); mp2 = float(o["monto_pago2"] or 0) if o["forma_pago2"] else 0.0
+        ventas += tot
+        sumar(o["forma_pago"], tot - mp2)
+        if mp2 > 0: sumar(o["forma_pago2"], mp2)
+    for dv in q(f"SELECT total, forma_pago FROM pedidos_delivery WHERE estado='entregado' AND {en_w('entregado_at')}", w):
+        ventas += float(dv["total"] or 0)
+        sumar(dv["forma_pago"], float(dv["total"] or 0))
+    barra  = float(qone(f"SELECT COALESCE(SUM(precio),0) FROM bar_ventas WHERE {en_w('created_at')}", w)[0] or 0)
+    gastos = float(qone(f"SELECT COALESCE(SUM(monto),0)  FROM gastos     WHERE {en_w('created_at')}", w)[0] or 0)
+    fondo  = float(ap.get("fondo_inicial") or 0)
+    esperado = (fondo + cobrado["efectivo"]
+                + (barra if CIERRE_BARRA_ES_EFECTIVO else 0)
+                - (gastos if CIERRE_GASTOS_SALEN_DE_CAJA else 0))
+    activos = medios_activos()
+    r2 = lambda x: round(x + 0.0, 2)
+    return {
+        "fecha": ap["fecha"], "desde": desde, "hasta": hasta, "apertura_id": ap["id"],
+        "fondo_inicial": r2(fondo),
+        "cobrado": {k: r2(v) for k, v in cobrado.items()},
+        "qr_como_transferencia": r2(qr_viejo),
+        "barra": r2(barra), "gastos": r2(gastos), "total_ventas": r2(ventas),
+        "barra_es_efectivo": CIERRE_BARRA_ES_EFECTIVO, "gastos_salen_de_caja": CIERRE_GASTOS_SALEN_DE_CAJA,
+        "efectivo_esperado": r2(esperado),
+        # autocompletado: solo medios activos (distintos de efectivo) con cobros en la ventana
+        "medios_mostrar": [m for m in MEDIOS_PAGO if m != "efectivo" and m in activos and cobrado.get(m, 0) > 0.004],
+        "medios_activos": activos,
+        "cruza_dias": desde[:10] != hasta[:10],
+    }
+
+def _fmt_plata(x):
+    """$1.234,50 (con signo menos si es negativo: el esperado puede serlo si los gastos
+    superan al efectivo)."""
+    sym = get_config_dict().get("moneda", "$")
+    s = f"{abs(float(x)):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    return f"{'-' if float(x) < 0 else ''}{sym}{s}"
 
 def _recalc_delivery_total(pid):
     t = qone("SELECT COALESCE(SUM(cantidad*precio_snapshot),0) FROM pedido_delivery_items WHERE pedido_id=?", (pid,))[0]
@@ -1641,46 +1757,104 @@ def abrir_caja():
         return jsonify({"error":"Sin permiso"}), 403
     est = _estado_caja()
     if est["cierre"]:
-        # Un solo cierre vigente por dia: para seguir operando hay que reabrirlo.
+        # Un solo cierre vigente por turno: el turno de hoy ya se cerro; para seguir
+        # operando hay que reabrir ese cierre.
         return jsonify({"error": "La caja de hoy ya fue cerrada. Reabrí el cierre para seguir operando.",
                         "cierre_id": est["cierre"]["id"]}), 409
     if est["abierta"]:
         return jsonify({"error": "La caja ya está abierta"}), 409
-    hoy = date.today().isoformat()
-    q("INSERT INTO aperturas_caja (usuario_id, fecha) VALUES (?,?)", (g.user["id"], hoy))
-    log_action("Apertura de caja", "Turno abierto")
+    try:
+        fondo = float((request.json or {}).get("fondo_inicial") or 0)
+    except (TypeError, ValueError):
+        return jsonify({"error": "Fondo inicial inválido"}), 400
+    if fondo < 0:
+        return jsonify({"error": "El fondo inicial no puede ser negativo"}), 400
+    ahora = _ahora()
+    q("INSERT INTO aperturas_caja (usuario_id, fecha, created_at, fondo_inicial) VALUES (?,?,?,?)",
+      (g.user["id"], ahora.date().isoformat(), _ts(ahora), fondo))
+    log_action("Apertura de caja", "Turno abierto" + (f" — fondo inicial {_fmt_plata(fondo)}" if fondo else ""))
     return jsonify({"ok": True})
+
+@app.get("/api/cierre/previo")
+@auth_required
+def cierre_previo():
+    """Lo que el sistema sabe del turno abierto (para autocompletar el cierre)."""
+    if g.user["rol"] not in ("caja","admin","owner"): return jsonify({"error":"Sin permiso"}), 403
+    est = _estado_caja()
+    if not est["abierta"]:
+        return jsonify({"error": "No hay un turno abierto"}), 409
+    return jsonify(_calculo_cierre(est["turno"], _ahora()))
 
 @app.post("/api/cierre")
 @auth_required
 def cierre_caja():
+    """Cierre del turno abierto (calculo v2).
+    Cuerpo: efectivo (lo contado), no_conte (true = se cierra sin contar el efectivo),
+    confirmar_diferencia (el monto de diferencia que el usuario vio y acepto),
+    observaciones. tarjeta/transferencia del cuerpo se ignoran: los calcula el sistema.
+    409 requiere="efectivo": efectivo vacio sin no_conte.
+    409 requiere="diferencia": diferencia != 0 y confirmar_diferencia no coincide
+        (si entro otro cobro, el monto cambio y se vuelve a preguntar)."""
     if g.user["rol"] not in ("caja","admin","owner"): return jsonify({"error":"Sin permiso"}), 403
     mesas_ocupadas = q("SELECT m.nombre FROM mesas m JOIN ordenes o ON o.mesa_id=m.id WHERE o.estado='abierta' AND m.activa=1")
     if mesas_ocupadas:
         nombres = ", ".join(r["nombre"] for r in mesas_ocupadas)
         return jsonify({"error": f"Hay mesas ocupadas: {nombres}"}), 409
-    d     = request.json or {}
-    fecha = date.today().isoformat()
-    ventas= qone("SELECT COALESCE(SUM(total),0) AS t FROM ordenes WHERE estado='pagada' AND date(cerrada_at)=?", (fecha,))
-    ventas_del = qone("SELECT COALESCE(SUM(total),0) AS t FROM pedidos_delivery WHERE estado='entregado' AND date(entregado_at)=?", (fecha,))
-    gastos= qone("SELECT COALESCE(SUM(monto),0) AS t FROM gastos WHERE fecha=?", (fecha,))
-    ef    = float(d.get("efectivo",0) or 0)
-    tar   = float(d.get("tarjeta",0) or 0)
-    tra   = float(d.get("transferencia",0) or 0)
-    tv    = float(ventas["t"] or 0) + float(ventas_del["t"] or 0)
-    tg    = float(gastos["t"] or 0)
-    dif   = (ef+tar+tra) - tv
-    # backup_file queda vacio: el respaldo ya no es una copia sincronica previa
-    # (shutil.copy2, insegura en WAL) sino el respaldo "cierre" de backups/db/,
-    # que se lanza abajo, despues del commit.
-    uid   = insert("INSERT INTO cierres_caja (usuario_id,fecha,total_ventas,total_gastos,efectivo,tarjeta,transferencia,diferencia,observaciones) VALUES (?,?,?,?,?,?,?,?,?)",
-                   (g.user["id"],fecha,tv,tg,ef,tar,tra,dif,d.get("observaciones","")))
-    sym = get_config_dict().get("moneda","$")
-    log_action("Cerró caja", f"Ventas {sym}{int(tv):,} — Gastos {sym}{int(tg):,}".replace(",","."))
+    d = request.json or {}
+    raw = d.get("efectivo")
+    vacio = raw is None or (isinstance(raw, str) and not raw.strip())
+    no_conte = d.get("no_conte") is True
+    contado = 0.0
+    if not vacio:
+        try:
+            contado = float(raw)
+        except (TypeError, ValueError):
+            return jsonify({"error": "Efectivo contado inválido"}), 400
+        if contado < 0:
+            return jsonify({"error": "El efectivo contado no puede ser negativo"}), 400
+    with _CIERRE_LOCK:                     # dos pestañas cerrando a la vez: un solo cierre
+        est = _estado_caja()
+        if not est["abierta"]:
+            return jsonify({"error": "No hay un turno abierto para cerrar"}), 409
+        ahora = _ahora()
+        calc  = _calculo_cierre(est["turno"], ahora)
+        esperado = calc["efectivo_esperado"]
+        if vacio and not no_conte:
+            return jsonify({"requiere": "efectivo", "calculo": calc,
+                            "error": "Falta el efectivo contado. Cargalo o confirmá que no lo contaste."}), 409
+        if vacio:
+            dif = 0.0
+        else:
+            dif = round(contado - esperado, 2)
+            if abs(dif) >= 0.005:
+                conf = d.get("confirmar_diferencia")
+                try:
+                    ok = conf is not None and round(float(conf), 2) == dif
+                except (TypeError, ValueError):
+                    ok = False
+                if not ok:
+                    tipo = "faltante" if dif < 0 else "sobrante"
+                    msg = (f"Falta efectivo: {_fmt_plata(abs(dif))}." if dif < 0 else f"Sobra efectivo: {_fmt_plata(dif)}.") + \
+                          f" Esperado {_fmt_plata(esperado)}, contado {_fmt_plata(contado)}."
+                    return jsonify({"requiere": "diferencia", "tipo": tipo, "diferencia": dif,
+                                    "efectivo_contado": round(contado, 2), "calculo": calc, "error": msg}), 409
+        obs = (d.get("observaciones") or "").strip()
+        if vacio:
+            obs = _CIERRE_NO_CONTADO + obs
+        uid = insert("""INSERT INTO cierres_caja (usuario_id,fecha,total_ventas,total_gastos,efectivo,tarjeta,
+                            transferencia,diferencia,observaciones,created_at,efectivo_esperado,ventana_desde,
+                            ventana_hasta,fondo_inicial,version_calculo) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                     (g.user["id"], calc["fecha"], calc["total_ventas"], calc["gastos"], round(contado, 2),
+                      calc["cobrado"].get("tarjeta", 0), calc["cobrado"].get("transferencia", 0), dif, obs,
+                      _ts(ahora), esperado, calc["desde"], calc["hasta"], calc["fondo_inicial"], CIERRE_VERSION_CALCULO))
+    det = "efectivo no contado" if vacio else (
+        "sin diferencia" if dif == 0 else ("faltante " if dif < 0 else "sobrante ") + _fmt_plata(abs(dif)))
+    log_action("Cerró caja", f"Turno {calc['fecha']} — ventas {_fmt_plata(calc['total_ventas'])} — {det}")
     # Respaldo de la base con el cierre ya confirmado (insert() hace commit). En
     # otro hilo: no demora la respuesta y nunca levanta excepciones.
     hacer_respaldo_async("cierre")
-    return jsonify({"id":uid,"total_ventas":tv,"total_gastos":tg,"diferencia":dif})
+    return jsonify({"id": uid, "total_ventas": calc["total_ventas"], "total_gastos": calc["gastos"],
+                    "diferencia": dif, "efectivo_esperado": esperado, "no_contado": vacio, "calculo": calc})
 
 @app.delete("/api/cierre/<int:cid>")
 @auth_required
@@ -3608,7 +3782,7 @@ def print_reporte():
     historial_html = ""
     if rango:
         cierres_r = rows_to_list(q("""
-            SELECT cc.fecha, cc.total_ventas, cc.total_gastos, cc.diferencia, cc.reabierta
+            SELECT cc.fecha, cc.total_ventas, cc.total_gastos, cc.diferencia, cc.reabierta, cc.version_calculo
             FROM cierres_caja cc WHERE cc.fecha BETWEEN ? AND ? ORDER BY cc.fecha DESC
         """, (desde, hasta)))
         if cierres_r:
@@ -3616,7 +3790,8 @@ def print_reporte():
                 f"<tr><td>{c['fecha']}</td><td class='r'>{fmt(c['total_ventas'])}</td>"
                 f"<td class='r' style='color:#c00'>{fmt(c['total_gastos'])}</td>"
                 f"<td class='r'>{fmt(float(c['total_ventas'] or 0)-float(c['total_gastos'] or 0))}</td>"
-                f"<td class='r'>{fmt(c['diferencia'])}</td></tr>"
+                f"<td class='r'>{fmt(c['diferencia'])}"
+                f"<br><small>{'efectivo' if (c.get('version_calculo') or 1) >= 2 else 'calc. anterior'}</small></td></tr>"
                 for c in cierres_r)
             historial_html = f"""<hr><div class="sec">HISTORIAL CIERRES</div>
 <table>
