@@ -912,9 +912,23 @@ def get_orden_mesa(mesa_id):
     orden["items"] = items
     return jsonify(orden)
 
+# Con un cierre vigente en la jornada actual no se abren mesas ni se cargan, cambian o
+# quitan productos de una mesa ABIERTA (no entrarian en ningun cierre). Mismo mensaje que
+# el cobro. No afecta reabrir la caja ni las mesas ya cobradas (esas tienen su regla).
+_MSG_CAJA_CERRADA = "Caja cerrada: reabrila para cobrar"
+
+def _caja_cerrada_para_mesa(oid=None):
+    """True si hay cierre vigente en la jornada actual y la orden (si se da) esta abierta."""
+    if oid is not None:
+        o = qone("SELECT estado FROM ordenes WHERE id=?", (oid,))
+        if not o or o["estado"] != "abierta":
+            return False
+    return _estado_caja()["cierre"] is not None
+
 @app.post("/api/ordenes/abrir/<int:mesa_id>")
 @auth_required
 def abrir_mesa(mesa_id):
+    if _caja_cerrada_para_mesa(): return jsonify({"error": _MSG_CAJA_CERRADA}), 409
     ya = qone("SELECT id FROM ordenes WHERE mesa_id=? AND estado='abierta'", (mesa_id,))
     if ya: return jsonify({"error":"Mesa ya abierta","orden_id":ya["id"]}), 400
     d    = request.json or {}
@@ -937,6 +951,7 @@ def set_referencia(oid):
 @auth_required
 def add_item(oid):
     if _orden_cerrada(oid): return jsonify({"error": _MSG_JORNADA_CERRADA}), 409
+    if _caja_cerrada_para_mesa(oid): return jsonify({"error": _MSG_CAJA_CERRADA}), 409
     d    = request.json or {}
     prod = row_to_dict(qone("SELECT * FROM productos WHERE id=? AND activo=1", (d["producto_id"],)))
     if not prod: return jsonify({"error":"Producto no encontrado"}), 404
@@ -960,6 +975,7 @@ def update_item(item_id):
     item = row_to_dict(qone("SELECT * FROM orden_items WHERE id=?", (item_id,)))
     if not item: return jsonify({"error":"Item no encontrado"}), 404
     if _orden_cerrada(item["orden_id"]): return jsonify({"error": _MSG_JORNADA_CERRADA}), 409
+    if _caja_cerrada_para_mesa(item["orden_id"]): return jsonify({"error": _MSG_CAJA_CERRADA}), 409
     nueva = max(0, item["cantidad"] + int(d.get("delta",0)))
     if nueva == 0:
         q("DELETE FROM orden_items WHERE id=?", (item_id,))
@@ -975,6 +991,7 @@ def del_item(item_id):
     item = row_to_dict(qone("SELECT orden_id FROM orden_items WHERE id=?", (item_id,)))
     if not item: return jsonify({"error":"No encontrado"}), 404
     if _orden_cerrada(item["orden_id"]): return jsonify({"error": _MSG_JORNADA_CERRADA}), 409
+    if _caja_cerrada_para_mesa(item["orden_id"]): return jsonify({"error": _MSG_CAJA_CERRADA}), 409
     q("DELETE FROM orden_items WHERE id=?", (item_id,))
     _recalc(item["orden_id"])
     return jsonify({"ok":True})
@@ -1005,7 +1022,7 @@ def cobrar(oid):
     # Con un cierre vigente en esta jornada el cobro no entraria en ningun cierre.
     # Con turno vencido o sin caja abierta NO se rechaza (lo toma la jornada nueva).
     if _estado_caja()["cierre"]:
-        return jsonify({"error": "Caja cerrada: reabrila para cobrar"}), 403
+        return jsonify({"error": _MSG_CAJA_CERRADA}), 403
     desc  = float(d.get("descuento",0) or 0)
     total = max(0, float(orden["subtotal"]) - desc)
     now   = _ahora().isoformat()
