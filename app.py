@@ -1019,13 +1019,18 @@ def update_orden_pago(oid):
         m = float(m or 0)
         return (a or "efectivo") + (f" + {b} {_fmt_plata(m)}" if b and m > 0 else "")
     antes, despues = txt(orden["forma_pago"], orden["forma_pago2"], orden["monto_pago2"]), txt(fp1, fp2, mp2)
-    tarde = _jornada_cerrada(orden["cerrada_at"])
+    jo = jornada_de(orden["cerrada_at"]).isoformat() if orden["cerrada_at"] else None
+    tarde = ""
+    if jo and _cierre_vigente(jo):
+        tarde = f" — después del cierre de la jornada {jo}"
+    elif jo and jo < jornada_de(_ahora()).isoformat():
+        tarde = f" — jornada {jo} ya terminada (sin cierre)"
     q("UPDATE ordenes SET forma_pago=?, forma_pago2=?, monto_pago2=?, pago_modificado_at=? WHERE id=?",
       (fp1, fp2, mp2, _ts(_ahora()), oid))
     mesa = row_to_dict(qone("SELECT nombre FROM mesas WHERE id=?", (orden["mesa_id"],)))
     log_action("Modificó forma de pago",
                f"Orden #{oid} ({mesa['nombre'] if mesa else 'mesa'}, {_fmt_plata(orden['total'] or 0)}): {antes} → {despues}"
-               + (f" — después del cierre de la jornada {jornada_de(orden['cerrada_at']).isoformat()}" if tarde else ""))
+               + tarde)
     return jsonify({"ok": True})
 
 @app.post("/api/ordenes/<int:oid>/cancelar")
