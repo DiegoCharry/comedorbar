@@ -415,6 +415,9 @@ def init_db():
         db.commit()
     except Exception:
         pass
+    # Pantalla "Registro": filtra el log por fecha-hora
+    db.execute("CREATE INDEX IF NOT EXISTS idx_activity_log_created ON activity_log(created_at)")
+    db.commit()
     # Se chequea recién acá (no antes) porque log_action() necesita que la
     # tabla activity_log ya exista.
     _check_update_flag()
@@ -502,6 +505,73 @@ def get_log():
         # El color actual del usuario tiene prioridad sobre el guardado en el log
         row["usuario_color"] = color_map.get(row["usuario_nombre"]) or row.get("usuario_color") or "#e67e22"
     return jsonify(rows)
+
+# ─── Registro (log completo, solo admin y owner) ──────────────────────────────
+ROLES_REGISTRO = ("admin", "owner")
+REGISTRO_POR_PAGINA = 50
+
+def _sin_permiso_registro():
+    if g.user["rol"] not in ROLES_REGISTRO:
+        return jsonify({"error": "Sin permiso"}), 403
+    return None
+
+def _fecha_estricta(v):
+    try:
+        return date.fromisoformat(str(v).strip()).isoformat()
+    except Exception:
+        return None
+
+@app.get("/api/log/acciones")
+@auth_required
+def log_acciones():
+    """Valores para los filtros de la pantalla Registro: acciones y usuarios del log."""
+    if (r := _sin_permiso_registro()): return r
+    return jsonify({
+        "acciones": [x[0] for x in q("SELECT DISTINCT accion FROM activity_log WHERE accion<>'' ORDER BY accion")],
+        "usuarios": [x[0] for x in q("SELECT DISTINCT usuario_nombre FROM activity_log WHERE usuario_nombre<>'' ORDER BY usuario_nombre")],
+    })
+
+@app.get("/api/log/buscar")
+@auth_required
+def log_buscar():
+    """Log por JORNADAS desde..hasta (con el corte; por defecto la actual), accion y
+    usuario exactos (opcionales), de a 50, el mas nuevo primero. El texto va tal cual:
+    lo escapa la pantalla."""
+    if (r := _sin_permiso_registro()): return r
+    a = request.args
+    hoy = jornada_de(_ahora()).isoformat()
+    desde = _fecha_estricta(a.get("desde")) if a.get("desde") else hoy
+    hasta = _fecha_estricta(a.get("hasta")) if a.get("hasta") else desde
+    if not desde or not hasta:
+        return jsonify({"error": "Fecha inválida (AAAA-MM-DD)"}), 400
+    if hasta < desde:
+        return jsonify({"error": "La fecha 'hasta' es anterior a 'desde'"}), 400
+    try:
+        pagina = int(a.get("pagina", 1))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Página inválida"}), 400
+    pagina = max(pagina, 1)
+    # Comparacion de texto (usa el indice): created_at es 'AAAA-MM-DD HH:MM:SS'
+    ini = inicio_jornada(desde).strftime("%Y-%m-%d %H:%M:%S")
+    fin = (inicio_jornada(hasta) + _td_jornada(days=1)).strftime("%Y-%m-%d %H:%M:%S")
+    where, args = ["created_at >= ?", "created_at < ?"], [ini, fin]
+    for campo, col in (("accion", "accion"), ("usuario", "usuario_nombre")):
+        v = str(a.get(campo) or "").strip()
+        if v:
+            where.append(f"{col} = ?"); args.append(v)
+    w = " AND ".join(where)
+    total = int(qone(f"SELECT COUNT(*) FROM activity_log WHERE {w}", args)[0] or 0)
+    paginas = max(1, -(-total // REGISTRO_POR_PAGINA))
+    filas = rows_to_list(q(
+        f"SELECT id, usuario_nombre, usuario_color, accion, detalle, created_at FROM activity_log WHERE {w} "
+        f"ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+        args + [REGISTRO_POR_PAGINA, (pagina - 1) * REGISTRO_POR_PAGINA]))
+    color_map = {x["nombre"]: (x["color"] or "#e67e22") for x in q("SELECT nombre, color FROM usuarios WHERE eliminado=0")}
+    for f in filas:
+        f["usuario_color"] = color_map.get(f["usuario_nombre"]) or f.get("usuario_color") or "#e67e22"
+    return jsonify({"filas": filas, "total": total, "pagina": pagina, "paginas": paginas,
+                    "por_pagina": REGISTRO_POR_PAGINA, "desde": desde, "hasta": hasta,
+                    "ventana": {"desde": ini, "hasta": fin}})
 
 @app.post("/api/auth/login")
 def login():
