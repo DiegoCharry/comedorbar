@@ -69,6 +69,7 @@ Pages.reporte._load = async function() {
              <div class="stat-value" style="color:var(--green);font-size:15px">${cierre.fecha}</div>
              <div class="stat-sub">${cierre.efectivo_no_contado ? 'Efectivo: Sin contar'
                : `${(cierre.version_calculo || 1) >= 2 ? 'Dif. efectivo' : 'Dif. (cálculo anterior)'}: ${UI.money(cierre.diferencia, sym)}`}</div>
+             ${cierre.veces_reabierto ? `<div class="stat-sub" style="color:var(--amber)">Reabierto ${cierre.veces_reabierto} ${cierre.veces_reabierto === 1 ? 'vez' : 'veces'}</div>` : ''}
            </div>`
         : `<div class="stat-card" style="border-left:3px solid var(--amber)">
              <div class="stat-label">Estado</div>
@@ -172,11 +173,11 @@ Pages.reporte._load = async function() {
     /* ── Historial de cierres ── */
     const histFilas = historial.length === 0
       ? `<tr><td colspan="9" style="text-align:center;color:var(--text3);padding:20px">Sin cierres registrados en el período</td></tr>`
-      : historial.map(c => {
+      : historial.map((c, i) => {
           const ventas = parseFloat(c.sub_mesas||0) + parseFloat(c.sub_bar||0) + parseFloat(c.sub_delivery||0);
           const neto   = ventas - parseFloat(c.sub_gastos||0);
           const reab   = c.reabierta;
-          return `<tr style="${reab ? 'opacity:.5' : ''}">
+          return `<tr style="cursor:pointer;${reab ? 'opacity:.5' : ''}" title="Ver el detalle del cierre" onclick="Pages.reporte._detalleCierre(${i})">
             <td style="font-weight:600;white-space:nowrap">${c.fecha}</td>
             <td class="font-mono" style="text-align:right">${UI.money(c.sub_mesas, sym)}</td>
             <td class="font-mono" style="text-align:right;color:var(--blue)">${UI.money(c.sub_bar, sym)}</td>
@@ -190,12 +191,14 @@ Pages.reporte._load = async function() {
                 title="${(c.version_calculo || 1) >= 2 ? 'Diferencia del efectivo contado contra el esperado' : 'Cálculo anterior: (efectivo + tarjeta + transferencia) − ventas'}">${UI.money(c.diferencia, sym)}
               <div style="font-size:9px">${(c.version_calculo || 1) >= 2 ? 'efectivo' : 'cálc. anterior'}</div></td>`}
             <td><span class="badge" style="background:${reab?'var(--text3)':'var(--green)'};color:#fff;font-size:10px">
-              ${reab ? 'Reabierto' : 'Cerrado'}</span></td>
+              ${reab ? 'Reemplazado' : 'Cerrado'}</span>
+              ${!reab && c.veces_reabierto ? `<div style="font-size:9px;color:var(--amber);margin-top:2px">Reabierto ${c.veces_reabierto} ${c.veces_reabierto === 1 ? 'vez' : 'veces'}</div>` : ''}</td>
           </tr>`;
         }).join('');
 
-    // Los cierres "Reabierto" se muestran (auditoria) pero no suman: el dia ya
+    // Los cierres "Reemplazado" se muestran (auditoria) pero no suman: el dia ya
     // lo cuenta el cierre vigente que lo reemplazo.
+    Pages.reporte._hist = historial;
     const histVig = historial.filter(c => !c.reabierta);
     const histTotales = historial.length > 1 ? (() => {
       const tm = histVig.reduce((s,c) => s + parseFloat(c.sub_mesas||0), 0);
@@ -205,7 +208,7 @@ Pages.reporte._load = async function() {
       const tv = tm + tb + td;
       const tn = tv - tg;
       return `<tfoot><tr style="border-top:2px solid var(--border);font-weight:700">
-        <td style="padding-top:8px">Totales <span style="font-weight:400;color:var(--text3)">(${histVig.length}${histVig.length !== historial.length ? ` de ${historial.length}, sin reabiertos` : ''})</span></td>
+        <td style="padding-top:8px">Totales <span style="font-weight:400;color:var(--text3)">(${histVig.length}${histVig.length !== historial.length ? ` de ${historial.length}, sin reemplazados` : ''})</span></td>
         <td class="font-mono" style="text-align:right;padding-top:8px">${UI.money(tm,sym)}</td>
         <td class="font-mono" style="text-align:right;padding-top:8px;color:var(--blue)">${UI.money(tb,sym)}</td>
         <td class="font-mono" style="text-align:right;padding-top:8px;color:var(--green)">${UI.money(td,sym)}</td>
@@ -462,6 +465,40 @@ Pages.reporte._load = async function() {
 };
 
 /* ── Imprimir ──────────────────────────────────────────────── */
+/* Detalle de un cierre del historial (vigente o Reemplazado) */
+Pages.reporte._detalleCierre = function(i) {
+  const c = (Pages.reporte._hist || [])[i];
+  if (!c) return;
+  const sym = App.config().moneda || '$';
+  const fila = (k, v) => `<tr><td style="color:var(--text3);padding:3px 0">${k}</td><td class="font-mono" style="text-align:right;padding:3px 0">${v}</td></tr>`;
+  const v2 = (c.version_calculo || 1) >= 2;
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+  const dif = c.efectivo_no_contado ? 'Sin contar'
+    : `${UI.money(c.diferencia, sym)}${v2 ? '' : ' (cálculo anterior)'}`;
+  UI.modal({
+    title: `Cierre del ${String(c.fecha).split('-').reverse().join('/')} — ${c.reabierta ? 'Reemplazado' : 'Vigente'}`, size: 'modal-sm',
+    body: `<table style="width:100%">
+        ${fila('Cerrado', c.created_at ? UI.fmtDateTime(c.created_at) : '—')}
+        ${fila('Cajero', esc(c.cajero || '—'))}
+        ${v2 && c.ventana_desde ? fila('Ventas desde', UI.fmtDateTime(c.ventana_desde)) : ''}
+        ${fila('Total ventas', UI.money(c.total_ventas, sym))}
+        ${v2 ? fila('Fondo inicial', UI.money(c.fondo_inicial, sym)) : ''}
+        ${v2 && c.efectivo_esperado != null ? fila('Efectivo esperado', UI.money(c.efectivo_esperado, sym)) : ''}
+        ${fila('Efectivo contado', c.efectivo_no_contado ? 'Sin contar' : UI.money(c.efectivo, sym))}
+        ${fila('Diferencia', dif)}
+        ${fila('Transferencia', UI.money(c.transferencia, sym))}
+        ${parseFloat(c.tarjeta || 0) ? fila('Tarjeta', UI.money(c.tarjeta, sym)) : ''}
+        ${c.observaciones ? fila('Observaciones', esc(c.observaciones)) : ''}
+      </table>
+      ${c.reabierta ? `<div style="margin-top:10px;padding:8px;border-radius:6px;background:var(--bg3);font-size:12px;line-height:1.5">
+          <b>Reabierto</b>${c.reabierto_at ? ` el ${UI.fmtDateTime(c.reabierto_at)}` : ''}${c.reabierto_por ? ` por ${esc(c.reabierto_por)}` : ''}.
+          ${c.reabierto_motivo ? `<br>Motivo: ${esc(c.reabierto_motivo)}` : ''}
+          <br><span style="color:var(--text3)">No cuenta: lo reemplaza el cierre vigente de esa jornada.</span></div>`
+        : c.veces_reabierto ? `<div style="margin-top:10px;font-size:12px;color:var(--amber)">Reabierto ${c.veces_reabierto} ${c.veces_reabierto === 1 ? 'vez' : 'veces'}: este cierre incluye todo el turno.</div>` : ''}`,
+    footer: `<button class="btn btn-primary" onclick="UI.closeModal(this)">Cerrar</button>`
+  });
+};
+
 Pages.reporte._print = function() {
   const desde = Pages.reporte._desde || new Date().toLocaleDateString('sv');
   const hasta = Pages.reporte._hasta || desde;

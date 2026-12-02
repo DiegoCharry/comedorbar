@@ -56,6 +56,7 @@ Pages.caja = async function() {
           <div class="empty-icon" style="font-size:48px">🔒</div>
           <h3 style="color:var(--green);margin-bottom:6px">Caja cerrada</h3>
           <p style="color:var(--text2);margin-bottom:4px">Cerrada: <strong>${fechaHora}</strong></p>
+          ${c.veces_reabierto ? `<p style="color:var(--amber);font-size:12px;margin-bottom:4px">Reabierto ${c.veces_reabierto} ${c.veces_reabierto === 1 ? 'vez' : 'veces'}: este cierre incluye todo el turno.</p>` : ''}
           <p style="color:var(--text3);margin-bottom:8px">Un solo cierre por jornada: para seguir operando en esta jornada, reabrí este cierre.</p>
           <p style="color:var(--text2);margin-bottom:16px">
             Ventas: <strong>${UI.money(c.total_ventas, sym)}</strong> &nbsp;|&nbsp;
@@ -320,15 +321,34 @@ Pages.caja._guardarPago = async function(id, total) {
 };
 
 Pages.caja._reabrir = function(cid) {
-  UI.confirm(`¿Reabrir la caja? El cierre anterior se conserva y al volver a cerrar se registrará un nuevo cierre.`, async () => {
-    try {
-      await API.del(`/api/cierre/${cid}`);
-      App.setCajaAbierta(true);
-      await App.checkCaja();
-      UI.toast('Caja reabierta');
-      Pages.caja();
-    } catch(e) { UI.toast(e.message, 'error'); }
+  UI.modal({
+    title: '¿Reabrir la caja?', size: 'modal-sm',
+    body: `<p style="color:var(--text2);line-height:1.5">Este cierre queda como <b>Reemplazado</b>: no se borra (se ve en el
+             historial con su efectivo y su diferencia) pero deja de contar.</p>
+           <p style="color:var(--text3);font-size:12px;line-height:1.5;margin:8px 0 12px">Al volver a cerrar, el cierre nuevo incluye
+             <b>todo el turno</b> desde el inicio (mismo fondo inicial): contá otra vez todo el efectivo de la caja.</p>
+           <div class="form-group"><label>Motivo (opcional)</label>
+             <input class="form-control" id="reab-motivo" maxlength="300" placeholder="Ej.: cerré por error, entró una mesa tarde">
+           </div>`,
+    footer: `<button class="btn btn-ghost" onclick="UI.closeModal(this)">Cancelar</button>
+             <button class="btn btn-primary" onclick="Pages.caja._confirmarReabrir(${cid})">Reabrir caja</button>`
   });
+  setTimeout(() => document.getElementById('reab-motivo')?.focus(), 100);
+};
+
+Pages.caja._confirmarReabrir = async function(cid) {
+  const motivo = String(document.getElementById('reab-motivo')?.value || '').trim();
+  UI.closeAllModals();
+  try {
+    await API.del(`/api/cierre/${cid}`, { motivo });
+    App.setCajaAbierta(true);
+    await App.checkCaja();
+    UI.toast('Caja reabierta');
+  } catch(e) {
+    UI.toast(e.message, 'error', 6000);     // jornada terminada o turno posterior: mensaje del servidor
+    await App.checkCaja();
+  }
+  Pages.caja();
 };
 
 /* Texto de la diferencia de un cierre: v2 = solo efectivo; v1 = calculo anterior. */
