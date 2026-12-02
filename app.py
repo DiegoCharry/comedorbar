@@ -1692,6 +1692,8 @@ def list_delivery():
         p["entrega_at"] = _entrega_at(p.get("created_at"), p.get("hora_entrega"))
         p["items"] = rows_to_list(q(
             "SELECT * FROM pedido_delivery_items WHERE pedido_id=? ORDER BY created_at", (p["id"],)))
+    # por hora de entrega (como antes), con la fecha real: 23:30 antes que 00:30
+    pedidos.sort(key=lambda p: (p["entrega_at"] or str(p.get("created_at") or ""), str(p.get("created_at") or "")))
     return jsonify(pedidos)
 
 @app.post("/api/delivery")
