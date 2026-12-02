@@ -21,12 +21,6 @@ Pages.caja = async function() {
     const totalDia      = totalMesas + totalBar + totalDelivery;
     Pages.caja._detalle = res.detalle || [];
 
-    // Turno de una jornada ya terminada que nadie cerro: se puede cerrar (o abrir el de hoy)
-    if (App.cajaSinApertura() && App.cajaTurnoVencido()) {
-      Pages.caja._renderVencido(content, sym);
-      return;
-    }
-
     // Si no hay apertura para hoy, mostrar pantalla de abrir turno
     if (App.cajaSinApertura()) {
       const rol        = App.user().rol;
@@ -365,37 +359,15 @@ const _fh = s => s ? `${s.slice(8,10)}/${s.slice(5,7)} ${s.slice(11,16)}` : '';
 /* Lo que el sistema sabe del turno: ventana y cobros por medio ("según el sistema"). */
 /* Aviso de jornada anterior sin cerrar (turno de hoy abierto) */
 Pages.caja._avisoSinCerrar = function() {
+  const v = App.cajaTurnoVencido && App.cajaTurnoVencido();
+  if (v) {
+    const j = String(v.fecha || '').split('-').reverse().join('/');
+    return `<div style="color:var(--amber);font-size:12px;margin-bottom:10px">⚠ Este cierre es de la jornada del ${j}, que ya terminó:
+              cuenta hasta el corte. Lo vendido después va a la jornada nueva.
+              <div style="margin-top:6px"><button class="btn btn-ghost btn-sm" onclick="App.abrirCaja()">Abrir el turno de hoy sin cerrarla</button></div></div>`;
+  }
   const j = App.jornadaSinCerrar && App.jornadaSinCerrar();
   return j ? `<div style="color:var(--amber);font-size:12px;margin-bottom:10px">⚠ La jornada del ${j.split('-').reverse().join('/')} quedó sin cerrar: sus ventas no tienen cierre.</div>` : '';
-};
-
-/* Turno vencido: la jornada termino y nadie cerro la caja. Se cierra con la misma tarjeta. */
-Pages.caja._renderVencido = function(content, sym) {
-  const t = App.cajaTurnoVencido();
-  const j = String(t.fecha || '').split('-').reverse().join('/');
-  const rol = App.user().rol;
-  const puede = ['admin','caja','owner'].includes(rol);
-  content.innerHTML = `
-    <div style="max-width:460px;margin:30px auto">
-      <div class="card" style="border-color:var(--amber)">
-        <div class="card-header"><div class="card-title" style="color:var(--amber)">⚠ La jornada del ${j} quedó sin cerrar</div></div>
-        <p style="color:var(--text2);font-size:13px;line-height:1.5;margin-bottom:12px">Cerrala ahora con el efectivo de esa jornada.
-          Después vas a poder abrir el turno de hoy.</p>
-        ${puede ? `
-        <div id="cc-turno" style="font-size:12px;color:var(--text3);margin-bottom:10px">Cargando turno…</div>
-        <div class="form-group"><label>Efectivo contado</label>
-          <input class="form-control" id="cc-ef" type="number" step="0.01" min="0" placeholder="Contá el efectivo de la caja">
-        </div>
-        <div id="cc-medios"></div>
-        <div class="form-group"><label>Observaciones</label>
-          <textarea class="form-control" id="cc-obs" rows="2"></textarea>
-        </div>
-        <button class="btn btn-primary w-full" style="justify-content:center" onclick="Pages.caja._cerrar()">Cerrar la jornada del ${j}</button>
-        <button class="btn btn-ghost w-full" style="justify-content:center;margin-top:8px" onclick="App.abrirCaja()">Abrir el turno de hoy sin cerrarla</button>`
-        : `<p style="color:var(--text3)">Avisale al cajero o al encargado.</p>`}
-      </div>
-    </div>`;
-  if (puede) Pages.caja._cargarPrevio(sym);
 };
 
 Pages.caja._cargarPrevio = async function(sym) {

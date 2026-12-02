@@ -6,7 +6,8 @@ const App = (() => {
   let _config       = {};
   let _pollTimer    = null;
   let _cajaAbierta     = false;
-  let _cajaVencido     = null;   // turno de una jornada terminada que nadie cerro
+  let _cajaVencido     = null;   // turno abierto de una jornada ya terminada (se sigue vendiendo)
+  let _cajaCorte       = '08:00';
   let _jornadaSinCerrar = null;  // 'YYYY-MM-DD' de una jornada anterior sin cierre (aviso)
   let _cajaSinApertura = true;
   let _cajaCierre      = null;
@@ -84,7 +85,28 @@ const App = (() => {
       _cajaCierre      = r.cierre || null;
       _cajaVencido     = r.turno_vencido || null;
       _jornadaSinCerrar = r.jornada_sin_cerrar || null;
+      _cajaCorte       = r.corte || '08:00';
     } catch {}
+    _pintarAvisoJornada();
+  }
+
+  /* Aviso visible en todas las pantallas: turno vencido (se sigue vendiendo) o
+     jornada anterior que quedo sin cerrar. */
+  function _pintarAvisoJornada() {
+    const el = document.getElementById('aviso-jornada');
+    if (!el) return;
+    const f = s => String(s || '').split('-').reverse().join('/');
+    let txt = '';
+    if (_cajaVencido) {
+      txt = `⚠ La jornada del ${f(_cajaVencido.fecha)} terminó (corte ${_cajaCorte}) y la caja quedó sin cerrar. `
+          + `Se puede seguir vendiendo: lo cobrado desde el corte es de la jornada nueva. Cerrá la caja desde Caja.`;
+    } else if (_cajaAbierta && _jornadaSinCerrar) {
+      txt = `⚠ La jornada del ${f(_jornadaSinCerrar)} quedó sin cerrar: sus ventas no tienen cierre.`;
+    }
+    el.textContent = txt;
+    el.style.cssText = txt
+      ? 'display:block;padding:8px 24px;background:rgba(245,158,11,.15);color:var(--amber);font-size:13px;font-weight:600;border-bottom:1px solid var(--amber)'
+      : 'display:none';
   }
 
   function applyConfig() {
@@ -428,18 +450,7 @@ Pages._cajaCerrada = function(content, hdrAct) {
   const rol         = App.user().rol;
   const puedeAbrir  = ['admin','caja','owner'].includes(rol);
   const sinApertura = App.cajaSinApertura();
-  const vencido     = App.cajaTurnoVencido && App.cajaTurnoVencido();
 
-  if (sinApertura && vencido) {
-    const j = String(vencido.fecha || '').split('-').reverse().join('/');
-    content.innerHTML = `<div class="empty-state" style="padding-top:80px">
-        <div style="font-size:56px;margin-bottom:12px">⚠</div>
-        <h3 style="margin-bottom:8px">La jornada del ${j} quedó sin cerrar</h3>
-        <p style="color:var(--text3);margin-bottom:24px">${puedeAbrir ? 'Cerrala desde Caja (o abrí el turno de hoy) para seguir operando.' : 'Avisale al cajero para que la cierre.'}</p>
-        ${puedeAbrir ? `<button class="btn btn-primary" onclick="App.navigate('caja')">Ir a Caja</button>` : ''}
-      </div>`;
-    return;
-  }
   if (sinApertura) {
     content.innerHTML = puedeAbrir
       ? `<div class="empty-state" style="padding-top:80px">

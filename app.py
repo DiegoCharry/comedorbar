@@ -1402,9 +1402,11 @@ def fin_jornada(dia):
 #     inicial), asi que el ultimo cierre incluye todo. Cuenta solo el vigente.
 #   - Si el ultimo turno cerrado es de una jornada anterior, la caja queda "sin
 #     apertura" y se abre un turno nuevo como cualquier dia.
-#   - Turno VENCIDO: abierto y sin cerrar cuando su jornada ya termino. No se puede
-#     vender con el (caja no abierta), pero SI cerrarlo. Abrir el turno de la jornada
-#     nueva exige confirmar que el anterior queda sin cerrar.
+#   - Turno VENCIDO: abierto y sin cerrar cuando su jornada ya termino. NO bloquea:
+#     se sigue vendiendo (caja abierta) con un aviso de que la jornada quedo sin
+#     cerrar; lo cobrado desde el corte es de la jornada nueva (la ventana de su
+#     cierre termina en el corte). Abrir el turno de la jornada nueva sin cerrarlo
+#     exige confirmar que queda sin cierre.
 #   - Ventana del cierre: desde el inicio de la jornada (D <corte>) o el final del
 #     ultimo cierre vigente, lo que sea posterior, hasta el momento del cierre, con
 #     tope en el fin de la jornada: lo cobrado despues del corte es de la jornada
@@ -1467,31 +1469,34 @@ def _jornada_anterior_sin_cerrar(ap):
 
 def _estado_caja():
     """abierta (se puede vender), sin_apertura (hay que abrir un turno), cierre (cierre
-    vigente de la jornada actual: bloquea abrir otro), turno (apertura del turno
-    abierto), turno_vencido (apertura de una jornada terminada que nadie cerro: se
-    puede cerrar), jornada (la actual) y jornada_sin_cerrar (para avisar)."""
+    vigente de la jornada actual: bloquea abrir otro y cobrar), turno (apertura del
+    turno abierto), turno_vencido (el turno abierto es de una jornada ya terminada:
+    se sigue vendiendo y se puede cerrar), jornada (la actual), corte ("HH:MM") y
+    jornada_sin_cerrar (para avisar)."""
     hoy = jornada_de(_ahora()).isoformat()
     ap, c = _turno_actual()
     base = {"abierta": False, "sin_apertura": False, "cierre": None, "turno": None,
-            "turno_vencido": None, "jornada": hoy, "jornada_sin_cerrar": None}
+            "turno_vencido": None, "jornada": hoy, "jornada_sin_cerrar": None,
+            "corte": str(_jornada_corte())[:-3].zfill(5)}
     if ap is None:
         ch = _cierre_vigente(hoy)          # base sin aperturas: regla vieja por fecha
         return {**base, "sin_apertura": ch is None, "cierre": ch}
     if c is None:
         if ap["fecha"] >= hoy:
             return {**base, "abierta": True, "turno": ap, "jornada_sin_cerrar": _jornada_anterior_sin_cerrar(ap)}
-        return {**base, "sin_apertura": True, "turno_vencido": ap, "jornada_sin_cerrar": ap["fecha"]}
+        # vencido: NO bloquea ventas
+        return {**base, "abierta": True, "turno": ap, "turno_vencido": ap, "jornada_sin_cerrar": ap["fecha"]}
     if c["fecha"] == hoy:
         return {**base, "cierre": c}
     return {**base, "sin_apertura": True}
 
 def _caja_esta_abierta():
-    """True si hay un turno abierto de la jornada actual (ver _estado_caja)."""
+    """True si hay un turno abierto, aunque este vencido (ver _estado_caja)."""
     return _estado_caja()["abierta"]
 
 def _turno_a_cerrar(est):
-    """El turno que se puede cerrar ahora: el abierto o el vencido."""
-    return est["turno"] or est["turno_vencido"]
+    """El turno que se puede cerrar ahora (abierto o vencido)."""
+    return est["turno"]
 
 def _ventana_turno(ap, ahora):
     """(desde, hasta, desde_es_cierre, cortado) del turno de la apertura ap.
@@ -1844,9 +1849,9 @@ def abrir_caja():
         # operando hay que reabrir ese cierre.
         return jsonify({"error": "La caja de hoy ya fue cerrada. Reabrí el cierre para seguir operando.",
                         "cierre_id": est["cierre"]["id"]}), 409
-    if est["abierta"]:
-        return jsonify({"error": "La caja ya está abierta"}), 409
     body = request.json or {}
+    if est["abierta"] and not est["turno_vencido"]:
+        return jsonify({"error": "La caja ya está abierta"}), 409
     if est["turno_vencido"] and body.get("dejar_sin_cerrar") is not True:
         j = est["turno_vencido"]["fecha"]
         return jsonify({"requiere": "jornada_sin_cerrar", "jornada": j,
