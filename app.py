@@ -1073,27 +1073,30 @@ def update_orden_pago(oid):
                + tarde)
     return jsonify({"ok": True})
 
+_MSG_COBRADA_NO_SE_CANCELA = "Una venta cobrada no se cancela: solo se puede cambiar el medio de pago"
+
 @app.post("/api/ordenes/<int:oid>/cancelar")
 @auth_required
 def cancelar_orden(oid):
-    """Cancelar una mesa (endpoint viejo; ninguna pantalla lo usa): motivo obligatorio,
-    mismos roles que "Anular", queda con motivo/usuario/hora, en el log y en "Mesas
-    anuladas". Sirve para una mesa abierta o cobrada de una jornada sin cerrar."""
+    """Cancelar una mesa ABIERTA (endpoint viejo; ninguna pantalla lo usa): motivo
+    obligatorio, mismos roles que "Anular", queda con motivo/usuario/hora, en el log y en
+    "Mesas anuladas". Una mesa COBRADA no se cancela: solo se le cambia el medio de pago."""
     if g.user["rol"] not in ("caja", "admin", "owner"):
         return jsonify({"error": "Sin permiso"}), 403
-    if _orden_cerrada(oid): return jsonify({"error": _MSG_JORNADA_CERRADA}), 409
+    est = qone("SELECT estado FROM ordenes WHERE id=?", (oid,))
+    if est and est["estado"] == "pagada":
+        return jsonify({"error": _MSG_COBRADA_NO_SE_CANCELA}), 409
     motivo = str((request.get_json(silent=True) or {}).get("motivo") or "").strip()[:300]
     if not motivo:
         return jsonify({"error": "Indicá el motivo de la cancelación"}), 400
     o = row_to_dict(qone("SELECT o.*, m.nombre AS mesa FROM ordenes o JOIN mesas m ON m.id=o.mesa_id WHERE o.id=?", (oid,)))
     if not o:
         return jsonify({"error": "Orden no encontrada"}), 404
-    if o["estado"] == "cancelada":
+    if o["estado"] != "abierta":
         return jsonify({"error": "La mesa ya está cancelada"}), 409
     q("UPDATE ordenes SET estado='cancelada', cerrada_at=?, anulada_motivo=?, anulada_por=? WHERE id=?",
       (_ahora().isoformat(), motivo, g.user.get("nombre", ""), oid))
-    log_action("Canceló mesa", f"{o['mesa']} — orden #{oid}, {_fmt_plata(o['total'] or 0)} "
-                               f"({'cobrada' if o['estado'] == 'pagada' else 'abierta'}) — motivo: {motivo}")
+    log_action("Canceló mesa", f"{o['mesa']} — orden #{oid}, {_fmt_plata(o['total'] or 0)} (abierta) — motivo: {motivo}")
     return jsonify({"ok": True})
 
 @app.post("/api/ordenes/<int:oid>/anular")
