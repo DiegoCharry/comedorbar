@@ -4028,7 +4028,9 @@ def anular_ficha(fid):
 @auth_required
 def clear_bar_ventas():
     """Borra las fichas de barra de la JORNADA ACTUAL, solo si no tiene cierre vigente,
-    con confirmacion (409 requiere=confirmar con cantidad y total) y registro en el log."""
+    con confirmacion (409 requiere=confirmar con cantidad y total) y registro en el log.
+    Las ANULADAS no se borran nunca: son registro de auditoria (motivo, quien, cuando).
+    Ninguna pantalla llama a este endpoint (solo API)."""
     if g.user["rol"] not in ("caja", "admin", "owner"):
         return jsonify({"error": "Sin permiso"}), 403
     actual = jornada_de(_ahora()).isoformat()
@@ -4044,7 +4046,7 @@ def clear_bar_ventas():
         return jsonify({"requiere": "confirmar", "cantidad": n, "total": float(tot or 0),
                         "error": f"Se van a borrar {n} fichas de barra ({_fmt_plata(tot or 0)}) de la jornada del {jtxt}. "
                                  f"Confirmá para borrarlas."}), 409
-    q(f"DELETE FROM bar_ventas WHERE {_sql_en('created_at', w)}", W)
+    q(f"DELETE FROM bar_ventas WHERE anulada_at IS NULL AND {_sql_en('created_at', w)}", W)
     log_action("Borró fichas de barra", f"Jornada {j}: {n} fichas, {_fmt_plata(tot or 0)}")
     return jsonify({"ok": True, "borradas": n})
 
