@@ -1565,6 +1565,17 @@ def _ventana_turno(ap, ahora):
     tope = fin_jornada(ap["fecha"])
     return desde, _ts(min(ahora, tope)), desde_es_cierre, ahora > tope
 
+def _ventana_de_cierre(c):
+    """Ventana que conto un cierre ya hecho (para el historial de los "Reemplazado").
+    v2: [ventana_desde, ventana_hasta] guardadas; el inicio es inclusivo si es el inicio
+    de la jornada y exclusivo si venia de un cierre anterior (como _ventana_turno).
+    v1 (sin ventana guardada): el dia calendario `fecha` hasta la hora del cierre, que
+    es lo que sumaba el calculo viejo."""
+    if c.get("ventana_desde") and c.get("ventana_hasta"):
+        inclusivo = c["ventana_desde"] == _ts(inicio_jornada(c["fecha"]))
+        return (c["ventana_desde"], ">=" if inclusivo else ">", c["ventana_hasta"], "<=")
+    return (f"{c['fecha']} 00:00:00.000", ">=", c["created_at"], "<=")
+
 def _ventana_pantalla(fecha_arg=None):
     """Ventana de las pantallas del dia (Caja, fichas de barra). Con ?fecha=D: la
     jornada D. Sin fecha y con un turno abierto: la ventana EXACTA del turno, la misma
@@ -2118,16 +2129,20 @@ def get_cierres_historial():
     for c in cierres:
         f = c["fecha"]
         c["veces_reabierto"] = 0 if c["reabierta"] else _veces_reabierto(f)
-        w = ventana_jornadas(f); W = _sql_args(w)       # subtotales de la JORNADA del cierre
+        wj = ventana_jornadas(f)
+        # Vigente: subtotales de la JORNADA (suman su total_ventas). Reemplazado: los de
+        # SU ventana, lo que ese cierre contaba cuando se hizo.
+        w = _ventana_de_cierre(c) if c["reabierta"] else wj; W = _sql_args(w)
+        c["subtotales_de"] = "ventana" if c["reabierta"] else "jornada"
         c["sub_mesas"]    = float(qone(f"SELECT COALESCE(SUM(total),0) FROM ordenes WHERE estado='pagada' AND {_sql_en('cerrada_at', w)}", W)[0] or 0)
         c["sub_bar"]      = float(qone(f"SELECT COALESCE(SUM(precio),0) FROM bar_ventas WHERE {_sql_en('created_at', w)}", W)[0] or 0)
         c["sub_delivery"] = float(qone(f"SELECT COALESCE(SUM(total),0) FROM pedidos_delivery WHERE estado='entregado' AND {_sql_en('entregado_at', w)}", W)[0] or 0)
         c["sub_gastos"]   = float(qone(f"SELECT COALESCE(SUM(monto),0) FROM gastos WHERE {_sql_en('created_at', w)}", W)[0] or 0)
         # "Editar pago" de una venta de esta jornada hecho despues de este cierre
         c["modificado_despues_cierre"] = bool(qone(
-            f"SELECT 1 FROM ordenes WHERE estado='pagada' AND {_sql_en('cerrada_at', w)} "
+            f"SELECT 1 FROM ordenes WHERE estado='pagada' AND {_sql_en('cerrada_at', wj)} "
             f"AND pago_modificado_at IS NOT NULL AND julianday(pago_modificado_at) > julianday(?) LIMIT 1",
-            W + (c["created_at"],)))
+            _sql_args(wj) + (c["created_at"],)))
     return jsonify(cierres)
 
 @app.get("/api/reporte")

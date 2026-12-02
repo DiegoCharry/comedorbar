@@ -178,7 +178,7 @@ Pages.reporte._load = async function() {
           const ventas = parseFloat(c.sub_mesas||0) + parseFloat(c.sub_bar||0) + parseFloat(c.sub_delivery||0);
           const neto   = ventas - parseFloat(c.sub_gastos||0);
           const reab   = c.reabierta;
-          return `<tr style="cursor:pointer;${reab ? 'opacity:.5' : ''}" title="Ver el detalle del cierre" onclick="Pages.reporte._detalleCierre(${i})">
+          return `<tr style="cursor:pointer;${reab ? 'opacity:.5' : ''}" title="${reab ? 'Reemplazado: los subtotales son los de su propia ventana (lo que ese cierre contaba). ' : ''}Ver el detalle del cierre" onclick="Pages.reporte._detalleCierre(${i})">
             <td style="font-weight:600;white-space:nowrap">${c.fecha}</td>
             <td class="font-mono" style="text-align:right">${UI.money(c.sub_mesas, sym)}</td>
             <td class="font-mono" style="text-align:right;color:var(--blue)">${UI.money(c.sub_bar, sym)}</td>
