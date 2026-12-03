@@ -4141,6 +4141,14 @@ def _medio_rechazado(medio, permitido_extra=None):
 #    nombre y logo del menu, moneda, formas de pago). Configuracion (todo lo demas) es de
 #    admin/owner.
 _RE_CLAVE_SENSIBLE = _re_red.compile(r"token|secret|password|key", _re_red.I)   # _re_red = modulo re (importado arriba)
+
+def _clave_sensible(nombre):
+    """True si la clave de config es sensible: el nombre contiene token, secret, password o
+    key (sin distinguir mayusculas). La usan GET (no devuelve el valor) y PUT (no la guarda).
+    Ninguna clave legitima coincide: nombre_local, direccion, telefono, logo, logo_ticket,
+    ticket_pie, moneda, mostrar_nombre, medios_pago, cocina_activa, barra_activa,
+    printer_ip(_barra), printer_nombre(_barra), jornada_corte, github_repo."""
+    return bool(_RE_CLAVE_SENSIBLE.search(str(nombre)))
 _CONFIG_PANTALLAS  = ("nombre_local", "mostrar_nombre", "logo", "moneda", "medios_pago")
 
 @app.get("/api/config")
@@ -4149,7 +4157,7 @@ def get_config():
     rows = q("SELECT clave,valor FROM config")
     cfg = {r["clave"]: r["valor"] for r in rows}
     cfg["medios_pago"] = ",".join(medios_activos())     # siempre presente y normalizado
-    sensibles = {k: bool(v) for k, v in cfg.items() if _RE_CLAVE_SENSIBLE.search(k)}
+    sensibles = {k: bool(v) for k, v in cfg.items() if _clave_sensible(k)}
     cfg = {k: v for k, v in cfg.items() if k not in sensibles}
     if g.user.get("rol") in ("admin", "owner"):
         cfg["_configuradas"] = sensibles
@@ -4161,7 +4169,20 @@ def get_config():
 @auth_required
 def set_config():
     if g.user["rol"] not in ("admin","owner"): return jsonify({"error":"Sin permiso"}), 403
-    d = dict(request.json or {})
+    d = request.get_json(silent=True)
+    if not isinstance(d, dict):
+        return jsonify({"error": "El pedido tiene que ser un objeto JSON {clave: valor}"}), 400
+    d = dict(d)
+    # Claves sensibles (token, secret, password, key): no se guardan por la API. Se rechaza
+    # TODO el pedido (tampoco se guardan las claves normales que vengan con ellas) y se
+    # registra el intento con los NOMBRES de las claves, nunca con sus valores.
+    rechazadas = sorted(str(k)[:60] for k in d if _clave_sensible(k))
+    if rechazadas:
+        log_action("Intento de guardar claves sensibles en Configuración (rechazado)",
+                   "Claves: " + ", ".join(rechazadas) + " — no se guardó ningún cambio")
+        return jsonify({"error": f"No se puede guardar {', '.join(rechazadas)} desde Configuración: las claves con "
+                                 f"token, secret, password o key no se guardan por este medio. No se guardó ningún cambio.",
+                        "claves_rechazadas": rechazadas}), 400
     if "medios_pago" in d:
         v = d["medios_pago"]
         lista = [str(x) for x in v] if isinstance(v, list) else str(v or "").split(",")
