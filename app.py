@@ -219,12 +219,13 @@ def auth_required(f):
         return f(*a, **kw)
     return wrapper
 
-def role(*roles):
+def role(*roles, msg="Sin permiso"):
+    """Va DEBAJO de @auth_required (necesita g.user). 403 con msg si el rol no esta."""
     def dec(f):
         @wraps(f)
         def wrapper(*a, **kw):
             if g.user.get("rol") not in roles:
-                return jsonify({"error":"Sin permiso"}), 403
+                return jsonify({"error": msg}), 403
             return f(*a, **kw)
         return wrapper
     return dec
@@ -4410,8 +4411,17 @@ def _enviar_impresora(datos: bytes, cfg: dict):
 
 
 # ─── BAR ──────────────────────────────────────────────────────────────────────
+# La pantalla Barra (fichas de mostrador) es de caja, admin y owner: el mozo no la
+# usa. Lo que el mozo carga en una mesa sale a la impresora de barra por
+# /api/ordenes/<id>/imprimir-comanda, que no pasa por estas rutas.
+_ROLES_BARRA   = ("caja", "admin", "owner")
+_MSG_NO_BARRA  = "La pantalla Barra es solo para caja, administración y owner"
+_ROLES_IMPRES  = ("admin", "owner")      # prueba/listado de impresoras: Configuración
+_MSG_NO_IMPRES = "Solo administración y owner pueden probar o listar impresoras"
+
 @app.post("/api/bar/imprimir")
 @auth_required
+@role(*_ROLES_BARRA, msg=_MSG_NO_BARRA)
 def bar_imprimir():
     if not _caja_esta_abierta():
         return jsonify({"error": "La caja está cerrada. No se pueden emitir comandas."}), 403
@@ -4479,6 +4489,7 @@ def bar_imprimir():
 
 @app.post("/api/bar/test-impresora")
 @auth_required
+@role(*_ROLES_IMPRES, msg=_MSG_NO_IMPRES)
 def bar_test():
     cfg = get_config_dict()
     e = (ESCPOS().init().align(1)
@@ -4496,6 +4507,7 @@ def bar_test():
 
 @app.post("/api/bar/test-impresora-barra")
 @auth_required
+@role(*_ROLES_IMPRES, msg=_MSG_NO_IMPRES)
 def bar_test_barra():
     cfg = get_config_dict()
     e = (ESCPOS().init().align(1)
@@ -4518,6 +4530,7 @@ def bar_test_barra():
 
 @app.get("/api/bar/impresoras")
 @auth_required
+@role(*_ROLES_IMPRES, msg=_MSG_NO_IMPRES)
 def bar_list_printers():
     try:
         import win32print
@@ -4528,6 +4541,7 @@ def bar_list_printers():
 
 @app.get("/api/bar/ventas")
 @auth_required
+@role(*_ROLES_BARRA, msg=_MSG_NO_BARRA)
 def get_bar_ventas():
     w, _ = _ventana_pantalla(request.args.get("fecha"))   # turno abierto o jornada
     rows  = rows_to_list(q(
@@ -4559,6 +4573,7 @@ def _ficha_txt(f):
 
 @app.put("/api/bar/ventas/<int:fid>/medio")
 @auth_required
+@role(*_ROLES_BARRA, msg=_MSG_NO_BARRA)
 def cambiar_medio_ficha(fid):
     """Corrige el medio de una ficha de barra (cualquier medio activo) mientras
     su jornada no tenga cierre vigente ni haya pasado el corte. Queda en el log."""
@@ -4576,6 +4591,7 @@ def cambiar_medio_ficha(fid):
 
 @app.post("/api/bar/ventas/<int:fid>/anular")
 @auth_required
+@role(*_ROLES_BARRA, msg=_MSG_NO_BARRA)
 def anular_ficha(fid):
     """Anula una ficha suelta (motivo obligatorio). No se borra: queda marcada, no cuenta
     en ningun total y queda en el log. Mismo criterio de jornada que cambiar el medio."""

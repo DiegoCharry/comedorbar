@@ -165,9 +165,11 @@ const App = (() => {
     });
     if (_user.rol === 'mesero') {
       document.getElementById('nav-section-admin').style.display = 'none';
-      document.querySelectorAll('[data-page="caja"],[data-page="gastos"],[data-page="reporte"],[data-page="delivery"]').forEach(el => el.style.display = 'none');
-      // Ocultar items del nav móvil restringidos a mesero
+      document.querySelectorAll('[data-page="caja"],[data-page="gastos"],[data-page="reporte"],[data-page="delivery"],[data-page="bar"]').forEach(el => el.style.display = 'none');
+      // Ocultar items del nav móvil restringidos a mesero (Barra, Delivery, Caja y "Más")
       document.querySelectorAll('.mnav-no-mesero').forEach(el => el.style.display = 'none');
+      // y mostrar los suyos: la barra inferior del mozo queda Mesas + Reservas
+      document.querySelectorAll('.mnav-solo-mesero').forEach(el => el.style.display = '');
     }
 
     // Navegación sidebar
@@ -197,7 +199,11 @@ const App = (() => {
   }
 
   /* ── Navegación ────────────────────────────────── */
+  // Pantallas que el mozo no abre aunque llegue por cualquier camino: va a Mesas.
+  const _NO_MESERO = ['bar'];
+
   async function navigate(page) {
+    if (_user && _user.rol === 'mesero' && _NO_MESERO.includes(page)) page = 'mesas';
     _page = page;
 
     // Sidebar activo
@@ -437,8 +443,8 @@ const MobileNav = {
     const items = [
       { page:'mesas',     label:'Mesas',      icon:'🪑' },
       { page:'reservas',  label:'Reservas',   icon:'📅' },
-      { page:'bar',       label:'Barra',      icon:'🍺' },
       ...(rol !== 'mesero' ? [
+        { page:'bar',       label:'Barra',      icon:'🍺' },
         { page:'delivery',  label:'Delivery',   icon:'🛵' },
         { page:'caja',      label:'Caja',       icon:'💳' },
         { page:'gastos',    label:'Gastos',     icon:'💸' },

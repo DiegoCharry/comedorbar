@@ -7,6 +7,9 @@ Pages.bar = async function() {
   const hdrAct  = document.getElementById('header-actions');
   hdrAct.innerHTML = '';
 
+  // La pantalla Barra es de caja, admin y owner (el servidor rechaza al mozo)
+  if (App.user()?.rol === 'mesero') return App.navigate('mesas');
+
   if (!App.cajaAbierta()) return Pages._cajaCerrada(content, hdrAct);
 
   content.innerHTML = `<div class="spinner" style="margin:40px auto;display:block"></div>`;
