@@ -4607,6 +4607,7 @@ def anular_ficha(fid):
 
 @app.get("/print/bar-resumen")
 @auth_required
+@role(*_ROLES_BARRA, msg=_MSG_NO_BARRA)
 def print_bar_resumen():
     w, info = _ventana_pantalla(request.args.get("fecha"))
     fecha  = info["jornada"]
