@@ -200,7 +200,7 @@ const App = (() => {
 
   /* ── Navegación ────────────────────────────────── */
   // Pantallas que el mozo no abre aunque llegue por cualquier camino: va a Mesas.
-  const _NO_MESERO = ['bar'];
+  const _NO_MESERO = ['bar', 'delivery'];
 
   async function navigate(page) {
     if (_user && _user.rol === 'mesero' && _NO_MESERO.includes(page)) page = 'mesas';
@@ -239,7 +239,11 @@ const App = (() => {
   /* ── Polling ────────────────────────────────────── */
   const _alertedDelivery = new Set();
 
+  /* Delivery es de caja/admin/owner: el mesero no lo pide (el servidor le da 403). */
+  function veDelivery() { return !!_user && _user.rol !== 'mesero'; }
+
   async function _checkDeliveryAlerts() {
+    if (!veDelivery()) return;
     try {
       const pedidos = await API.get('/api/delivery');
       const pendientes = pedidos.filter(p => p.estado === 'pendiente');
@@ -303,7 +307,7 @@ const App = (() => {
           const [mesas, reservas, delivery] = await Promise.all([
             API.get('/api/mesas'),
             API.get(`/api/reservas?fecha=${hoy}`).catch(() => []),
-            API.get('/api/delivery').catch(() => [])
+            veDelivery() ? API.get('/api/delivery').catch(() => []) : []
           ]);
 
           // Preservar zona activa antes de re-render
@@ -431,7 +435,7 @@ const App = (() => {
   // Jornada actual (YYYY-MM-DD) segun el servidor; si todavia no respondio, la fecha local.
   function jornada() { return _jornada || new Date().toLocaleDateString('sv'); }
 
-  return { init, logout, navigate, setActivePage, toggleTheme, user, config, reloadConfig, jornada, cajaAbierta, cajaSinApertura, cajaCierre, setCajaAbierta, cajaTurnoVencido, jornadaSinCerrar, conteosPendientes, page, checkCaja, abrirCaja, _confirmarApertura, shutdown };
+  return { init, logout, navigate, setActivePage, toggleTheme, user, config, reloadConfig, jornada, cajaAbierta, cajaSinApertura, cajaCierre, setCajaAbierta, cajaTurnoVencido, jornadaSinCerrar, conteosPendientes, page, checkCaja, abrirCaja, _confirmarApertura, shutdown, veDelivery };
 })();
 
 document.addEventListener('DOMContentLoaded', () => App.init());

@@ -36,7 +36,7 @@ Pages.mesas = async function() {
     const [mesas, reservas, delivery] = await Promise.all([
       API.get('/api/mesas'),
       API.get(`/api/reservas?fecha=${hoy}`),
-      API.get('/api/delivery').catch(() => [])
+      App.veDelivery() ? API.get('/api/delivery').catch(() => []) : []
     ]);
     Pages.mesas._mesas    = mesas;
     Pages.mesas._reservas = reservas;

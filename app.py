@@ -304,6 +304,11 @@ def role(*roles, msg="Sin permiso"):
         return wrapper
     return dec
 
+# Roles y mensajes de las restricciones por pantalla (con @role, debajo de @auth_required)
+_ROLES_CAJA     = ("caja", "admin", "owner")
+_ROLES_ADMIN    = ("admin", "owner")
+_MSG_DELIVERY   = "Delivery es solo para caja, administración y owner"
+
 # ─── Init DB ──────────────────────────────────────────────────────────────────
 def _check_update_flag():
     """Si .update_in_progress existe al arrancar, una actualización anterior
@@ -2155,6 +2160,7 @@ def _recalc_delivery_total(pid):
 
 @app.get("/api/delivery")
 @auth_required
+@role(*_ROLES_CAJA, msg=_MSG_DELIVERY)
 def list_delivery():
     # Los de la JORNADA (cargados o entregados en ella) + TODOS los pendientes, sin
     # importar cuando se cargaron (no desaparecen al cambiar el dia).
@@ -2174,6 +2180,7 @@ def list_delivery():
 
 @app.post("/api/delivery")
 @auth_required
+@role(*_ROLES_CAJA, msg=_MSG_DELIVERY)
 def create_delivery():
     if not _caja_esta_abierta(): return jsonify({"error":"La caja está cerrada. No se pueden crear pedidos."}), 403
     d = request.json or {}
@@ -2204,6 +2211,7 @@ def create_delivery():
 
 @app.put("/api/delivery/<int:pid>")
 @auth_required
+@role(*_ROLES_CAJA, msg=_MSG_DELIVERY)
 def update_delivery(pid):
     if (e := _delivery_bloqueado(pid)): return jsonify({"error": e}), 409
     d = request.json or {}
@@ -2217,6 +2225,7 @@ def update_delivery(pid):
 
 @app.post("/api/delivery/<int:pid>/cancelar")
 @auth_required
+@role(*_ROLES_CAJA, msg=_MSG_DELIVERY)
 def cancelar_delivery(pid):
     """Cancela un delivery PENDIENTE (motivo obligatorio; caja/admin/owner, como anular
     una mesa). No se borra: queda estado 'cancelado' con motivo, usuario y hora, en el
@@ -2247,6 +2256,7 @@ def cancelar_delivery(pid):
 
 @app.post("/api/delivery/<int:pid>/item")
 @auth_required
+@role(*_ROLES_CAJA, msg=_MSG_DELIVERY)
 def add_delivery_item(pid):
     if (e := _delivery_bloqueado(pid)): return jsonify({"error": e}), 409
     d = request.json or {}
@@ -2264,6 +2274,7 @@ def add_delivery_item(pid):
 
 @app.put("/api/delivery/item/<int:iid>")
 @auth_required
+@role(*_ROLES_CAJA, msg=_MSG_DELIVERY)
 def update_delivery_item(iid):
     d    = request.json or {}
     item = row_to_dict(qone("SELECT * FROM pedido_delivery_items WHERE id=?", (iid,)))
@@ -2278,6 +2289,7 @@ def update_delivery_item(iid):
 
 @app.delete("/api/delivery/item/<int:iid>")
 @auth_required
+@role(*_ROLES_CAJA, msg=_MSG_DELIVERY)
 def delete_delivery_item(iid):
     item = row_to_dict(qone("SELECT * FROM pedido_delivery_items WHERE id=?", (iid,)))
     if item and (e := _delivery_bloqueado(item["pedido_id"])): return jsonify({"error": e}), 409
@@ -2288,6 +2300,7 @@ def delete_delivery_item(iid):
 
 @app.post("/api/delivery/<int:pid>/imprimir-comanda")
 @auth_required
+@role(*_ROLES_CAJA, msg=_MSG_DELIVERY)
 def delivery_imprimir_comanda(pid):
     pedido = row_to_dict(qone("SELECT * FROM pedidos_delivery WHERE id=?", (pid,)))
     if not pedido: return jsonify({"error":"Pedido no encontrado"}), 404
@@ -2334,6 +2347,7 @@ def delivery_imprimir_comanda(pid):
 
 @app.post("/api/delivery/<int:pid>/imprimir-ticket")
 @auth_required
+@role(*_ROLES_CAJA, msg=_MSG_DELIVERY)
 def delivery_imprimir_ticket(pid):
     pedido = row_to_dict(qone("SELECT * FROM pedidos_delivery WHERE id=?", (pid,)))
     if not pedido: return jsonify({"error":"Pedido no encontrado"}), 404
@@ -2384,6 +2398,7 @@ def delivery_imprimir_ticket(pid):
 
 @app.post("/api/delivery/<int:pid>/entregar")
 @auth_required
+@role(*_ROLES_CAJA, msg=_MSG_DELIVERY)
 def entregar_delivery(pid):
     if not _caja_esta_abierta(): return jsonify({"error":"La caja está cerrada. No se puede cobrar el pedido."}), 403
     pedido = row_to_dict(qone("SELECT * FROM pedidos_delivery WHERE id=?", (pid,)))
