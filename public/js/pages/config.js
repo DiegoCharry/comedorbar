@@ -229,6 +229,23 @@ Pages.config = async function() {
       </div>
       </div>
 
+      <!-- ── Acceso desde celulares (solo admin/owner) ──── -->
+      ${['admin', 'owner'].includes(App.user()?.rol) ? `
+      <div class="card mb-16" id="cfg-acceso-movil">
+        ${_secHdr('acceso', 'Acceso desde celulares')}
+          <p style="font-size:13px;color:var(--text2);margin-bottom:12px;line-height:1.5">
+            Para usar el sistema desde un celular o tablet del local (en la misma red): mostrá el QR,
+            escanealo con la cámara y después, en el navegador, menú ⋮ → Agregar a pantalla de inicio.
+          </p>
+          <button class="btn btn-primary btn-sm" id="cfg-btn-qr-acceso" onclick="Pages.mesas.qrAcceso()">${UI.icons.qr} Mostrar QR de acceso</button>
+          <p style="font-size:11px;color:var(--text3);margin-top:10px;line-height:1.4">
+            Si el celular no abre la dirección, ejecutá una vez 'Habilitar acceso desde celulares.bat' en la PC
+            (abre el puerto del sistema en el firewall de Windows).
+          </p>
+        </div>
+      </div>
+      </div>` : ''}
+
       <!-- ── Carta QR ───────────────────────────────────── -->
       <div class="card mb-16">
         ${_secHdr('qr', 'Carta digital (QR)')}

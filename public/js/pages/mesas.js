@@ -6,12 +6,20 @@ Pages.mesas = async function() {
   const hdrAct  = document.getElementById('header-actions');
   const isAdmin = ['admin','owner'].includes(App.user().rol);
 
-  if (!App.cajaAbierta()) return Pages._cajaCerrada(content, hdrAct);
+  // QR de acceso: caja, admin y owner; tambien con la caja cerrada (para configurar
+  // un celular antes de abrir el turno)
+  const btnQr = ['caja','admin','owner'].includes(App.user()?.rol)
+    ? `<button class="btn btn-ghost btn-sm" id="btn-qr-acceso" onclick="Pages.mesas.qrAcceso()"
+        title="QR para entrar desde un celular o tablet" aria-label="QR de acceso para celulares">${UI.icons.qr}</button>` : '';
 
-  const verQr = ['caja','admin','owner'].includes(App.user().rol);
+  if (!App.cajaAbierta()) {
+    Pages._cajaCerrada(content, hdrAct);
+    if (hdrAct) hdrAct.innerHTML = btnQr;
+    return;
+  }
+
   hdrAct.innerHTML = `
-    ${verQr ? `<button class="btn btn-ghost btn-sm" id="btn-qr-acceso" onclick="Pages.mesas.qrAcceso()"
-        title="QR para entrar desde un celular o tablet" aria-label="QR de acceso para celulares">${UI.icons.qr}</button>` : ''}
+    ${btnQr}
     <button class="btn btn-ghost btn-sm" onclick="Pages.mesas()">${UI.icons.reload} Actualizar</button>
     ${isAdmin ? `
       <button class="btn btn-ghost btn-sm" id="btn-admin-mesas" onclick="Pages.mesas._toggleAdmin()">
