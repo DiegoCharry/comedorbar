@@ -26,7 +26,7 @@ Pages.caja = async function() {
 
     // Si no hay apertura para hoy, mostrar pantalla de abrir turno
     if (App.cajaSinApertura()) {
-      const rol        = App.user().rol;
+      const rol        = App.user()?.rol;
       const puedeAbrir = ['admin','caja','owner'].includes(rol);
       content.innerHTML = `
         <div class="empty-state" style="padding-top:80px">
@@ -46,7 +46,7 @@ Pages.caja = async function() {
     if (cierre) {
       App.setCajaAbierta(false);
       const c            = cierre;
-      const rol          = App.user().rol;
+      const rol          = App.user()?.rol;
       const puedeReabrir = rol === 'admin' || rol === 'caja' || rol === 'owner';
       const fechaHora    = c.created_at ? (UI.corteDe(c.created_at) ? `automáticamente a ${UI.fmtHasta(c.created_at)}` : UI.fmtDateTime(c.created_at)) : c.fecha;
       content.innerHTML = `
@@ -372,7 +372,7 @@ Pages.caja._estadoAuto = function(c) {
 /* ── Cierre automatico por corte: conteo posterior del efectivo ─────────────── */
 Pages.caja._bannerConteo = function(sym) {
   const l = (App.conteosPendientes && App.conteosPendientes()) || [];
-  const puede = ['admin','caja','owner'].includes(App.user().rol);
+  const puede = ['admin','caja','owner'].includes(App.user()?.rol);
   return l.map(c => `<div class="card" style="border-left:3px solid var(--amber);margin-bottom:12px;padding:10px 14px;text-align:left">
       <div style="color:var(--amber);font-weight:700">Cierre automático de la jornada del ${String(c.fecha).split('-').reverse().join('/')}: efectivo pendiente de conteo</div>
       <div style="color:var(--text2);font-size:12px;margin-top:4px">Se cerró sola a la hora de corte (${c.corte_txt}). Efectivo esperado: <b>${UI.money(c.efectivo_esperado, sym)}</b>.</div>

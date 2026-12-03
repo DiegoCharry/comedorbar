@@ -31,7 +31,7 @@ Pages.gastos = async function() {
                     <td>${g.descripcion}</td>
                     <td class="text-muted">${UI.fmtTime(g.created_at)}</td>
                     <td class="font-mono" style="color:var(--red)">${UI.money(g.monto,sym)}</td>
-                    <td>${App.user().rol==='admin' ? `<button class="btn btn-ghost btn-sm" onclick="Pages.gastos._del(${g.id})">${UI.icons.trash}</button>` : ''}</td>
+                    <td>${App.user()?.rol==='admin' ? `<button class="btn btn-ghost btn-sm" onclick="Pages.gastos._del(${g.id})">${UI.icons.trash}</button>` : ''}</td>
                   </tr>`).join('')}
               </tbody>
             </table>

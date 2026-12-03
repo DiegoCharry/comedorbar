@@ -433,7 +433,7 @@ document.addEventListener('DOMContentLoaded', () => App.init());
 /* ── Mobile Nav: menú "Más" ─────────────────────────────── */
 const MobileNav = {
   more() {
-    const rol = App.user().rol;
+    const rol = App.user()?.rol;
     const items = [
       { page:'mesas',     label:'Mesas',      icon:'🪑' },
       { page:'reservas',  label:'Reservas',   icon:'📅' },
@@ -471,7 +471,7 @@ const MobileNav = {
 /* Helper compartido: pantalla de caja cerrada */
 Pages._cajaCerrada = function(content, hdrAct) {
   if (hdrAct) hdrAct.innerHTML = '';
-  const rol         = App.user().rol;
+  const rol         = App.user()?.rol;
   const puedeAbrir  = ['admin','caja','owner'].includes(rol);
   const sinApertura = App.cajaSinApertura();
 
