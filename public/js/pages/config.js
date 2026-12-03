@@ -11,15 +11,16 @@ Pages.config = async function() {
       API.get('/api/zonas'),
       API.get('/api/productos/categorias'),
       API.get('/api/auth'),
-      API.get('/api/local-ip').catch(() => ({ url: `${location.origin}/carta` })),
+      API.get('/api/local-ip').catch(e => ({ url: '', error: e.message })),
     ]);
     Pages.config._zonas = zonas;
     Pages.config._cats  = cats;
     Pages.config._users = users;
     Pages.config._cfg   = cfg;
 
-    const cartaUrl = netInfo.url || `${location.origin}/carta`;
-    const qrSrc    = `https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(cartaUrl)}`;
+    // URL de la carta con la IP de la red (nunca localhost): si no hay red, mensaje en vez de QR
+    const cartaUrl = netInfo.url || '';
+    Pages.config._cartaUrl = cartaUrl;
 
     const CHV = `<svg class="cfg-chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>`;
     const _st = () => JSON.parse(localStorage.getItem('cfg-sections') || '{}');
@@ -230,6 +231,23 @@ Pages.config = async function() {
       </div>
       </div>
 
+      <!-- ── Acceso desde celulares (solo admin/owner) ──── -->
+      ${['admin', 'owner'].includes(App.user()?.rol) ? `
+      <div class="card mb-16" id="cfg-acceso-movil">
+        ${_secHdr('acceso', 'Acceso desde celulares')}
+          <p style="font-size:13px;color:var(--text2);margin-bottom:12px;line-height:1.5">
+            Para usar el sistema desde un celular o tablet del local (en la misma red): mostrá el QR,
+            escanealo con la cámara y después, en el navegador, menú ⋮ → Agregar a pantalla de inicio.
+          </p>
+          <button class="btn btn-primary btn-sm" id="cfg-btn-qr-acceso" onclick="Pages.mesas.qrAcceso()">${UI.icons.qr} Mostrar QR de acceso</button>
+          <p style="font-size:11px;color:var(--text3);margin-top:10px;line-height:1.4">
+            Si el celular no abre la dirección, ejecutá una vez 'Habilitar acceso desde celulares.bat' en la PC
+            (abre el puerto del sistema en el firewall de Windows).
+          </p>
+        </div>
+      </div>
+      </div>` : ''}
+
       <!-- ── Carta QR ───────────────────────────────────── -->
       <div class="card mb-16">
         ${_secHdr('qr', 'Carta digital (QR)')}
@@ -237,10 +255,12 @@ Pages.config = async function() {
             URL pública sin contraseña. Compartila por WhatsApp o imprimí el QR.
           </p>
           <div style="display:flex;gap:14px;align-items:flex-start">
-            <img src="${qrSrc}" alt="QR" style="width:120px;height:120px;border-radius:8px;background:#fff;padding:6px;flex-shrink:0" onerror="this.style.display='none'">
+            ${cartaUrl
+              ? `<div id="carta-qr" style="width:120px;height:120px;border-radius:8px;background:#fff;flex-shrink:0;line-height:0;overflow:hidden">${UI.qrSvg(cartaUrl, 120)}</div>`
+              : `<div id="carta-qr-error" style="width:120px;flex-shrink:0;font-size:12px;color:var(--red);line-height:1.4">${(netInfo.error || 'No se detectó la red local').replace(/[&<>"']/g, '')}</div>`}
             <div style="flex:1;min-width:0">
               <div style="display:flex;gap:6px;margin-bottom:8px">
-                <input class="form-control" id="carta-url" value="${cartaUrl}" readonly style="font-size:11px;background:var(--bg3)">
+                <input class="form-control" id="carta-url" value="${cartaUrl}" placeholder="Sin red local" readonly style="font-size:11px;background:var(--bg3)">
                 <button class="btn btn-ghost btn-sm" onclick="Pages.config._copiarUrl()" title="Copiar">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>
                 </button>
@@ -1043,18 +1063,19 @@ Pages.config._copiarUrl = function() {
 };
 
 Pages.config._imprimirQr = function() {
-  const url    = `${location.origin}/carta`;
-  const qr     = `https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${encodeURIComponent(url)}`;
+  const url    = Pages.config._cartaUrl;            // la IP de la red, igual que el QR en pantalla
+  if (!url) { UI.toast('No se detectó la red local de esta PC: no se puede imprimir el QR de la carta', 'error'); return; }
+  const qr     = UI.qrSvg(url, 220);          // generador local: sin internet
   const nombre = App.config().nombre_local || 'Comedor & Bar';
   const win    = window.open('', '_blank', 'width=420,height=520');
   win.document.write(`<!DOCTYPE html><html><head><meta charset="UTF-8"><title>QR Carta</title>
     <style>body{font-family:system-ui,sans-serif;text-align:center;padding:40px;background:#fff;color:#111}
     h2{margin:0 0 6px;font-size:20px}p{color:#555;font-size:13px;margin:0 0 20px}
-    img{width:220px;height:220px;display:block;margin:0 auto 14px}
+    svg{width:220px;height:220px;display:block;margin:0 auto 14px}
     small{font-size:11px;color:#888;word-break:break-all}
     @media print{button{display:none}}</style></head><body>
     <h2>${nombre}</h2><p>Escaneá para ver nuestra carta</p>
-    <img src="${qr}" alt="QR"><small>${url}</small><br><br>
+    ${qr}<small>${url}</small><br><br>
     <button onclick="window.print()">🖨️ Imprimir</button></body></html>`);
   win.document.close();
 };

@@ -94,6 +94,80 @@ def _local_ip() -> str:
     except Exception:
         return "127.0.0.1"
 
+# ─── Acceso desde celulares (QR) ──────────────────────────────────────────────
+# La PC puede tener varias interfaces (Wi-Fi, cable y adaptadores virtuales de
+# VirtualBox/WSL/Hyper-V/VPN). Para el QR sirve solo la de la red local privada.
+import ipaddress as _ipaddress
+import re as _re_red
+_REDES_PRIVADAS = [_ipaddress.IPv4Network(n) for n in ("192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12")]
+_RE_ADAPTADOR_VIRTUAL = _re_red.compile(
+    r"virtual|vethernet|hyper-v|wsl|vmware|vbox|docker|loopback|npcap|tap-|\btap\b|\btun\b|"
+    r"tailscale|zerotier|hamachi|wireguard|openvpn|vpn|bluetooth", _re_red.I)
+_CACHE_INTERFACES = {"t": 0.0, "datos": None}
+
+def _interfaces_red() -> list:
+    """Interfaces IPv4 del equipo: [{ip, nombre, descripcion, activa}]. En Windows,
+    con PowerShell (Get-NetIPAddress + Get-NetAdapter: nombre y descripcion de cada
+    adaptador, para descartar los virtuales). Si eso falla, las IPs del equipo sin
+    nombre. Se guarda 60 s (PowerShell tarda ~1 s)."""
+    if _CACHE_INTERFACES["datos"] is not None and time.time() - _CACHE_INTERFACES["t"] < 60:
+        return _CACHE_INTERFACES["datos"]
+    datos = None
+    if os.name == "nt":
+        ps = ("Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object { "
+              "$a = Get-NetAdapter -InterfaceIndex $_.InterfaceIndex -ErrorAction SilentlyContinue; "
+              "[pscustomobject]@{ ip = $_.IPAddress; nombre = [string]$_.InterfaceAlias; "
+              "descripcion = [string]$a.InterfaceDescription; activa = [bool](-not $a -or $a.Status -eq 'Up') } "
+              "} | ConvertTo-Json -Compress")
+        try:
+            r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
+                               capture_output=True, text=True, timeout=10,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            crudo = json.loads(r.stdout or "[]")
+            crudo = [crudo] if isinstance(crudo, dict) else crudo
+            datos = [{"ip": str(d.get("ip") or ""), "nombre": str(d.get("nombre") or ""),
+                      "descripcion": str(d.get("descripcion") or ""), "activa": bool(d.get("activa", True))}
+                     for d in crudo]
+        except Exception:
+            datos = None
+    if not datos:
+        ips = set()
+        try:
+            ips.update(i[4][0] for i in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET))
+        except Exception:
+            pass
+        datos = [{"ip": ip, "nombre": "", "descripcion": "", "activa": True} for ip in sorted(ips)]
+    _CACHE_INTERFACES.update(t=time.time(), datos=datos)
+    return datos
+
+def _es_lan_privada(ip: str) -> bool:
+    try:
+        a = _ipaddress.IPv4Address(ip)
+    except ValueError:
+        return False
+    return any(a in n for n in _REDES_PRIVADAS)
+
+def _elegir_ips_lan(interfaces: list, ip_ruta: str = "") -> list:
+    """De las interfaces, las de la red local privada (192.168/16, 10/8, 172.16/12),
+    activas y que no sean adaptadores virtuales. La primera es la principal: la que
+    usa la ruta por defecto (ip_ruta, la misma que _local_ip / la URL de la carta) si
+    esta entre las validas; si no, 192.168 antes que 10 antes que 172, y Wi-Fi/Ethernet
+    antes que otras."""
+    vistas, validas = set(), []
+    for i in interfaces:
+        ip = i.get("ip", "")
+        if ip in vistas or not i.get("activa", True) or not _es_lan_privada(ip):
+            continue
+        if _RE_ADAPTADOR_VIRTUAL.search(f"{i.get('nombre', '')} {i.get('descripcion', '')}"):
+            continue
+        vistas.add(ip); validas.append(i)
+    def orden(i):
+        ip, nom = i["ip"], f"{i.get('nombre', '')} {i.get('descripcion', '')}".lower()
+        red = 0 if ip.startswith("192.168.") else 1 if ip.startswith("10.") else 2
+        fisica = 0 if any(k in nom for k in ("wi-fi", "wifi", "wlan", "wireless", "ethernet")) else 1
+        return (0 if ip == ip_ruta else 1, red, fisica)
+    return sorted(validas, key=orden)
+
 for d in [IMG_PROD, IMG_LOGO, BACKUPS]:
     d.mkdir(parents=True, exist_ok=True)
 
@@ -4082,8 +4156,30 @@ def set_config():
 
 @app.get("/api/local-ip")
 def get_local_ip():
-    ip = _local_ip()
+    """URL de la carta digital (Configuracion: QR en pantalla e impreso). Misma eleccion de
+    IP que el QR de acceso: red local privada, sin adaptadores virtuales, nunca localhost."""
+    validas = _elegir_ips_lan(_interfaces_red(), _local_ip())
+    if not validas:
+        return jsonify({"error": "No se detectó la red local de esta PC (Wi-Fi o cable): "
+                                 "el QR de la carta necesita la dirección de la red."}), 503
+    ip = validas[0]["ip"]
     return jsonify({"ip": ip, "url": f"http://{ip}:{_PORT}/carta"})
+
+@app.get("/api/acceso-movil")
+@auth_required
+def acceso_movil():
+    """URL/s para entrar al sistema desde un celular o tablet de la red del local
+    (QR del encabezado de Mesas): http://<IP de la LAN>:<puerto real del servidor>."""
+    if g.user["rol"] not in ("caja", "admin", "owner"):
+        return jsonify({"error": "El QR de acceso es solo para caja, administración y owner"}), 403
+    validas = _elegir_ips_lan(_interfaces_red(), _local_ip())
+    if not validas:
+        return jsonify({"error": "No se detectó la red local de esta PC (Wi-Fi o cable). "
+                                 "Conectala a la red del local y volvé a intentar."}), 503
+    urls = [{"url": f"http://{i['ip']}:{_PORT}", "ip": i["ip"],
+             "interfaz": i.get("nombre") or i.get("descripcion") or "Red local", "principal": n == 0}
+            for n, i in enumerate(validas)]
+    return jsonify({"puerto": _PORT, "principal": urls[0]["url"], "urls": urls})
 
 @app.post("/api/shortcut")
 @auth_required

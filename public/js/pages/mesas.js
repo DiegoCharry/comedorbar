@@ -6,9 +6,20 @@ Pages.mesas = async function() {
   const hdrAct  = document.getElementById('header-actions');
   const isAdmin = ['admin','owner'].includes(App.user()?.rol);
 
-  if (!App.cajaAbierta()) return Pages._cajaCerrada(content, hdrAct);
+  // QR de acceso: caja, admin y owner; tambien con la caja cerrada (para configurar
+  // un celular antes de abrir el turno)
+  const btnQr = ['caja','admin','owner'].includes(App.user()?.rol)
+    ? `<button class="btn btn-ghost btn-sm" id="btn-qr-acceso" onclick="Pages.mesas.qrAcceso()"
+        title="QR para entrar desde un celular o tablet" aria-label="QR de acceso para celulares">${UI.icons.qr}</button>` : '';
+
+  if (!App.cajaAbierta()) {
+    Pages._cajaCerrada(content, hdrAct);
+    if (hdrAct) hdrAct.innerHTML = btnQr;
+    return;
+  }
 
   hdrAct.innerHTML = `
+    ${btnQr}
     <button class="btn btn-ghost btn-sm" onclick="Pages.mesas()">${UI.icons.reload} Actualizar</button>
     ${isAdmin ? `
       <button class="btn btn-ghost btn-sm" id="btn-admin-mesas" onclick="Pages.mesas._toggleAdmin()">
@@ -33,6 +44,54 @@ Pages.mesas = async function() {
   } catch(e) {
     content.innerHTML = `<div class="empty-state"><p class="text-red">${e.message}</p></div>`;
   }
+};
+
+/* ── QR de acceso desde celulares/tablets del local ───────── */
+Pages.mesas._qrUrls = [];
+Pages.mesas.qrAcceso = async function() {
+  UI.modal({ title: 'Entrar desde un celular o tablet', size: 'modal-sm',
+             body: `<div id="qr-acceso-cuerpo" style="text-align:center;padding:20px">${UI.spin()}
+               <div id="qr-acceso-buscando" style="margin-top:10px;font-size:13px;color:var(--text2)">Buscando red…</div></div>` });
+  const cuerpo = document.getElementById('qr-acceso-cuerpo');
+  const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  let r;
+  try {
+    r = await API.get('/api/acceso-movil');
+  } catch (e) {
+    if (cuerpo) cuerpo.innerHTML = `<div class="qr-acceso-error" style="padding:8px 4px;text-align:left">
+      <p class="text-red" style="font-weight:600;margin-bottom:8px">No se pudo armar el QR</p>
+      <p style="font-size:13px;color:var(--text2);line-height:1.5">${esc(e.message)}</p></div>`;
+    return;
+  }
+  Pages.mesas._qrUrls = r.urls || [];
+  const varias = Pages.mesas._qrUrls.length > 1;
+  cuerpo.style.padding = '0';
+  cuerpo.innerHTML = `
+    ${varias ? `<div class="form-group" style="text-align:left;margin-bottom:12px"><label>Red</label>
+      <select class="form-control" id="qr-acceso-sel" onchange="Pages.mesas._qrMostrar(+this.value)">
+        ${Pages.mesas._qrUrls.map((u, i) => `<option value="${i}">${esc(u.url)} — ${esc(u.interfaz)}${u.principal ? ' (principal)' : ''}</option>`).join('')}
+      </select></div>` : ''}
+    <div id="qr-acceso-img" style="display:inline-block;background:#fff;border-radius:10px;line-height:0"></div>
+    <div style="display:flex;gap:6px;align-items:center;justify-content:center;margin:12px 0 14px">
+      <code id="qr-acceso-url" style="font-family:var(--mono);font-size:15px;font-weight:700;color:var(--text);user-select:all;word-break:break-all"></code>
+      <button class="btn btn-ghost btn-sm" id="qr-acceso-copiar" onclick="Pages.mesas._qrCopiar()">Copiar</button>
+    </div>
+    <p style="font-size:13px;color:var(--text2);line-height:1.5;text-align:left;margin-bottom:8px">
+      Escaneá con la cámara del celular o tablet del local. Después, en el navegador: menú ⋮ → Agregar a pantalla de inicio.</p>
+    <p style="font-size:11px;color:var(--text3);line-height:1.4;text-align:left">
+      Si no abre, ejecutá una vez 'Habilitar acceso desde celulares.bat' en la PC.</p>`;
+  Pages.mesas._qrMostrar(0);
+};
+Pages.mesas._qrMostrar = function(i) {
+  const u = Pages.mesas._qrUrls[i];
+  if (!u) return;
+  document.getElementById('qr-acceso-img').innerHTML = UI.qrSvg(u.url, 240);
+  document.getElementById('qr-acceso-url').textContent = u.url;
+  Pages.mesas._qrActual = u.url;
+};
+Pages.mesas._qrCopiar = async function() {
+  const ok = await UI.copiar(Pages.mesas._qrActual || '');
+  UI.toast(ok ? 'Dirección copiada' : 'No se pudo copiar: seleccioná la dirección y copiala a mano', ok ? 'ok' : 'error');
 };
 
 Pages.mesas._mesas     = [];
