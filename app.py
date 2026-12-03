@@ -4093,12 +4093,28 @@ def _medio_rechazado(medio, permitido_extra=None):
     return None
 
 # ─── CONFIG ───────────────────────────────────────────────────────────────────
+# GET /api/config:
+#  - claves SENSIBLES (token, secret, password, key en el nombre; p.ej. github_token): su
+#    valor no sale NUNCA, a ningun rol. admin/owner reciben solo si esta configurada, en
+#    "_configuradas": {"github_token": true}.
+#  - mesero y caja: solo lo que leen sus pantallas (App.config() en app.js, ui.js y paginas:
+#    nombre y logo del menu, moneda, formas de pago). Configuracion (todo lo demas) es de
+#    admin/owner.
+_RE_CLAVE_SENSIBLE = _re_red.compile(r"token|secret|password|key", _re_red.I)   # _re_red = modulo re (importado arriba)
+_CONFIG_PANTALLAS  = ("nombre_local", "mostrar_nombre", "logo", "moneda", "medios_pago")
+
 @app.get("/api/config")
 @auth_required
 def get_config():
     rows = q("SELECT clave,valor FROM config")
     cfg = {r["clave"]: r["valor"] for r in rows}
     cfg["medios_pago"] = ",".join(medios_activos())     # siempre presente y normalizado
+    sensibles = {k: bool(v) for k, v in cfg.items() if _RE_CLAVE_SENSIBLE.search(k)}
+    cfg = {k: v for k, v in cfg.items() if k not in sensibles}
+    if g.user.get("rol") in ("admin", "owner"):
+        cfg["_configuradas"] = sensibles
+    else:
+        cfg = {k: v for k, v in cfg.items() if k in _CONFIG_PANTALLAS}
     return jsonify(cfg)
 
 @app.put("/api/config")
