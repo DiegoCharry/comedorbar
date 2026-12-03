@@ -50,7 +50,8 @@ Pages.mesas = async function() {
 Pages.mesas._qrUrls = [];
 Pages.mesas.qrAcceso = async function() {
   UI.modal({ title: 'Entrar desde un celular o tablet', size: 'modal-sm',
-             body: `<div id="qr-acceso-cuerpo" style="text-align:center;padding:20px">${UI.spin()}</div>` });
+             body: `<div id="qr-acceso-cuerpo" style="text-align:center;padding:20px">${UI.spin()}
+               <div id="qr-acceso-buscando" style="margin-top:10px;font-size:13px;color:var(--text2)">Buscando red…</div></div>` });
   const cuerpo = document.getElementById('qr-acceso-cuerpo');
   const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   let r;
