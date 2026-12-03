@@ -308,6 +308,7 @@ def role(*roles, msg="Sin permiso"):
 _ROLES_CAJA     = ("caja", "admin", "owner")
 _ROLES_ADMIN    = ("admin", "owner")
 _MSG_DELIVERY   = "Delivery es solo para caja, administración y owner"
+_MSG_ESTRUCTURA = "Solo administración y owner pueden crear, editar o borrar mesas, zonas y categorías"
 
 # ─── Init DB ──────────────────────────────────────────────────────────────────
 def _check_update_flag():
@@ -999,6 +1000,7 @@ def get_mesas():
 
 @app.post("/api/mesas")
 @auth_required
+@role(*_ROLES_ADMIN, msg=_MSG_ESTRUCTURA)
 def create_mesa():
     d = request.json or {}
     uid = insert("INSERT INTO mesas (numero,nombre,capacidad,zona) VALUES (?,?,?,?)",
@@ -1007,6 +1009,7 @@ def create_mesa():
 
 @app.put("/api/mesas/<int:mid>")
 @auth_required
+@role(*_ROLES_ADMIN, msg=_MSG_ESTRUCTURA)
 def update_mesa(mid):
     d = request.json or {}
     q("UPDATE mesas SET numero=?,nombre=?,capacidad=?,zona=?,activa=? WHERE id=?",
@@ -1015,6 +1018,7 @@ def update_mesa(mid):
 
 @app.delete("/api/mesas/<int:mid>")
 @auth_required
+@role(*_ROLES_ADMIN, msg=_MSG_ESTRUCTURA)
 def delete_mesa(mid):
     if qone("SELECT id FROM ordenes WHERE mesa_id=? AND estado='abierta'", (mid,)):
         return jsonify({"error":"Mesa con orden abierta"}), 400
@@ -1030,6 +1034,7 @@ def get_zonas():
 
 @app.post("/api/zonas")
 @auth_required
+@role(*_ROLES_ADMIN, msg=_MSG_ESTRUCTURA)
 def create_zona():
     if g.user["rol"] not in ("admin","owner"): return jsonify({"error":"Sin permiso"}), 403
     nombre = (request.json or {}).get("nombre","").strip()
@@ -1042,6 +1047,7 @@ def create_zona():
 
 @app.put("/api/zonas")
 @auth_required
+@role(*_ROLES_ADMIN, msg=_MSG_ESTRUCTURA)
 def rename_zona():
     if g.user["rol"] not in ("admin","owner"): return jsonify({"error":"Sin permiso"}), 403
     d = request.json or {}
@@ -1057,6 +1063,7 @@ def rename_zona():
 
 @app.delete("/api/zonas/<path:nombre>")
 @auth_required
+@role(*_ROLES_ADMIN, msg=_MSG_ESTRUCTURA)
 def delete_zona(nombre):
     if g.user["rol"] not in ("admin","owner"): return jsonify({"error":"Sin permiso"}), 403
     q("DELETE FROM zonas WHERE nombre=?", (nombre,))
@@ -1346,6 +1353,7 @@ def get_cats():
 
 @app.post("/api/productos/categorias")
 @auth_required
+@role(*_ROLES_ADMIN, msg=_MSG_ESTRUCTURA)
 def create_cat():
     d   = request.json or {}
     uid = insert("INSERT INTO categorias (nombre,orden,color,sector) VALUES (?,?,?,?)",
@@ -1354,6 +1362,7 @@ def create_cat():
 
 @app.put("/api/productos/categorias/<int:cid>")
 @auth_required
+@role(*_ROLES_ADMIN, msg=_MSG_ESTRUCTURA)
 def update_cat(cid):
     d = request.json or {}
     q("UPDATE categorias SET nombre=?,orden=?,color=?,activa=?,sector=? WHERE id=?",
@@ -1362,6 +1371,7 @@ def update_cat(cid):
 
 @app.delete("/api/productos/categorias/<int:cid>")
 @auth_required
+@role(*_ROLES_ADMIN, msg=_MSG_ESTRUCTURA)
 def delete_cat(cid):
     if g.user["rol"] not in ("admin","owner"): return jsonify({"error":"Sin permiso"}), 403
     count = qone("SELECT COUNT(*) FROM productos WHERE categoria_id=? AND activo=1", (cid,))[0]
