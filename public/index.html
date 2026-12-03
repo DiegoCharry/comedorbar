@@ -145,8 +145,13 @@
       <span class="mnav-label">Mesas</span>
       <span class="mnav-pip hidden" id="mnav-pip-mesas"></span>
     </button>
-    <!-- Barra -->
-    <button class="mnav-item" data-page="bar">
+    <!-- Reservas (solo mesero: su barra queda Mesas + Reservas, sin "Más") -->
+    <button class="mnav-item mnav-solo-mesero" data-page="reservas" style="display:none">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+      <span class="mnav-label">Reservas</span>
+    </button>
+    <!-- Barra (oculto para mesero) -->
+    <button class="mnav-item mnav-no-mesero" data-page="bar">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 22V12M8 12H3l2-9h10l2 9H8zM16 22V12"/><path d="M19 6c0 2-2 3-2 3s-2-1-2-3a2 2 0 0 1 4 0z"/></svg>
       <span class="mnav-label">Barra</span>
     </button>
@@ -161,8 +166,8 @@
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="1" y="4" width="22" height="16" rx="2"/><line x1="1" y1="10" x2="23" y2="10"/></svg>
       <span class="mnav-label">Caja</span>
     </button>
-    <!-- Más -->
-    <button class="mnav-item" id="mnav-more" onclick="MobileNav.more()">
+    <!-- Más (oculto para mesero) -->
+    <button class="mnav-item mnav-no-mesero" id="mnav-more" onclick="MobileNav.more()">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>
       <span class="mnav-label">Más</span>
     </button>
@@ -180,7 +185,7 @@
 <script src="/js/pages/mesas.js?v=9"></script>
 <script src="/js/pages/pedido.js?v=9"></script>
 <script src="/js/pages/reservas.js?v=5"></script>
-<script src="/js/pages/bar.js?v=8"></script>
+<script src="/js/pages/bar.js?v=9"></script>
 <script src="/js/pages/delivery.js?v=8"></script>
 <script src="/js/pages/caja.js?v=25"></script>
 <script src="/js/pages/gastos.js?v=6"></script>
@@ -189,6 +194,6 @@
 <script src="/js/pages/config.js?v=12"></script>
 <script src="/js/pages/registro.js?v=1"></script>
 <script src="/js/log.js?v=6"></script>
-<script src="/js/app.js?v=16"></script>
+<script src="/js/app.js?v=17"></script>
 </body>
 </html>
