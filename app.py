@@ -2609,9 +2609,22 @@ def caja_estado():
     if request.args.get("pantalla") in _PANTALLAS_AUTO_CIERRE:
         _auto_cierre(f"pantalla {request.args.get('pantalla')}")
     est = _estado_caja()
+    if g.user.get("rol") == "mesero":
+        return jsonify(_estado_caja_mesero(est))
     est["conteos_pendientes"] = _conteos_pendientes()
     est["cierre"] = _con_reaperturas(est["cierre"])
     return jsonify(est)
+
+def _estado_caja_mesero(est):
+    """Lo que la pantalla del mozo usa del estado de caja, sin importes ni quien abrio:
+    abierta, sin_apertura, jornada, corte, jornada_sin_cerrar (una fecha) y, de cierre,
+    turno y turno_vencido, solo la jornada. Sin conteos pendientes (son de caja)."""
+    solo_fecha = lambda x: {"fecha": x["fecha"]} if x else None
+    cierre = {"cerrada": True, "fecha": est["cierre"]["fecha"]} if est["cierre"] else None
+    return {"abierta": est["abierta"], "sin_apertura": est["sin_apertura"], "jornada": est["jornada"],
+            "corte": est["corte"], "jornada_sin_cerrar": est["jornada_sin_cerrar"], "cierre": cierre,
+            "turno": solo_fecha(est["turno"]), "turno_vencido": solo_fecha(est["turno_vencido"]),
+            "conteos_pendientes": []}
 
 @app.post("/api/caja/abrir")
 @auth_required
