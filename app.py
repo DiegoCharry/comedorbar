@@ -309,6 +309,7 @@ _ROLES_CAJA     = ("caja", "admin", "owner")
 _ROLES_ADMIN    = ("admin", "owner")
 _MSG_DELIVERY   = "Delivery es solo para caja, administración y owner"
 _MSG_ESTRUCTURA = "Solo administración y owner pueden crear, editar o borrar mesas, zonas y categorías"
+_MSG_VENTAS     = "Los reportes, gastos y cierres son solo para caja, administración y owner"
 
 # ─── Init DB ──────────────────────────────────────────────────────────────────
 def _check_update_flag():
@@ -1654,6 +1655,7 @@ def upload_logo_ticket():
 # ─── GASTOS ───────────────────────────────────────────────────────────────────
 @app.get("/api/gastos")
 @auth_required
+@role(*_ROLES_CAJA, msg=_MSG_VENTAS)
 def get_gastos():
     w = ventana_jornadas(_jornada_arg(request.args.get("fecha")))     # jornada (default: la actual)
     return jsonify(rows_to_list(q(f"SELECT * FROM gastos WHERE {_sql_en('created_at', w)} ORDER BY created_at DESC", _sql_args(w))))
@@ -2772,14 +2774,14 @@ def reabrir_caja(cid):
 
 @app.get("/api/cierres")
 @auth_required
+@role(*_ROLES_CAJA, msg=_MSG_VENTAS)
 def get_cierres():
-    if g.user["rol"] not in ("caja","admin","owner"): return jsonify({"error":"Sin permiso"}), 403
     return jsonify(rows_to_list(q("SELECT cc.*,u.nombre FROM cierres_caja cc JOIN usuarios u ON u.id=cc.usuario_id ORDER BY cc.fecha DESC LIMIT 30")))
 
 @app.get("/api/cierres/historial")
 @auth_required
+@role(*_ROLES_CAJA, msg=_MSG_VENTAS)
 def get_cierres_historial():
-    if g.user["rol"] not in ("caja","admin","owner"): return jsonify({"error":"Sin permiso"}), 403
     _auto_cierre("historial de cierres")
     hoy   = jornada_de(_ahora()).isoformat()
     desde = _jornada_arg(request.args.get("desde"), hoy[:8] + "01")
@@ -2818,8 +2820,8 @@ def get_cierres_historial():
 
 @app.get("/api/reporte")
 @auth_required
+@role(*_ROLES_CAJA, msg=_MSG_VENTAS)
 def get_reporte():
-    if g.user["rol"] not in ("caja","admin","owner"): return jsonify({"error":"Sin permiso"}), 403
     # desde/hasta (o ?fecha=) son JORNADAS (ver jornada_de); por defecto la jornada actual del servidor
     desde = _jornada_arg(request.args.get("desde") or request.args.get("fecha"))
     hasta = _jornada_arg(request.args.get("hasta"), desde)
@@ -4802,6 +4804,7 @@ td.c{{text-align:center;padding:3px 4px}}
 
 @app.get("/print/reporte")
 @auth_required
+@role(*_ROLES_CAJA, msg=_MSG_VENTAS)
 def print_reporte():
     desde  = _jornada_arg(request.args.get("desde") or request.args.get("fecha"))
     hasta  = _jornada_arg(request.args.get("hasta"), desde)
