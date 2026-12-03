@@ -4155,7 +4155,13 @@ def set_config():
 
 @app.get("/api/local-ip")
 def get_local_ip():
-    ip = _local_ip()
+    """URL de la carta digital (Configuracion: QR en pantalla e impreso). Misma eleccion de
+    IP que el QR de acceso: red local privada, sin adaptadores virtuales, nunca localhost."""
+    validas = _elegir_ips_lan(_interfaces_red(), _local_ip())
+    if not validas:
+        return jsonify({"error": "No se detectó la red local de esta PC (Wi-Fi o cable): "
+                                 "el QR de la carta necesita la dirección de la red."}), 503
+    ip = validas[0]["ip"]
     return jsonify({"ip": ip, "url": f"http://{ip}:{_PORT}/carta"})
 
 @app.get("/api/acceso-movil")
