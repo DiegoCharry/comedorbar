@@ -814,23 +814,29 @@ textarea.form-control { resize:vertical; min-height:72px; }
   font-size:10.5px; font-weight:700; font-family:var(--font-mono, monospace); line-height:16px;
   text-align:center; vertical-align:1px;
 }
-.busca { display:inline-flex; align-items:center; gap:4px; flex-shrink:0; }
+/* La lupa queda siempre en su lugar; al abrirse, el campo FLOTA sobre las pestañas (no
+   agrega renglones ni corre nada, en 1024x768 ni en el celular). */
+.busca { display:inline-flex; align-items:center; flex-shrink:0; position:relative; }
 .busca-btn {
   width:34px; height:30px; border-radius:20px; background:var(--bg3); color:var(--text2);
   border:1.5px solid var(--border); display:inline-flex; align-items:center; justify-content:center; cursor:pointer;
 }
 .busca-btn:hover { border-color:var(--border2); color:var(--text); }
-.busca-input, .busca-x { display:none; }
-.busca.open .busca-btn { display:none; }
-.busca.open .busca-input {
-  display:block; width:150px; height:30px; padding:4px 12px; border-radius:20px;
+.busca.open .busca-btn { border-color:var(--amber); color:var(--amber); }
+.busca-pop { display:none; }
+.busca.open .busca-pop {
+  display:flex; align-items:center; gap:4px; position:absolute; left:0; top:50%; transform:translateY(-50%);
+  z-index:20; padding:3px; border-radius:22px; background:var(--bg); box-shadow:0 4px 16px rgba(0,0,0,.35);
+}
+.busca-input {
+  width:min(220px, 62vw); height:30px; padding:4px 12px; border-radius:20px;
   border:1.5px solid var(--amber); background:var(--bg2); color:var(--text); font-size:13px; outline:none;
 }
-.busca.open .busca-x {
-  display:inline-flex; align-items:center; justify-content:center; width:26px; height:26px;
+.busca-x {
+  display:inline-flex; align-items:center; justify-content:center; width:28px; height:28px; flex-shrink:0;
   border-radius:50%; background:var(--bg3); border:1px solid var(--border); color:var(--text2); cursor:pointer; font-size:12px;
 }
 .busca-cat { display:block; font-size:10px; font-weight:700; text-transform:uppercase; letter-spacing:.3px; margin-bottom:1px; }
 @media(max-width:768px) {
-  .busca.open .busca-input { width:130px; font-size:16px; }   /* 16px: el celular no hace zoom */
+  .busca-input { font-size:16px; }   /* 16px: el celular no hace zoom al tocar el campo */
 }

@@ -263,7 +263,7 @@ UI.fmt = {
    - Buscador: una lupa compacta que se abre en un campo (no ocupa una fila nueva y no
      toma el foco solo: el teclado se abre solo si tocan la lupa).
        · número -> productos con ese Orden en la(s) categoría(s) activa(s) y, después,
-         los que tienen ese número en el nombre (marcas como "69");
+         los que tienen ese número como palabra en el nombre (marcas como "69");
        · texto  -> por nombre en TODAS las categorías (sin acentos ni mayúsculas);
        · vacío / ✕ -> grilla normal.
      Las tarjetas son las mismas de la grilla: tocar un producto con formatos abre su
@@ -286,9 +286,11 @@ UI.busca = {
       <button type="button" class="busca-btn" title="Buscar por nombre u orden" aria-label="Buscar" onclick="UI.busca.abrir('${key}')">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.5" y2="16.5"/></svg>
       </button>
-      <input type="search" class="busca-input" id="busca-in-${key}" placeholder="Nombre u orden" autocomplete="off"
-        enterkeyhint="search" value="${UI.fmt.esc(valor)}" oninput="UI.busca._cambio('${key}', this.value)">
-      <button type="button" class="busca-x" title="Cerrar búsqueda" aria-label="Cerrar búsqueda" onclick="UI.busca.cerrar('${key}')">✕</button>
+      <span class="busca-pop">
+        <input type="search" class="busca-input" id="busca-in-${key}" placeholder="Nombre u orden" autocomplete="off"
+          enterkeyhint="search" value="${UI.fmt.esc(valor)}" oninput="UI.busca._cambio('${key}', this.value)">
+        <button type="button" class="busca-x" title="Cerrar búsqueda" aria-label="Cerrar búsqueda" onclick="UI.busca.cerrar('${key}')">✕</button>
+      </span>
     </span>`;
   },
   abrir(key) {
@@ -310,9 +312,12 @@ UI.busca = {
     if (!t) return null;
     const enNombre = p => this.norm(p.nombre).includes(t);
     if (/^\d+$/.test(t)) {
+      // número: Orden en la categoría activa; después, nombres con ese número como palabra
+      // entera ("69 Negra" sí; "1/2 PIZZA" no aparece al buscar 2)
       const n = parseInt(t, 10), ids = new Set((catIds || []).map(Number));
       const ord = prods.filter(p => ids.has(Number(p.categoria_id)) && p.orden === n);
-      return { num: n, lista: ord.concat(prods.filter(p => !ord.includes(p) && enNombre(p))) };
+      const palabra = p => this.norm(p.nombre).split(/\s+/).includes(t);
+      return { num: n, lista: ord.concat(prods.filter(p => !ord.includes(p) && palabra(p))) };
     }
     return { num: null, lista: prods.filter(enNombre) };
   },
