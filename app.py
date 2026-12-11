@@ -566,7 +566,56 @@ def init_db():
         if col not in bcols:
             db.execute(f"ALTER TABLE bar_ventas ADD COLUMN {col} TEXT")
     db.commit()
+    _migrar_presentaciones(db)
     db.close()
+
+# ─── PRESENTACIONES (media pinta / pinta / rober) ─────────────────────────────
+# Modelo:
+#  - presentaciones: catalogo global (nombre, factor, orden, activo). Factor 1 = la de
+#    referencia (Pinta).
+#  - productos.precio ES el precio_base: el precio de la presentacion de factor 1. No hay
+#    columna aparte; asi Excel, carta y los productos sin presentaciones siguen igual.
+#  - producto_presentaciones: que presentaciones vende cada producto, con recargo_pct o
+#    precio_fijo opcionales. Un producto SIN filas activas aca se vende como hoy: un solo
+#    precio (productos.precio) y su nombre de siempre.
+#  - En cada item vendido (orden_items, pedido_delivery_items, bar_ventas) queda la foto:
+#    presentacion_id y presentacion_nombre (NULL en las ventas anteriores a esto).
+# La migracion solo AGREGA tablas, columnas y la clave de config: no modifica ninguna
+# fila existente de productos ni de ventas.
+PRESENTACIONES_INICIALES = (("Media pinta", 0.5, 1), ("Pinta", 1.0, 2), ("Rober", 4.0, 3))
+REDONDEOS_PERMITIDOS     = (10, 20, 50, 100, 500)
+REDONDEO_DEFAULT         = 10
+
+def _migrar_presentaciones(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS presentaciones (
+        id      INTEGER PRIMARY KEY AUTOINCREMENT,
+        nombre  TEXT    NOT NULL UNIQUE,
+        factor  REAL    NOT NULL CHECK(factor > 0),
+        orden   INTEGER NOT NULL DEFAULT 0,
+        activo  INTEGER NOT NULL DEFAULT 1
+    )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS producto_presentaciones (
+        producto_id     INTEGER NOT NULL REFERENCES productos(id),
+        presentacion_id INTEGER NOT NULL REFERENCES presentaciones(id),
+        activo          INTEGER NOT NULL DEFAULT 1,
+        recargo_pct     REAL,
+        precio_fijo     REAL,
+        PRIMARY KEY (producto_id, presentacion_id)
+    )""")
+    # Datos iniciales solo si el catalogo nunca se sembro (vacio): si el admin borra o
+    # renombra una presentacion, no vuelve a aparecer al reiniciar.
+    if db.execute("SELECT COUNT(*) FROM presentaciones").fetchone()[0] == 0:
+        db.executemany("INSERT INTO presentaciones (nombre,factor,orden) VALUES (?,?,?)",
+                       PRESENTACIONES_INICIALES)
+    for tabla in ("orden_items", "pedido_delivery_items", "bar_ventas"):
+        cols = [r[1] for r in db.execute(f"PRAGMA table_info({tabla})").fetchall()]
+        if "presentacion_id" not in cols:
+            db.execute(f"ALTER TABLE {tabla} ADD COLUMN presentacion_id INTEGER")
+        if "presentacion_nombre" not in cols:
+            db.execute(f"ALTER TABLE {tabla} ADD COLUMN presentacion_nombre TEXT")
+    db.execute("INSERT OR IGNORE INTO config (clave,valor) VALUES ('redondeo_precios', ?)",
+               (str(REDONDEO_DEFAULT),))
+    db.commit()
 
 # ─── AUTH ─────────────────────────────────────────────────────────────────────
 ROLES_LOG = ("caja", "admin", "owner")     # el log (panel) no lo ven los mozos
