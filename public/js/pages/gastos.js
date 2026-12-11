@@ -452,7 +452,8 @@ Pages.config._importarProductos = async function(input) {
     });
     const data = await res.json();
     if (!res.ok) { UI.toast(data.error || 'Error al importar', 'error'); return; }
-    UI.toast(`Importación completa — ${data.creados} creados, ${data.actualizados} actualizados${data.errores ? ', ' + data.errores + ' errores' : ''}`);
+    if (Pages.config._resultadoImport) Pages.config._resultadoImport(data);
+    else UI.toast(`Importación completa — ${data.creados} creados, ${data.actualizados} actualizados${data.errores ? ', ' + data.errores + ' errores' : ''}`);
   } catch(e) { UI.toast(e.message, 'error'); }
 };
 

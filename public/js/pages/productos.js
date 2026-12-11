@@ -39,10 +39,11 @@ Pages.productos = async function() {
           ${catProds.length === 0 ? '<p class="text-muted text-sm">Sin productos</p>' : `
           <div class="table-wrap">
             <table>
-              <thead><tr><th>Imagen</th><th>Nombre</th><th>Precio base</th>${cat.usa_formatos ? '<th>Formatos</th>' : ''}<th>Descripción</th><th></th></tr></thead>
+              <thead><tr><th title="Ubicación en la estantería">Orden</th><th>Imagen</th><th>Nombre</th><th>Precio base</th>${cat.usa_formatos ? '<th>Formatos</th>' : ''}<th>Descripción</th><th></th></tr></thead>
               <tbody>
                 ${catProds.map(p => `
                   <tr>
+                    <td class="font-mono text-muted" style="text-align:center">${p.orden ?? '—'}</td>
                     <td><img src="${p.imagen||'/img/no-image.svg'}" style="width:44px;height:44px;object-fit:cover;border-radius:6px;border:1px solid var(--border)" onerror="this.src='/img/no-image.svg'"></td>
                     <td style="font-weight:600">${p.nombre}</td>
                     <td class="font-mono" style="color:var(--amber)">${UI.money(p.precio_base ?? p.precio,sym)}</td>
@@ -83,7 +84,11 @@ Pages.productos._formBody = async function(prod = null) {
       </div>
       <div class="form-group"><label id="pf-precio-label">Precio *</label><input class="form-control" id="pf-precio" type="number" step="0.01" min="0" value="${prod?.precio_base ?? prod?.precio ?? ''}" oninput="Pages.productos._fmtCalc()"></div>
     </div>
-    <div class="form-group"><label>Descripción</label><input class="form-control" id="pf-desc" value="${prod?.descripcion||''}"></div>
+    <div class="form-row">
+      <div class="form-group" style="flex:3"><label>Descripción</label><input class="form-control" id="pf-desc" value="${prod?.descripcion||''}"></div>
+      <div class="form-group" style="flex:1"><label>Orden <span class="pres-origen">(estantería, opcional)</span></label>
+        <input class="form-control" id="pf-orden" type="number" min="1" step="1" inputmode="numeric" placeholder="—" value="${prod?.orden ?? ''}"></div>
+    </div>
     <div id="pf-formatos"></div>
     <div class="form-group">
       <label>Imagen del producto</label>
@@ -134,15 +139,18 @@ Pages.productos._save = async function(id) {
   const categoria_id= document.getElementById('pf-cat').value;
   const precio      = document.getElementById('pf-precio').value;
   const descripcion = document.getElementById('pf-desc').value.trim();
+  const orden       = document.getElementById('pf-orden').value.trim();
   const imgFile     = document.getElementById('pf-img-file').files[0];
 
   if (!nombre || !precio) return UI.toast('Nombre y precio requeridos','warn');
+  if (orden && !/^[1-9]\d*$/.test(orden)) return UI.toast('Orden: un número entero mayor que 0, o vacío','warn');
 
   const fd = new FormData();
   fd.append('nombre', nombre);
   fd.append('categoria_id', categoria_id);
   fd.append('precio', precio);
   fd.append('descripcion', descripcion);
+  fd.append('orden', orden);
   if (imgFile) fd.append('imagen', imgFile);
 
   const fm = Pages.productos._fmtLeer();

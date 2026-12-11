@@ -69,6 +69,16 @@ Pages.config = async function() {
               <div style="font-size:11px;color:var(--text3);margin-top:2px">Visible en el sistema, tickets, carta y reportes</div>
             </div>
           </div>
+          <div style="display:flex;align-items:center;gap:12px;margin-top:8px;padding:10px 12px;background:var(--bg3);border-radius:var(--radius);border:1px solid var(--border)">
+            <label class="cfg-toggle" style="margin:0">
+              <input type="checkbox" id="cfg-mostrar-orden" ${cfg.mostrar_orden !== '0' ? 'checked' : ''}>
+              <span class="cfg-toggle-track"></span>
+            </label>
+            <div>
+              <div style="font-size:13px;font-weight:600;color:var(--text)">Mostrar el orden en las grillas de venta</div>
+              <div style="font-size:11px;color:var(--text3);margin-top:2px">Número chico junto al nombre (ubicación en la estantería). No sale en comandas ni tickets</div>
+            </div>
+          </div>
           <button class="btn btn-primary mt-8" onclick="Pages.config._guardarLocal()">Guardar</button>
         </div>
       </div>
@@ -462,6 +472,7 @@ Pages.config._guardarLocal = async function() {
       moneda:         document.getElementById('cfg-moneda').value.trim() || '$',
       ticket_pie:     document.getElementById('cfg-pie').value.trim(),
       mostrar_nombre: document.getElementById('cfg-mostrar-nombre').checked ? '1' : '0',
+      mostrar_orden:  document.getElementById('cfg-mostrar-orden').checked ? '1' : '0',
     });
     UI.toast('Configuración guardada');
     App.reloadConfig();
@@ -842,14 +853,31 @@ Pages.config._importarExcel = async function(input) {
   fd.append('archivo', file);
   try {
     const res = await API.upload('/api/productos/import', fd, 'POST');
-    if (res.imagenes_faltantes > 0) {
-      UI.toast(`Importados: ${res.creados} nuevos, ${res.actualizados} actualizados — ${res.imagenes_faltantes} imágenes no encontradas`, 'warn', 6000);
-    } else {
-      UI.toast(`Importados: ${res.creados} nuevos, ${res.actualizados} actualizados`);
-    }
     input.value = '';
     Pages.config();   // recargar para mostrar categorías y productos nuevos
+    Pages.config._resultadoImport(res);
   } catch(e) { UI.toast(e.message, 'error'); input.value = ''; }
+};
+
+/* Resultado de importar: toast si salió todo; si hubo filas rechazadas, la lista. */
+Pages.config._resultadoImport = function(res) {
+  const esc = UI.fmt.esc;
+  const partes = [`${res.creados} nuevos`, `${res.actualizados} actualizados`];
+  if (res.renombrados) partes.push(`${res.renombrados} renombrados`);
+  if (res.imagenes_faltantes) partes.push(`${res.imagenes_faltantes} imágenes no encontradas`);
+  if (res.errores) partes.push(`${res.errores} con error`);
+  const rech = res.rechazadas || [];
+  if (!rech.length && !res.ids_ignorados) {
+    return UI.toast('Importados: ' + partes.join(', '), res.imagenes_faltantes || res.errores ? 'warn' : 'ok', 6000);
+  }
+  UI.modal({
+    title: 'Importación de productos', size: 'modal-lg',
+    body: `<p style="margin-bottom:10px">${esc(partes.join(' · '))}</p>
+      ${res.ids_ignorados ? `<p class="pres-aviso" style="font-size:13px;margin-bottom:10px">⚠ El Excel es de otra instalación: la columna ID se ignoró y los productos se identificaron por nombre.</p>` : ''}
+      ${rech.length ? `<p style="font-weight:600;margin-bottom:6px">${rech.length} fila${rech.length === 1 ? '' : 's'} no se aplicaron (el resto sí):</p>
+        <ul style="margin:0 0 0 18px;font-size:13px;line-height:1.6">${rech.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}`,
+    footer: `<button class="btn btn-primary" onclick="UI.closeModal(this)">Entendido</button>`
+  });
 };
 
 /* ── Categorías ─────────────────────────────────────────── */

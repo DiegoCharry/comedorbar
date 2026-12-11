@@ -567,6 +567,7 @@ def init_db():
             db.execute(f"ALTER TABLE bar_ventas ADD COLUMN {col} TEXT")
     db.commit()
     _migrar_formatos(db)
+    _migrar_orden_productos(db)
     db.close()
 
 # ─── FORMATOS POR CATEGORIA (porción / media / completa, media pinta / pinta…) ─
@@ -669,6 +670,47 @@ def _migrar_presentaciones_a_formatos(db):
     except Exception as ex:
         db.rollback()
         print(f"[init_db] migracion presentaciones -> formatos: {ex}")
+
+# ── Orden de productos (ubicacion en las estanterias del local) ────────────────
+# productos.orden: entero >= 1 o NULL. Es por categoria (puede repetirse: el nombre
+# desempata). Nunca se infiere del nombre: hay marcas con numeros ("69", "86").
+# Ordenar: por orden ascendente NUMERICO, los NULL al final, y por nombre dentro de cada
+# grupo; siempre respetando el orden de las categorias.
+_SQL_ORDEN_PRODUCTOS = "(p.orden IS NULL), p.orden, p.nombre"
+
+def _migrar_orden_productos(db):
+    cols = [r[1] for r in db.execute("PRAGMA table_info(productos)").fetchall()]
+    if "orden" not in cols:
+        db.execute("ALTER TABLE productos ADD COLUMN orden INTEGER")
+    db.execute("INSERT OR IGNORE INTO config (clave,valor) VALUES ('mostrar_orden','1')")
+    db.commit()
+
+class OrdenError(ValueError):
+    """Orden de producto invalido: 400."""
+
+def _orden_valido(v):
+    """None/'' -> None (sin orden). Entero >= 1 (3, '3', 3.0) -> int. Otra cosa -> OrdenError."""
+    if v is None or (isinstance(v, str) and not v.strip()):
+        return None
+    if isinstance(v, bool):
+        raise OrdenError("Orden inválido")
+    if isinstance(v, int):
+        n = v
+    elif isinstance(v, float):
+        if not v.is_integer():
+            raise OrdenError(f"Orden inválido «{v}»: tiene que ser un número entero")
+        n = int(v)
+    else:
+        t = str(v).strip()
+        if not _re_red.fullmatch(r"\d{1,6}", t):
+            raise OrdenError(f"Orden inválido «{t[:20]}»: tiene que ser un número entero mayor que 0")
+        n = int(t)
+    if not 1 <= n <= 999999:
+        raise OrdenError(f"Orden inválido «{n}»: tiene que ser mayor que 0")
+    return n
+
+def _orden_txt(v):
+    return "sin orden" if v is None else str(v)
 
 # ── Calculo del precio de venta ──────────────────────────────────────────────
 # UNICA fuente del precio: mesas, delivery, barra, carta y vistas previas llaman a
@@ -995,8 +1037,8 @@ def carta_publica():
     ))
     for cat in cats:
         cat["productos"] = rows_to_list(q(
-            "SELECT id,nombre,descripcion,precio,imagen FROM productos "
-            "WHERE categoria_id=? AND activo=1 ORDER BY nombre",
+            "SELECT id,nombre,descripcion,precio,imagen FROM productos p "
+            "WHERE categoria_id=? AND activo=1 ORDER BY " + _SQL_ORDEN_PRODUCTOS,
             (cat["id"],)
         ))
     cats = [c for c in cats if c["productos"]]  # ocultar categorías vacías
@@ -1732,11 +1774,11 @@ def get_productos():
     if cat:
         rows = q("""SELECT p.*, c.nombre AS categoria_nombre, c.color AS categoria_color
                     FROM productos p JOIN categorias c ON c.id=p.categoria_id
-                    WHERE p.activo=1 AND p.categoria_id=? ORDER BY c.orden,p.nombre""", (cat,))
+                    WHERE p.activo=1 AND p.categoria_id=? ORDER BY c.orden,""" + _SQL_ORDEN_PRODUCTOS, (cat,))
     else:
         rows = q("""SELECT p.*, c.nombre AS categoria_nombre, c.color AS categoria_color
                     FROM productos p JOIN categorias c ON c.id=p.categoria_id
-                    WHERE p.activo=1 ORDER BY c.orden,p.nombre""")
+                    WHERE p.activo=1 ORDER BY c.orden,""" + _SQL_ORDEN_PRODUCTOS)
     return jsonify(_productos_para(rows_to_list(rows)))
 
 def _productos_para(prods):
@@ -1764,20 +1806,22 @@ def _productos_para(prods):
 @auth_required
 def create_producto():
     if g.user["rol"] not in ("admin","owner"): return jsonify({"error":"Sin permiso"}), 403
-    f     = request.files.get("imagen")
-    fname = save_upload(f, IMG_PROD)
-    imagen = f"/img/productos/{fname}" if fname else ""
     d   = request.form
     precio = d.get("precio_base", d.get("precio"))     # precio = precio_base (factor 1)
     if not d.get("nombre") or not precio:
         return jsonify({"error":"Nombre y precio requeridos"}), 400
     try:
         precio = _precio_base_valido(precio)
-    except PrecioError as ex:
+        orden  = _orden_valido(d.get("orden"))
+    except (PrecioError, OrdenError) as ex:
         return jsonify({"error": str(ex)}), 400
-    uid = insert("INSERT INTO productos (nombre,categoria_id,precio,descripcion,imagen) VALUES (?,?,?,?,?)",
-                 (d["nombre"], int(d["categoria_id"]), precio, d.get("descripcion",""), imagen))
-    log_action("Creó producto", f"{d['nombre']} — precio base {_fmt_plata(precio)}")
+    f     = request.files.get("imagen")
+    fname = save_upload(f, IMG_PROD)
+    imagen = f"/img/productos/{fname}" if fname else ""
+    uid = insert("INSERT INTO productos (nombre,categoria_id,precio,descripcion,imagen,orden) VALUES (?,?,?,?,?,?)",
+                 (d["nombre"], int(d["categoria_id"]), precio, d.get("descripcion",""), imagen, orden))
+    log_action("Creó producto", f"{d['nombre']} — precio base {_fmt_plata(precio)}"
+               + (f" — orden {orden}" if orden is not None else ""))
     return jsonify({"id":uid,"imagen":imagen})
 
 def _precio_base_valido(v):
@@ -1795,6 +1839,12 @@ def update_producto(pid):
     if g.user["rol"] not in ("admin","owner"): return jsonify({"error":"Sin permiso"}), 403
     old = row_to_dict(qone("SELECT * FROM productos WHERE id=?", (pid,)))
     if not old: return jsonify({"error":"No encontrado"}), 404
+    d = request.form
+    try:                                   # se valida antes de tocar nada (imagen incluida)
+        precio = _precio_base_valido(d.get("precio_base", d.get("precio", old["precio"])))
+        orden  = _orden_valido(d.get("orden")) if "orden" in d else old.get("orden")
+    except (PrecioError, OrdenError) as ex:
+        return jsonify({"error": str(ex)}), 400
     f     = request.files.get("imagen")
     fname = save_upload(f, IMG_PROD)
     if fname:
@@ -1804,17 +1854,14 @@ def update_producto(pid):
             except: pass
     else:
         imagen = old.get("imagen","")
-    d = request.form
-    try:
-        precio = _precio_base_valido(d.get("precio_base", d.get("precio", old["precio"])))
-    except PrecioError as ex:
-        return jsonify({"error": str(ex)}), 400
-    q("UPDATE productos SET nombre=?,categoria_id=?,precio=?,descripcion=?,imagen=?,activo=? WHERE id=?",
+    q("UPDATE productos SET nombre=?,categoria_id=?,precio=?,descripcion=?,imagen=?,activo=?,orden=? WHERE id=?",
       (d.get("nombre",old["nombre"]), int(d.get("categoria_id",old["categoria_id"])),
        precio, d.get("descripcion",old.get("descripcion","")),
-       imagen, int(d.get("activo",1)), pid))
+       imagen, int(d.get("activo",1)), orden, pid))
     if float(old["precio"] or 0) != precio:
         log_action("Cambió precio base", f"{old['nombre']}: {_fmt_plata(old['precio'] or 0)} → {_fmt_plata(precio)}")
+    if old.get("orden") != orden:
+        log_action("Cambió orden de producto", f"{old['nombre']}: {_orden_txt(old.get('orden'))} → {_orden_txt(orden)}")
     descartados = _descartar_formatos_ajenos(pid, motivo="cambió de categoría")
     return jsonify({"ok":True,"imagen":imagen, "formatos_descartados": descartados})
 
@@ -2176,6 +2223,13 @@ def simular_precios():
 # Hoja con los metadatos de categorías (orden, color, sector) en el Excel de
 # productos. Permite migrar el menú completo a una instalación nueva.
 _HOJA_CATEGORIAS = "_categorias"
+_TITULO_HUELLA   = "Instalación"
+
+def _huella_instalacion():
+    """Identifica ESTA instalacion en el Excel exportado, sin revelar nada de secret.key:
+    HMAC-SHA256 con etiqueta fija, truncado a 12 caracteres. Al importar, los IDs solo se
+    usan si la huella coincide (un Excel de otra instalacion se identifica por nombre)."""
+    return hmac.new(SECRET.encode(), b"comedorbar/excel-productos/instalacion/v1", hashlib.sha256).hexdigest()[:12]
 
 def _titulo_hoja(nombre, usados):
     """Título de hoja válido para Excel a partir del nombre de la categoría:
@@ -2209,8 +2263,9 @@ def export_productos():
         filas_cat.append([titulo, cat["nombre"], cat["orden"], cat["color"] or "", cat.get("sector") or "cocina"])
         ws = wb.create_sheet(title=titulo)
         # Cabecera con estilo
-        # "Precio base" = productos.precio (factor 1). Importar lee la columna B por posicion.
-        ws.append(["Nombre", "Precio base", "Descripcion", "Imagen"])
+        # "Precio base" = productos.precio (factor 1). Orden e ID van AL FINAL (E y F): un
+        # Excel nuevo sigue funcionando en una instalacion vieja (lee A-D por posicion).
+        ws.append(["Nombre", "Precio base", "Descripcion", "Imagen", "Orden", "ID"])
         for cell in ws[1]:
             cell.font      = hdr_font
             cell.fill      = hdr_fill
@@ -2219,21 +2274,27 @@ def export_productos():
         ws.column_dimensions["B"].width = 12
         ws.column_dimensions["C"].width = 42
         ws.column_dimensions["D"].width = 36
+        ws.column_dimensions["E"].width = 8
+        ws.column_dimensions["F"].width = 8
         prods = rows_to_list(q(
-            "SELECT nombre, precio, descripcion, imagen FROM productos "
-            "WHERE categoria_id=? AND activo=1 ORDER BY nombre", (cat["id"],)))
+            "SELECT id, nombre, precio, descripcion, imagen, orden FROM productos p "
+            "WHERE categoria_id=? AND activo=1 ORDER BY " + _SQL_ORDEN_PRODUCTOS, (cat["id"],)))
         for p in prods:
             # Guardar solo el nombre del archivo (ej: prod_123.webp), sin la ruta
             img_file = Path(p["imagen"]).name if p["imagen"] else ""
-            ws.append([p["nombre"], float(p["precio"]), p["descripcion"] or "", img_file])
+            ws.append([p["nombre"], float(p["precio"]), p["descripcion"] or "", img_file, p["orden"], p["id"]])
     # Hoja de metadatos al final: Hoja -> nombre real, orden, color, sector
     ws = wb.create_sheet(title=_HOJA_CATEGORIAS)
-    ws.append(["Hoja", "Nombre", "Orden", "Color", "Sector"])
+    # Columna G: huella de la instalacion (G1 titulo, G2 valor). Una instalacion vieja lee
+    # solo A-E de esta hoja.
+    ws.append(["Hoja", "Nombre", "Orden", "Color", "Sector", None, _TITULO_HUELLA])
     for cell in ws[1]:
         cell.font = hdr_font
         cell.fill = hdr_fill
-    for fila in filas_cat:
-        ws.append(fila)
+    for i, fila in enumerate(filas_cat):
+        ws.append(fila + [None, _huella_instalacion()] if i == 0 else fila)
+    if not filas_cat:
+        ws.append([None] * 6 + [_huella_instalacion()])
     ws.column_dimensions["A"].width = 32
     ws.column_dimensions["B"].width = 40
     buf = io.BytesIO()
@@ -2258,7 +2319,15 @@ def import_productos():
     # Metadatos de categorías (Excel exportado con la hoja _categorias).
     # Sin esa hoja (Excel viejo): nombre de hoja = nombre de categoría.
     meta_cats = {}
+    huella_xls = None
     if _HOJA_CATEGORIAS in wb.sheetnames:
+        filas_meta = list(wb[_HOJA_CATEGORIAS].iter_rows(min_row=1, max_row=2, values_only=True))
+        if filas_meta:
+            tit = [str(x).strip() if x is not None else "" for x in filas_meta[0]]
+            if _TITULO_HUELLA in tit and len(filas_meta) > 1:
+                k = tit.index(_TITULO_HUELLA)
+                v = filas_meta[1][k] if k < len(filas_meta[1]) else None
+                huella_xls = str(v).strip() if v is not None else None
         for row in wb[_HOJA_CATEGORIAS].iter_rows(min_row=2, values_only=True):
             row = list(row) + [None] * 5
             hoja = str(row[0]).strip() if row[0] is not None else ""
@@ -2275,8 +2344,14 @@ def import_productos():
             if sector not in ("cocina", "barra"): sector = "cocina"
             meta_cats[hoja] = {"nombre": nombre or hoja, "orden": orden, "color": color, "sector": sector}
 
+    # Los IDs (columna ID) solo valen si el Excel se exporto en ESTA instalacion.
+    usar_ids = huella_xls is not None and hmac.compare_digest(huella_xls, _huella_instalacion())
     creados = actualizados = errores = imagenes_faltantes = 0
-    cambios_precio = []        # precio_base de productos existentes (solo eso cambia el Excel)
+    cambios_precio = []        # precio_base de productos existentes
+    cambios_orden  = []
+    renombrados    = []
+    rechazadas     = []        # filas no aplicadas (se informan; el resto sigue)
+    ids_ignorados  = 0         # filas con ID en un Excel de otra instalacion
     for sheet_name in wb.sheetnames:
         if sheet_name == _HOJA_CATEGORIAS: continue
         ws   = wb[sheet_name]
@@ -2300,16 +2375,37 @@ def import_productos():
         else:
             cat_id = insert("INSERT INTO categorias (nombre,orden,color) VALUES (?,?,?)", (cat_nombre, 99, "#6b7280"))
 
+        # Columnas: por TITULO si la fila 1 es de encabezados (Nombre, Precio base,
+        # Descripcion, Imagen, Orden, ID, en cualquier orden); si no, por posicion A-F
+        # (un Excel viejo, sin Orden ni ID, se importa igual que antes).
+        cab = next(ws.iter_rows(min_row=1, max_row=1, values_only=True), ()) or ()
+        norm = lambda x: _re_red.sub(r"\s+", " ", str(x or "").strip().lower()).replace("ó", "o").replace("í", "i")
+        alias = {"nombre": "nombre", "precio base": "precio", "precio": "precio", "descripcion": "descripcion",
+                 "imagen": "imagen", "orden": "orden", "id": "id"}
+        col = {}
+        for i, x in enumerate(cab):
+            k = alias.get(norm(x))
+            if k and k not in col: col[k] = i
+        if "nombre" not in col:
+            col = {"nombre": 0, "precio": 1, "descripcion": 2, "imagen": 3, "orden": 4, "id": 5}
+        def celda(row, k):
+            i = col.get(k)
+            return row[i] if i is not None and i < len(row) else None
         rows = list(ws.iter_rows(min_row=2, values_only=True))
-        for row in rows:
-            if not row or not row[0]: continue
-            nombre = str(row[0]).strip()
+        for nfila, row in enumerate(rows, start=2):
+            if not row or not celda(row, "nombre"): continue
+            nombre = str(celda(row, "nombre")).strip()
             if not nombre: continue
+            def rechazar(motivo):
+                rechazadas.append(f"{sheet_name} fila {nfila} ({nombre[:40]}): {motivo}")
             try:
-                precio      = float(str(row[1]).replace(",",".")) if row[1] is not None else 0
-                descripcion = str(row[2]).strip() if len(row) > 2 and row[2] else ""
-                # Columna Imagen (col D): acepta nombre de archivo o ruta completa
-                img_raw  = str(row[3]).strip() if len(row) > 3 and row[3] else ""
+                v_precio    = celda(row, "precio")
+                precio      = float(str(v_precio).replace(",",".")) if v_precio is not None else 0
+                v_desc      = celda(row, "descripcion")
+                descripcion = str(v_desc).strip() if v_desc else ""
+                # Columna Imagen: acepta nombre de archivo o ruta completa
+                v_img    = celda(row, "imagen")
+                img_raw  = str(v_img).strip() if v_img else ""
                 if img_raw:
                     img_name = Path(img_raw).name          # solo el nombre del archivo
                     imagen   = f"/img/productos/{img_name}"
@@ -2323,27 +2419,74 @@ def import_productos():
             except Exception:
                 errores += 1
                 continue
-
-            existente = row_to_dict(qone("SELECT id,nombre,precio,imagen FROM productos WHERE LOWER(nombre)=LOWER(?) AND categoria_id=? AND activo=1", (nombre, cat_id)))
-            if existente and float(existente["precio"] or 0) != precio:
-                cambios_precio.append(f"{existente['nombre']} {_fmt_plata(existente['precio'] or 0)} → {_fmt_plata(precio)}")
+            # Orden: vacio = no cambia; entero >= 1 = se asigna; otra cosa = fila rechazada
+            v_orden = celda(row, "orden")
+            if v_orden is None or (isinstance(v_orden, str) and not v_orden.strip()):
+                orden = ...                             # no cambia
+            else:
+                try:
+                    orden = _orden_valido(v_orden)
+                except OrdenError as ex:
+                    rechazar(str(ex)); continue
+            # Identificacion: por ID (si el Excel es de esta instalacion), si no por nombre
+            v_id = celda(row, "id")
+            tiene_id = v_id is not None and str(v_id).strip() != ""
+            por_id = False
+            if tiene_id and usar_ids:
+                try:
+                    pid_x = _orden_valido(v_id)          # mismo formato: entero >= 1
+                except OrdenError:
+                    rechazar(f"ID inválido «{str(v_id)[:20]}»"); continue
+                existente = row_to_dict(qone("SELECT id,nombre,precio,imagen,orden,activo,categoria_id FROM productos WHERE id=?", (pid_x,)))
+                if not existente:
+                    rechazar(f"el ID {pid_x} no existe"); continue
+                if not existente["activo"]:
+                    rechazar("producto desactivado"); continue
+                if existente["categoria_id"] != cat_id:
+                    rechazar("está en otra categoría; movelo desde Productos"); continue
+                por_id = True
+            else:
+                if tiene_id:
+                    ids_ignorados += 1
+                existente = row_to_dict(qone("SELECT id,nombre,precio,imagen,orden FROM productos WHERE LOWER(nombre)=LOWER(?) AND categoria_id=? AND activo=1", (nombre, cat_id)))
             if existente:
-                q("UPDATE productos SET precio=?,descripcion=?,imagen=? WHERE id=?",
-                  (precio, descripcion, imagen or existente["imagen"] or "", existente["id"]))
+                nuevo_nombre = nombre if por_id else existente["nombre"]
+                nuevo_orden  = existente["orden"] if orden is ... else orden
+                if float(existente["precio"] or 0) != precio:
+                    cambios_precio.append(f"{existente['nombre']} {_fmt_plata(existente['precio'] or 0)} → {_fmt_plata(precio)}")
+                if nuevo_nombre != existente["nombre"]:
+                    renombrados.append(f"{existente['nombre']} → {nuevo_nombre}")
+                if nuevo_orden != existente["orden"]:
+                    cambios_orden.append(f"{nuevo_nombre}: {_orden_txt(existente['orden'])} → {_orden_txt(nuevo_orden)}")
+                q("UPDATE productos SET nombre=?,precio=?,descripcion=?,imagen=?,orden=? WHERE id=?",
+                  (nuevo_nombre, precio, descripcion, imagen or existente["imagen"] or "", nuevo_orden, existente["id"]))
                 actualizados += 1
             else:
-                insert("INSERT INTO productos (nombre,categoria_id,precio,descripcion,imagen) VALUES (?,?,?,?,?)",
-                       (nombre, cat_id, precio, descripcion, imagen))
+                nuevo_orden = None if orden is ... else orden
+                insert("INSERT INTO productos (nombre,categoria_id,precio,descripcion,imagen,orden) VALUES (?,?,?,?,?,?)",
+                       (nombre, cat_id, precio, descripcion, imagen, nuevo_orden))
+                if nuevo_orden is not None:
+                    cambios_orden.append(f"{nombre}: {_orden_txt(None)} → {nuevo_orden}")
                 creados += 1
 
     log_action("Importó productos", f"{creados} creados, {actualizados} actualizados"
-               + (f", {imagenes_faltantes} imágenes no encontradas" if imagenes_faltantes else ""))
+               + (f", {imagenes_faltantes} imágenes no encontradas" if imagenes_faltantes else "")
+               + (f", {len(rechazadas)} filas rechazadas" if rechazadas else "")
+               + (f", IDs ignorados (Excel de otra instalación)" if ids_ignorados else ""))
+    def _log_lista(accion, lista):
+        if lista:
+            det = "; ".join(lista)
+            log_action(accion, f"{len(lista)} producto{'s' if len(lista) != 1 else ''}: " + (det if len(det) <= 3000 else det[:3000] + "…"))
+    _log_lista("Renombró productos (Excel)", renombrados)
+    _log_lista("Cambió orden de productos (Excel)", cambios_orden)
     if cambios_precio:
         det = "; ".join(cambios_precio)
         log_action("Cambió precio base (Excel)", f"{len(cambios_precio)} producto{'s' if len(cambios_precio) != 1 else ''}: "
                    + (det if len(det) <= 3000 else det[:3000] + "…"))
     return jsonify({"creados":creados, "actualizados":actualizados, "errores":errores,
-                    "imagenes_faltantes":imagenes_faltantes})
+                    "imagenes_faltantes":imagenes_faltantes, "rechazadas": rechazadas,
+                    "renombrados": len(renombrados), "ids_ignorados": ids_ignorados,
+                    "por_id": usar_ids})
 
 # Logo
 @app.post("/api/productos/logo")
@@ -4917,7 +5060,7 @@ def _clave_sensible(nombre):
     ticket_pie, moneda, mostrar_nombre, medios_pago, cocina_activa, barra_activa,
     printer_ip(_barra), printer_nombre(_barra), jornada_corte, github_repo."""
     return bool(_RE_CLAVE_SENSIBLE.search(str(nombre)))
-_CONFIG_PANTALLAS  = ("nombre_local", "mostrar_nombre", "logo", "moneda", "medios_pago")
+_CONFIG_PANTALLAS  = ("nombre_local", "mostrar_nombre", "logo", "moneda", "medios_pago", "mostrar_orden")
 
 @app.get("/api/config")
 @auth_required
@@ -4952,6 +5095,14 @@ def set_config():
                                  f"token, secret, password o key no se guardan por este medio. No se guardó ningún cambio.",
                         "claves_rechazadas": rechazadas}), 400
     redondeo_log = None
+    if "mostrar_orden" in d:
+        v = d["mostrar_orden"]
+        if isinstance(v, bool) or str(v).strip() not in ("0", "1"):
+            return jsonify({"error": "mostrar_orden tiene que ser 0 o 1"}), 400
+        d["mostrar_orden"] = str(v).strip()
+        antes_mo = (qone("SELECT valor FROM config WHERE clave='mostrar_orden'") or ["1"])[0]
+        if antes_mo != d["mostrar_orden"]:
+            log_action("Cambió mostrar orden en las grillas", f"{'sí' if antes_mo == '1' else 'no'} → {'sí' if d['mostrar_orden'] == '1' else 'no'}")
     if "redondeo_precios" in d:
         v = d["redondeo_precios"]
         try:

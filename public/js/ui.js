@@ -256,3 +256,67 @@ UI.fmt = {
     });
   },
 };
+
+/* ── Orden de productos y buscador de las pantallas de venta ──────────────────
+   - tag(p): etiqueta chica con productos.orden junto al nombre (si Configuración →
+     mostrar_orden no es '0'). El nombre no cambia; comandas y tickets no la muestran.
+   - Buscador: una lupa compacta que se abre en un campo (no ocupa una fila nueva y no
+     toma el foco solo: el teclado se abre solo si tocan la lupa).
+       · número -> productos con ese Orden en la(s) categoría(s) activa(s) y, después,
+         los que tienen ese número en el nombre (marcas como "69");
+       · texto  -> por nombre en TODAS las categorías (sin acentos ni mayúsculas);
+       · vacío / ✕ -> grilla normal.
+     Las tarjetas son las mismas de la grilla: tocar un producto con formatos abre su
+     selector como siempre. */
+UI.busca = {
+  _abierto: {}, _cb: {},
+  norm(s) { return String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim(); },
+  mostrarOrden() { return (App.config().mostrar_orden ?? '1') !== '0'; },
+  tag(p) {
+    return p && p.orden != null && this.mostrarOrden() ? `<span class="ord-tag" title="Orden ${p.orden}">${p.orden}</span>` : '';
+  },
+  catTag(p) {
+    return `<span class="busca-cat" style="color:${p.categoria_color || 'var(--text3)'}">${UI.fmt.esc(p.categoria_nombre || '')}</span>`;
+  },
+  /* Registra la pantalla (key) y su callback(texto). reset: arranca cerrado y vacío. */
+  on(key, cb, reset = true) { this._cb[key] = cb; if (reset) this._abierto[key] = false; },
+  html(key, valor = '') {
+    const ab = this._abierto[key] || !!valor;
+    return `<span class="busca${ab ? ' open' : ''}" id="busca-${key}">
+      <button type="button" class="busca-btn" title="Buscar por nombre u orden" aria-label="Buscar" onclick="UI.busca.abrir('${key}')">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.5" y2="16.5"/></svg>
+      </button>
+      <input type="search" class="busca-input" id="busca-in-${key}" placeholder="Nombre u orden" autocomplete="off"
+        enterkeyhint="search" value="${UI.fmt.esc(valor)}" oninput="UI.busca._cambio('${key}', this.value)">
+      <button type="button" class="busca-x" title="Cerrar búsqueda" aria-label="Cerrar búsqueda" onclick="UI.busca.cerrar('${key}')">✕</button>
+    </span>`;
+  },
+  abrir(key) {
+    this._abierto[key] = true;
+    document.getElementById('busca-' + key)?.classList.add('open');
+    document.getElementById('busca-in-' + key)?.focus();      // lo pidió el usuario: tocó la lupa
+  },
+  cerrar(key) {
+    this._abierto[key] = false;
+    document.getElementById('busca-' + key)?.classList.remove('open');
+    const inp = document.getElementById('busca-in-' + key);
+    if (inp) { inp.value = ''; inp.blur(); }
+    this._cambio(key, '');
+  },
+  _cambio(key, v) { this._cb[key]?.(v); },
+  /* -> null (sin búsqueda) o {num, lista}. catIds: categoría(s) activa(s). */
+  filtrar(prods, txt, catIds) {
+    const t = this.norm(txt);
+    if (!t) return null;
+    const enNombre = p => this.norm(p.nombre).includes(t);
+    if (/^\d+$/.test(t)) {
+      const n = parseInt(t, 10), ids = new Set((catIds || []).map(Number));
+      const ord = prods.filter(p => ids.has(Number(p.categoria_id)) && p.orden === n);
+      return { num: n, lista: ord.concat(prods.filter(p => !ord.includes(p) && enNombre(p))) };
+    }
+    return { num: null, lista: prods.filter(enNombre) };
+  },
+  vacio(txt) {
+    return `<div class="empty-state" style="grid-column:1/-1;padding:20px"><p>Nada con «${UI.fmt.esc(txt)}»</p></div>`;
+  },
+};

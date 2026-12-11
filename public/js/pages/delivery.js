@@ -174,22 +174,28 @@ Pages.delivery.nuevo = async function() {
     btn.onclick = () => {
       tabsEl.querySelectorAll('.cat-tab').forEach(b => { b.classList.remove('active'); b.style.background = ''; });
       btn.classList.add('active'); btn.style.background = cat.color;
+      catActiva = cat.id;
       renderProds(cat.id);
     };
     tabsEl.appendChild(btn);
   });
+  let catActiva = cats[0]?.id, busq = '';
+  UI.busca.on('dvnuevo', v => { busq = v; renderProds(catActiva); });
+  tabsEl.insertAdjacentHTML('afterbegin', UI.busca.html('dvnuevo'));
 
   function renderProds(catId) {
     const grid = document.getElementById('dv-prod-grid');
     if (!grid) return;
-    const catProds = prods.filter(p => p.categoria_id == catId);
+    const r = UI.busca.filtrar(prods, busq, [catId]);
+    const catProds = r ? r.lista : prods.filter(p => p.categoria_id == catId);
     grid.innerHTML = catProds.length === 0
-      ? '<div class="empty-state" style="grid-column:1/-1;padding:20px"><p>Sin productos</p></div>'
+      ? (r ? UI.busca.vacio(busq) : '<div class="empty-state" style="grid-column:1/-1;padding:20px"><p>Sin productos</p></div>')
       : catProds.map(p => `
           <button class="prod-btn" onclick="Pages.delivery._nuevoAddProd(${p.id})">
             ${p.imagen ? `<img class="prod-img" src="${p.imagen}" loading="lazy">` : '<div class="prod-img-placeholder">🍽️</div>'}
             <div class="prod-info">
-              <div class="prod-name">${p.nombre}</div>
+              ${r ? UI.busca.catTag(p) : ''}
+              <div class="prod-name">${UI.busca.tag(p)}${p.nombre}</div>
               <div class="prod-price">${UI.fmt.etiquetaPrecio(p, sym)}</div>
             </div>
           </button>`).join('');
@@ -382,22 +388,28 @@ Pages.delivery.addItem = async function(pedidoId) {
     btn.onclick = () => {
       tabsEl.querySelectorAll('.cat-tab').forEach(b => { b.classList.remove('active'); b.style.background=''; });
       btn.classList.add('active'); btn.style.background = cat.color;
+      catActiva = cat.id;
       renderProds(cat.id);
     };
     tabsEl.appendChild(btn);
   });
+  let catActiva = firstCat, busq = '';
+  UI.busca.on('dvadd', v => { busq = v; renderProds(catActiva); });
+  tabsEl.insertAdjacentHTML('afterbegin', UI.busca.html('dvadd'));
 
   function renderProds(catId) {
     const grid = document.getElementById('dv-prod-grid');
     if (!grid) return;
-    const catProds = prods.filter(p => p.categoria_id == catId);
+    const r = UI.busca.filtrar(prods, busq, [catId]);
+    const catProds = r ? r.lista : prods.filter(p => p.categoria_id == catId);
     grid.innerHTML = catProds.length === 0
-      ? '<div class="empty-state" style="grid-column:1/-1;padding:20px"><p>Sin productos</p></div>'
+      ? (r ? UI.busca.vacio(busq) : '<div class="empty-state" style="grid-column:1/-1;padding:20px"><p>Sin productos</p></div>')
       : catProds.map(p => `
         <button class="prod-btn" data-pid="${p.id}" onclick="Pages.delivery._selectProd(${p.id})">
           ${p.imagen ? `<img class="prod-img" src="${p.imagen}" loading="lazy">` : '<div class="prod-img-placeholder">🍽️</div>'}
           <div class="prod-info">
-            <div class="prod-name">${p.nombre}</div>
+            ${r ? UI.busca.catTag(p) : ''}
+            <div class="prod-name">${UI.busca.tag(p)}${p.nombre}</div>
             <div class="prod-price">${UI.fmt.etiquetaPrecio(p, sym)}</div>
           </div>
         </button>`).join('');

@@ -28,6 +28,8 @@ Pages.bar = async function() {
       ? new Set(guardadas)
       : new Set(cats.map(c => c.id));
 
+    UI.busca.on('bar', v => { Pages.bar._busq = v; Pages.bar._renderGrid(); });
+    Pages.bar._busq = '';
     Pages.bar._render();
   } catch(e) {
     content.innerHTML = `<div class="empty-state"><p class="text-red">${e.message}</p></div>`;
@@ -89,34 +91,6 @@ Pages.bar._render = function() {
       onclick="Pages.bar._toggleCat(${c.id})">${c.nombre}</button>`;
   }).join('');
 
-  /* ── Productos agrupados por categoría activa ────────────── */
-  const catsOrdenadas = Pages.bar._cats.filter(c => catsActivas.has(c.id));
-  let productosHtml = '';
-
-  catsOrdenadas.forEach((cat, idx) => {
-    const prods = Pages.bar._productos.filter(p => p.categoria_id == cat.id);
-    if (!prods.length) return;
-
-    const separador = idx > 0
-      ? `<div class="bar-sep"><span style="background:${cat.color}">${cat.nombre}</span></div>`
-      : `<div class="bar-sep bar-sep-first"><span style="background:${cat.color}">${cat.nombre}</span></div>`;
-
-    const btns = prods.map(p => `
-      <div class="bar-btn" id="bar-btn-${p.id}" onclick="Pages.bar._imprimir(${p.id})">
-        ${p.imagen ? `<img class="bar-btn-img" src="${p.imagen}" alt="${p.nombre}" loading="lazy" onerror="this.style.display='none'">` : ''}
-        <span class="bar-btn-cat" style="background:${p.categoria_color||'#555'}">${p.categoria_nombre||''}</span>
-        <span class="bar-btn-name">${p.nombre}</span>
-        ${p.descripcion ? `<span class="bar-btn-desc">${p.descripcion}</span>` : ''}
-        <span class="bar-btn-price">${sym}${parseInt(p.precio).toLocaleString('es-AR')}${UI.fmt.lista(p).length > 1 ? ` <span class="pres-cant">· ${UI.fmt.lista(p).length} formatos</span>` : ''}</span>
-      </div>`).join('');
-
-    productosHtml += separador + btns;
-  });
-
-  if (!productosHtml) {
-    productosHtml = `<div class="empty-state" style="grid-column:1/-1"><p class="text-muted">Sin productos en las categorías seleccionadas</p></div>`;
-  }
-
   const medio  = Pages.bar._medioActual();
   const medios = Pages.bar._mediosBarra();
   const medioHtml = medios.length
@@ -129,8 +103,56 @@ Pages.bar._render = function() {
 
   content.innerHTML = `
     ${medioHtml}
-    <div class="bar-filter-row">${filterHtml}</div>
-    <div class="bar-grid">${productosHtml}</div>`;
+    <div class="bar-filter-row">${UI.busca.html('bar', Pages.bar._busq || '')}${filterHtml}</div>
+    <div class="bar-grid" id="bar-grid"></div>`;
+  Pages.bar._renderGrid();
+};
+
+Pages.bar._busq = '';
+Pages.bar._btnHtml = function(p, sym) {
+  return `
+      <div class="bar-btn" id="bar-btn-${p.id}" onclick="Pages.bar._imprimir(${p.id})">
+        ${p.imagen ? `<img class="bar-btn-img" src="${p.imagen}" alt="${p.nombre}" loading="lazy" onerror="this.style.display='none'">` : ''}
+        <span class="bar-btn-cat" style="background:${p.categoria_color||'#555'}">${p.categoria_nombre||''}</span>
+        <span class="bar-btn-name">${UI.busca.tag(p)}${p.nombre}</span>
+        ${p.descripcion ? `<span class="bar-btn-desc">${p.descripcion}</span>` : ''}
+        <span class="bar-btn-price">${sym}${parseInt(p.precio).toLocaleString('es-AR')}${UI.fmt.lista(p).length > 1 ? ` <span class="pres-cant">· ${UI.fmt.lista(p).length} formatos</span>` : ''}</span>
+      </div>`;
+};
+
+/* Grilla: con búsqueda, los resultados (número: Orden dentro de las categorías marcadas);
+   sin búsqueda, agrupada por las categorías marcadas, como siempre. */
+Pages.bar._renderGrid = function() {
+  const grid = document.getElementById('bar-grid');
+  if (!grid) return;
+  const sym = App.config().moneda || '$';
+  const catsActivas = Pages.bar._catsActivas;
+  const r = UI.busca.filtrar(Pages.bar._productos, Pages.bar._busq, [...catsActivas]);
+  if (r) {
+    grid.innerHTML = r.lista.length ? r.lista.map(p => Pages.bar._btnHtml(p, sym)).join('') : UI.busca.vacio(Pages.bar._busq);
+    return;
+  }
+  /* ── Productos agrupados por categoría activa ────────────── */
+  const catsOrdenadas = Pages.bar._cats.filter(c => catsActivas.has(c.id));
+  let productosHtml = '';
+
+  catsOrdenadas.forEach((cat, idx) => {
+    const prods = Pages.bar._productos.filter(p => p.categoria_id == cat.id);
+    if (!prods.length) return;
+
+    const separador = idx > 0
+      ? `<div class="bar-sep"><span style="background:${cat.color}">${cat.nombre}</span></div>`
+      : `<div class="bar-sep bar-sep-first"><span style="background:${cat.color}">${cat.nombre}</span></div>`;
+
+    const btns = prods.map(p => Pages.bar._btnHtml(p, sym)).join('');
+
+    productosHtml += separador + btns;
+  });
+
+  if (!productosHtml) {
+    productosHtml = `<div class="empty-state" style="grid-column:1/-1"><p class="text-muted">Sin productos en las categorías seleccionadas</p></div>`;
+  }
+  grid.innerHTML = productosHtml;
 };
 
 Pages.bar._imprimir = async function(pid) {

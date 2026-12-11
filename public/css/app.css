@@ -806,3 +806,31 @@ textarea.form-control { resize:vertical; min-height:72px; }
 .pres-edit tr.off td:not(:first-child) { opacity:.45; }
 .pres-origen { font-size:11px; color:var(--text3); }
 .pres-aviso  { font-size:11px; color:var(--amber); margin-top:2px; }
+
+/* ── Orden de productos: etiqueta y buscador compacto ─────────── */
+.ord-tag {
+  display:inline-block; min-width:18px; padding:0 5px; margin-right:5px; border-radius:6px;
+  background:var(--bg3); border:1px solid var(--border2); color:var(--text2);
+  font-size:10.5px; font-weight:700; font-family:var(--font-mono, monospace); line-height:16px;
+  text-align:center; vertical-align:1px;
+}
+.busca { display:inline-flex; align-items:center; gap:4px; flex-shrink:0; }
+.busca-btn {
+  width:34px; height:30px; border-radius:20px; background:var(--bg3); color:var(--text2);
+  border:1.5px solid var(--border); display:inline-flex; align-items:center; justify-content:center; cursor:pointer;
+}
+.busca-btn:hover { border-color:var(--border2); color:var(--text); }
+.busca-input, .busca-x { display:none; }
+.busca.open .busca-btn { display:none; }
+.busca.open .busca-input {
+  display:block; width:150px; height:30px; padding:4px 12px; border-radius:20px;
+  border:1.5px solid var(--amber); background:var(--bg2); color:var(--text); font-size:13px; outline:none;
+}
+.busca.open .busca-x {
+  display:inline-flex; align-items:center; justify-content:center; width:26px; height:26px;
+  border-radius:50%; background:var(--bg3); border:1px solid var(--border); color:var(--text2); cursor:pointer; font-size:12px;
+}
+.busca-cat { display:block; font-size:10px; font-weight:700; text-transform:uppercase; letter-spacing:.3px; margin-bottom:1px; }
+@media(max-width:768px) {
+  .busca.open .busca-input { width:130px; font-size:16px; }   /* 16px: el celular no hace zoom */
+}

@@ -66,23 +66,30 @@ Pages.pedido = async function(mesaId, ordenId) {
       if (cat.id === activeCat) btn.style.background = cat.color;
       catTabs.appendChild(btn);
     });
+    // Buscador compacto (lupa) al principio de las pestañas: no ocupa una fila
+    let busq = '';
+    UI.busca.on('pedido', v => { busq = v; renderProductos(activeCat); });
+    catTabs.insertAdjacentHTML('afterbegin', UI.busca.html('pedido'));
 
     // Productos
     let allProds = await API.get('/api/productos');
     Pages.pedido._prods = allProds;
 
     async function renderProductos(catId) {
-      const prods = allProds.filter(p => p.categoria_id == catId);
+      // Con búsqueda: resultados (con la categoría de cada uno); sin búsqueda: la pestaña
+      const r     = UI.busca.filtrar(allProds, busq, [catId]);
+      const prods = r ? r.lista : allProds.filter(p => p.categoria_id == catId);
       const grid  = document.getElementById('prod-grid');
       grid.innerHTML = prods.length === 0
-        ? `<div class="empty-state" style="grid-column:1/-1"><p>Sin productos en esta categoría</p></div>`
+        ? (r ? UI.busca.vacio(busq) : `<div class="empty-state" style="grid-column:1/-1"><p>Sin productos en esta categoría</p></div>`)
         : prods.map(p => `
           <button class="prod-btn" onclick="Pages.pedido.addItem(${ordenId||'null'}, ${mesaId}, ${p.id})">
             ${p.imagen
               ? `<img class="prod-img" src="${p.imagen}" alt="${p.nombre}" loading="lazy">`
               : `<div class="prod-img-placeholder">🍽️</div>`}
             <div class="prod-info">
-              <div class="prod-name">${p.nombre}</div>
+              ${r ? UI.busca.catTag(p) : ''}
+              <div class="prod-name">${UI.busca.tag(p)}${p.nombre}</div>
               <div class="prod-price">${UI.fmt.etiquetaPrecio(p, sym)}</div>
             </div>
           </button>`).join('');
