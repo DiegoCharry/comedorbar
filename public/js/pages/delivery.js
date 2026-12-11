@@ -190,7 +190,7 @@ Pages.delivery.nuevo = async function() {
             ${p.imagen ? `<img class="prod-img" src="${p.imagen}" loading="lazy">` : '<div class="prod-img-placeholder">🍽️</div>'}
             <div class="prod-info">
               <div class="prod-name">${p.nombre}</div>
-              <div class="prod-price">${UI.money(p.precio, sym)}</div>
+              <div class="prod-price">${UI.pres.etiquetaPrecio(p, sym)}</div>
             </div>
           </button>`).join('');
   }
@@ -200,13 +200,22 @@ Pages.delivery.nuevo = async function() {
   document.getElementById('dv-nombre')?.focus();
 };
 
-Pages.delivery._nuevoAddProd = function(prodId) {
+Pages.delivery._nuevoAddProd = async function(prodId) {
   const ctx  = Pages.delivery._nuevo_ctx;
   const prod = Pages.delivery._nuevo_prods.find(p => p.id === prodId);
   if (!prod) return;
-  const existing = ctx.items.find(it => it.producto_id === prodId && !it.notas);
+  // Con varias presentaciones: selector (un toque); con una o ninguna, directo.
+  const pres = await UI.pres.elegir(prod, App.config().moneda || '$');
+  if (pres === undefined) return;
+  const presId = pres ? pres.id : null;
+  const existing = ctx.items.find(it => it.producto_id === prodId && (it.presentacion_id ?? null) === presId && !it.notas);
   if (existing) { existing.cantidad++; }
-  else { ctx.items.push({ producto_id: prodId, nombre_snapshot: prod.nombre, precio_snapshot: prod.precio, cantidad: 1, notas: '' }); }
+  else {
+    // nombre y precio solo para mostrar el pedido: al guardar los calcula el servidor
+    ctx.items.push({ producto_id: prodId, presentacion_id: presId,
+                     nombre_snapshot: pres ? `${prod.nombre} – ${pres.nombre}` : prod.nombre,
+                     precio_snapshot: pres ? pres.precio : prod.precio, cantidad: 1, notas: '' });
+  }
   Pages.delivery._renderNuevoItems();
 };
 
@@ -346,6 +355,7 @@ Pages.delivery.addItem = async function(pedidoId) {
       <div id="dv-cat-tabs" class="cat-tabs" style="margin-bottom:12px"></div>
       <div id="dv-prod-grid" class="productos-grid" style="max-height:260px;overflow-y:auto"></div>
       <div id="dv-item-form" style="display:none;margin-top:12px;border-top:1px solid var(--border);padding-top:12px">
+        <div id="dv-pres" class="form-group" style="display:none"></div>
         <div class="form-row">
           <div class="form-group"><label>Cantidad</label>
             <div style="display:flex;align-items:center;gap:8px">
@@ -388,7 +398,7 @@ Pages.delivery.addItem = async function(pedidoId) {
           ${p.imagen ? `<img class="prod-img" src="${p.imagen}" loading="lazy">` : '<div class="prod-img-placeholder">🍽️</div>'}
           <div class="prod-info">
             <div class="prod-name">${p.nombre}</div>
-            <div class="prod-price">${UI.money(p.precio, sym)}</div>
+            <div class="prod-price">${UI.pres.etiquetaPrecio(p, sym)}</div>
           </div>
         </button>`).join('');
   }
@@ -399,6 +409,13 @@ Pages.delivery.addItem = async function(pedidoId) {
 Pages.delivery._selectProd = function(prodId) {
   const ctx = Pages.delivery._ctx;
   ctx.prod  = ctx.prods.find(p => p.id === prodId);
+  // Presentacion: botones grandes arriba de cantidad si el producto tiene varias
+  const presBox = document.getElementById('dv-pres');
+  if (presBox) {
+    const varias = ctx.prod && UI.pres.directa(ctx.prod) === undefined;
+    presBox.innerHTML = varias ? `<label>Presentación</label>${UI.pres.botonesHtml(ctx.prod, App.config().moneda || '$', 'dvadd')}` : '';
+    presBox.style.display = varias ? '' : 'none';
+  }
   document.querySelectorAll('#dv-prod-grid .prod-btn').forEach(b => {
     b.style.outline = b.dataset.pid == prodId ? '2px solid var(--amber)' : '';
   });
@@ -414,7 +431,8 @@ Pages.delivery._confirmAdd = async function() {
   const notas    = document.getElementById('dv-nota').value.trim();
   if (!ctx.prod) return UI.toast('Seleccioná un producto','warn');
   try {
-    await API.post(`/api/delivery/${ctx.pedidoId}/item`, { producto_id: ctx.prod.id, cantidad, notas });
+    const presentacion_id = UI.pres.seleccionada(null, 'dvadd') ?? (UI.pres.directa(ctx.prod)?.id ?? null);
+    await API.post(`/api/delivery/${ctx.pedidoId}/item`, { producto_id: ctx.prod.id, cantidad, notas, presentacion_id });
     UI.closeAllModals();
     UI.toast('Ítem agregado');
     Pages.delivery();

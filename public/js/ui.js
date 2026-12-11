@@ -194,3 +194,65 @@ function printWindow(url) {
   const w     = window.open(full, '_blank', 'width=400,height=600,toolbar=0,menubar=0');
   w?.addEventListener('load', () => { w.focus(); w.print(); });
 }
+
+/* ── Presentaciones (media pinta / pinta / rober) ──────────────────────────────
+   prod.presentaciones viene de GET /api/productos: [{id, nombre, precio, defecto}]
+   con el precio FINAL (lo calcula el servidor; el precio nunca se manda al vender).
+   - 0 presentaciones: el producto se vende como siempre (presentacion_id null).
+   - 1: se agrega con un toque, sin selector.
+   - varias: selector de botones grandes con la de referencia (Pinta) marcada. */
+UI.pres = {
+  esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c])); },
+  lista(prod) { return (prod && prod.presentaciones) || []; },
+  /* Presentacion que se usa sin preguntar (0 o 1), o undefined si hay que elegir. */
+  directa(prod) {
+    const l = this.lista(prod);
+    if (l.length === 0) return null;
+    if (l.length === 1) return l[0];
+    return undefined;
+  },
+  porDefecto(prod) { const l = this.lista(prod); return l.find(x => x.defecto) || l[0] || null; },
+  /* Etiqueta de la tarjeta de producto: precio por defecto y, si hay varias, cuántas. */
+  etiquetaPrecio(prod, sym) {
+    const l = this.lista(prod);
+    if (l.length <= 1) return UI.money(l[0] ? l[0].precio : prod.precio, sym);
+    return `${UI.money(this.porDefecto(prod).precio, sym)} <span class="pres-cant">· ${l.length} tamaños</span>`;
+  },
+  /* Botones grandes (radio). onPick(presId) al tocar; la por defecto queda marcada. */
+  botonesHtml(prod, sym, grupo, selId) {
+    const def = selId != null ? selId : this.porDefecto(prod)?.id;
+    return `<div class="pres-grid" data-grupo="${grupo}">` + this.lista(prod).map(p => `
+      <button type="button" class="pres-btn${p.id === def ? ' sel' : ''}" data-pres="${p.id}"
+        onclick="UI.pres._marcar(this)">
+        <span class="pres-nom">${this.esc(p.nombre)}</span>
+        <span class="pres-precio">${UI.money(p.precio, sym)}</span>
+      </button>`).join('') + `</div>`;
+  },
+  _marcar(btn) {
+    btn.closest('.pres-grid').querySelectorAll('.pres-btn').forEach(b => b.classList.toggle('sel', b === btn));
+    const cb = btn.closest('.pres-grid')._onPick;
+    if (cb) cb(+btn.dataset.pres);
+  },
+  seleccionada(root, grupo) {
+    const b = (root || document).querySelector(`.pres-grid[data-grupo="${grupo}"] .pres-btn.sel`);
+    return b ? +b.dataset.pres : null;
+  },
+  /* Selector en modal: resuelve con la presentacion tocada (un toque), con la marcada
+     al apretar Enter, o undefined si se cierra. Con 0 o 1 resuelve sin abrir nada. */
+  elegir(prod, sym) {
+    const d = this.directa(prod);
+    if (d !== undefined) return Promise.resolve(d);
+    return new Promise(resolve => {
+      let listo = false;
+      const fin = v => { if (listo) return; listo = true; resolve(v); };
+      const ov = UI.modal({
+        title: this.esc(prod.nombre), size: 'modal-sm pres-modal',
+        body: this.botonesHtml(prod, sym, 'elegir'),
+        onClose: () => fin(undefined),
+      });
+      const grid = ov.querySelector('.pres-grid');
+      grid._onPick = id => { fin(this.lista(prod).find(x => x.id === id)); UI.closeModal(ov); };
+      setTimeout(() => grid.querySelector('.pres-btn.sel')?.focus(), 50);
+    });
+  },
+};

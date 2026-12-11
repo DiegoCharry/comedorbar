@@ -778,3 +778,31 @@ textarea.form-control { resize:vertical; min-height:72px; }
   /* Delivery columns */
   .delivery-cols { flex-direction:column !important; }
 }
+
+/* ── Presentaciones: selector de venta (botones grandes) ─────────────────── */
+.pres-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(120px, 1fr)); gap:10px; }
+.pres-btn {
+  display:flex; flex-direction:column; align-items:center; justify-content:center; gap:4px;
+  min-height:84px; padding:10px 8px; border-radius:var(--radius-lg);
+  background:var(--bg3); border:2px solid var(--border); color:var(--text);
+  font-family:var(--font); cursor:pointer; -webkit-tap-highlight-color:transparent;
+}
+.pres-btn:hover { border-color:var(--amber2); }
+.pres-btn.sel  { border-color:var(--amber); background:color-mix(in srgb, var(--amber) 16%, var(--bg3)); }
+.pres-btn:focus-visible { outline:2px solid var(--amber); outline-offset:2px; }
+.pres-nom    { font-size:17px; font-weight:700; text-align:center; line-height:1.15; }
+.pres-precio { font-family:var(--mono); font-size:15px; color:var(--amber); font-weight:700; }
+.pres-cant   { font-size:11px; color:var(--text3); font-weight:500; font-family:var(--font); }
+.pres-modal .modal-body { padding-top:4px; }
+@media(max-width:768px) {
+  .pres-grid { grid-template-columns:1fr 1fr; }
+  .pres-btn  { min-height:92px; }
+}
+/* Presentaciones: edición de producto (admin) */
+.pres-edit { width:100%; border-collapse:collapse; font-size:13px; }
+.pres-edit th { text-align:left; font-size:11px; color:var(--text3); font-weight:600; padding:4px 6px; text-transform:uppercase; letter-spacing:.3px; }
+.pres-edit td { padding:6px; border-top:1px solid var(--border); vertical-align:middle; }
+.pres-edit input[type=number] { max-width:96px; }
+.pres-edit tr.off td:not(:first-child) { opacity:.45; }
+.pres-origen { font-size:11px; color:var(--text3); }
+.pres-aviso  { font-size:11px; color:var(--amber); margin-top:2px; }

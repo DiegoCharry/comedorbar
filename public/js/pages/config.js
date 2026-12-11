@@ -74,6 +74,23 @@ Pages.config = async function() {
       </div>
       </div>
 
+      <!-- ── Precios: redondeo de presentaciones ───────── -->
+      <div class="card mb-16">
+        ${_secHdr('precios', 'Precios y presentaciones')}
+          <p class="text-sm text-muted" style="margin-bottom:10px">Redondeo de los precios automáticos de presentaciones
+            (media pinta, rober, o con recargo). La de referencia sin recargo y los precios fijos no se redondean.</p>
+          <div style="display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap">
+            <div class="form-group" style="margin:0"><label>Redondear al múltiplo de</label>
+              <select class="form-control" id="cfg-redondeo" onchange="Pages.config._redondeoPrevia()" style="min-width:120px">
+                ${[10, 20, 50, 100, 500].map(v => `<option value="${v}" ${String(cfg.redondeo_precios || '10') === String(v) ? 'selected' : ''}>$${v}</option>`).join('')}
+              </select></div>
+            <button class="btn btn-primary" onclick="Pages.config._guardarRedondeo()">Guardar</button>
+          </div>
+          <div id="cfg-redondeo-previa" style="margin-top:12px"></div>
+        </div>
+      </div>
+      </div>
+
       <!-- ── Logos ────────────────────────────────────── -->
       <div class="card mb-16">
         ${_secHdr('logos', 'Logos')}
@@ -337,6 +354,7 @@ Pages.config = async function() {
       </div>`;
     Pages.config._checkVersion();
     Pages.config._cargarRespaldos();
+    Pages.config._redondeoPrevia();
 
   } catch(e) {
     content.innerHTML = `<div class="empty-state"><p class="text-red">${e.message}</p></div>`;
@@ -777,6 +795,7 @@ Pages.config._respaldoAhora = async function() {
   } catch(err) {
     UI.toast(err.message, 'error', 6000);
     Pages.config._cargarRespaldos();
+    Pages.config._redondeoPrevia();
     return;
   }
   // El respaldo corre en segundo plano: consultar el estado hasta que termine.
@@ -1084,4 +1103,32 @@ Pages.config._imprimirQr = function() {
 Pages.config._shortcut = async function() {
   try { await API.post('/api/shortcut'); UI.toast('Acceso directo creado en el escritorio'); }
   catch(e) { UI.toast(e.message, 'error'); }
+};
+
+/* ── Redondeo de precios con vista previa (antes/después) ───────────────────── */
+Pages.config._redondeoPrevia = async function() {
+  const box = document.getElementById('cfg-redondeo-previa');
+  const sel = document.getElementById('cfg-redondeo');
+  if (!box || !sel) return;
+  const sym = Pages.config._cfg?.moneda || '$';
+  try {
+    const r = await API.post('/api/precios/simular', { redondeo: +sel.value, muestra: 4 });
+    box.innerHTML = r.muestra.length === 0
+      ? '<p class="text-sm text-muted">Ningún producto vende por presentación todavía.</p>'
+      : `<table class="pres-edit" style="max-width:560px"><thead><tr><th>Producto</th><th>Con $${r.redondeo_actual} (actual)</th><th>Con $${r.redondeo}</th></tr></thead><tbody>
+         ${r.muestra.map(x => `<tr><td>${Pages.config._esc(x.nombre)} <span class="pres-origen">${Pages.config._esc(x.origen)}</span></td>
+           <td class="font-mono">${UI.money(x.antes, sym)}</td>
+           <td class="font-mono" style="color:${x.antes !== x.despues ? 'var(--amber)' : 'inherit'}">${UI.money(x.despues, sym)}</td></tr>`).join('')}
+         </tbody></table>`;
+  } catch (e) { box.innerHTML = `<p class="text-red text-sm">${Pages.config._esc(e.message)}</p>`; }
+};
+
+Pages.config._guardarRedondeo = async function() {
+  const v = +document.getElementById('cfg-redondeo').value;
+  try {
+    await API.put('/api/config', { redondeo_precios: v });
+    Pages.config._cfg.redondeo_precios = String(v);
+    UI.toast(`Redondeo: múltiplo de $${v}`);
+    Pages.config._redondeoPrevia();
+  } catch (e) { UI.toast(e.message, 'error'); }
 };

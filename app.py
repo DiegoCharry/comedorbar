@@ -1751,7 +1751,15 @@ def _datos_presentacion(d, parcial=False, actual=None):
 @app.get("/api/presentaciones")
 @auth_required
 def get_presentaciones():
-    return jsonify(rows_to_list(q("SELECT id,nombre,factor,orden,activo FROM presentaciones ORDER BY orden,id")))
+    rows = rows_to_list(q("SELECT id,nombre,factor,orden,activo FROM presentaciones ORDER BY orden,id"))
+    if g.user.get("rol") in _ROLES_ADMIN:
+        # cuantos productos activos la venden: la pantalla lo muestra al cambiar el factor
+        usos = {r[0]: r[1] for r in q("""SELECT pp.presentacion_id, COUNT(*) FROM producto_presentaciones pp
+                                         JOIN productos p ON p.id=pp.producto_id
+                                         WHERE pp.activo=1 AND p.activo=1 GROUP BY 1""")}
+        for r in rows:
+            r["n_productos"] = usos.get(r["id"], 0)
+    return jsonify(rows)
 
 @app.post("/api/presentaciones")
 @auth_required
@@ -1885,6 +1893,43 @@ def set_producto_presentaciones(pid):
         log_action("Cambió presentaciones de producto", f"{prod['nombre']} — " + "; ".join(cambios))
     red = _redondeo_actual()
     return jsonify({"ok": True, "presentaciones": _config_presentaciones(prod, red)})
+
+@app.post("/api/productos/categorias/<int:cid>/subir-precio")
+@auth_required
+@role(*_ROLES_ADMIN)
+def subir_precio_categoria(cid):
+    """Suba (o baja) masiva por categoria: {pct, confirmar}. Cambia SOLO productos.precio
+    (precio_base) de los productos activos de la categoria; nunca toca precios fijos ni
+    recargos. El nuevo precio base se redondea al multiplo de redondeo_precios (half-up).
+    Sin confirmar: solo vista previa. Con confirmar: guarda y registra cada cambio."""
+    cat = row_to_dict(qone("SELECT * FROM categorias WHERE id=?", (cid,)))
+    if not cat: return jsonify({"error": "Categoría no encontrada"}), 404
+    d = request.get_json(silent=True) or {}
+    try:
+        pct = _dec(d.get("pct"))
+        assert pct.is_finite() and pct != 0 and -90 <= pct <= 500
+    except Exception:
+        return jsonify({"error": "Porcentaje inválido: entre -90 y 500, distinto de 0"}), 400
+    red = _redondeo_actual()
+    por = _presentaciones_activas_por_producto()
+    filas = []
+    for p in rows_to_list(q("SELECT id,nombre,precio FROM productos WHERE categoria_id=? AND activo=1 ORDER BY nombre", (cid,))):
+        nuevo = _num(_redondear(_dec(p["precio"] or 0) * (_Dec(100) + pct) / _Dec(100), red))
+        fijos = [x["nombre"] for x in por.get(p["id"], []) if x["precio_fijo"] is not None]
+        filas.append({"id": p["id"], "nombre": p["nombre"], "antes": p["precio"], "despues": nuevo, "fijos_sin_cambio": fijos})
+    if not d.get("confirmar"):
+        return jsonify({"categoria": cat["nombre"], "pct": _num(pct), "redondeo": red, "productos": filas})
+    db = get_db()
+    for f in filas:
+        db.execute("UPDATE productos SET precio=? WHERE id=?", (f["despues"], f["id"]))
+    db.commit()
+    cambiados = [f for f in filas if float(f["antes"] or 0) != float(f["despues"])]
+    if cambiados:
+        det = "; ".join(f"{f['nombre']} {_fmt_plata(f['antes'] or 0)} → {_fmt_plata(f['despues'])}" for f in cambiados)
+        log_action("Cambió precio base (suba por categoría)",
+                   f"{cat['nombre']} {'+' if pct > 0 else ''}{_num(pct)}% (redondeo {red}): "
+                   + (det if len(det) <= 3000 else det[:3000] + "…"))
+    return jsonify({"ok": True, "cambiados": len(cambiados), "productos": filas})
 
 @app.post("/api/precios/simular")
 @auth_required
@@ -3419,22 +3464,39 @@ def get_reporte():
                         "total": m_v + b_v + d_v, "cant": dv.get("cant", 0)})
 
     # ── Top 10 productos más vendidos (mesas + barra) ───────────
-    top_mesas_q = rows_to_list(q(f"""SELECT oi.nombre_snapshot AS nombre,
-               SUM(oi.cantidad) AS qty, SUM(oi.precio_snapshot * oi.cantidad) AS subtotal
+    # Agrupa por producto_id (todas sus presentaciones juntas, con desglose); las filas
+    # sin producto_id caen al nombre. Nombre mostrado: el del producto en la venta mas
+    # reciente, sin la presentacion. Delivery no suma aca (como antes).
+    top_mesas_q = rows_to_list(q(f"""SELECT oi.producto_id, oi.nombre_snapshot AS nombre, oi.presentacion_nombre AS pres,
+               SUM(oi.cantidad) AS qty, SUM(oi.precio_snapshot * oi.cantidad) AS subtotal, MAX(oi.created_at) AS ult
                FROM orden_items oi JOIN ordenes o ON o.id = oi.orden_id
                WHERE o.estado='pagada' AND {_sql_en('o.cerrada_at', w)}
-               GROUP BY oi.nombre_snapshot""", W))
-    top_bar_q   = rows_to_list(q(f"""SELECT producto_nombre AS nombre,
-               COUNT(*) AS qty, SUM(precio) AS subtotal
+               GROUP BY oi.producto_id, oi.nombre_snapshot, oi.presentacion_nombre
+               ORDER BY oi.nombre_snapshot""", W))
+    top_bar_q   = rows_to_list(q(f"""SELECT producto_id, producto_nombre AS nombre, presentacion_nombre AS pres,
+               COUNT(*) AS qty, SUM(precio) AS subtotal, MAX(created_at) AS ult
                FROM bar_ventas WHERE anulada_at IS NULL AND {_sql_en('created_at', w)}
-               GROUP BY producto_nombre""", W))
+               GROUP BY producto_id, producto_nombre, presentacion_nombre
+               ORDER BY producto_nombre""", W))
     top_map = {}
     for r in top_mesas_q + top_bar_q:
-        k = r["nombre"]
-        if k not in top_map:
-            top_map[k] = {"nombre": k, "qty": 0, "subtotal": 0.0}
-        top_map[k]["qty"]      += int(r["qty"] or 0)
-        top_map[k]["subtotal"] += float(r["subtotal"] or 0)
+        base = r["nombre"]
+        if r["pres"] and base.endswith(" – " + r["pres"]):
+            base = base[:-len(" – " + r["pres"])]
+        k = ("p", r["producto_id"]) if r["producto_id"] else ("n", base)
+        t = top_map.setdefault(k, {"nombre": base, "qty": 0, "subtotal": 0.0, "_pres": {}, "_ult": ""})
+        if str(r["ult"]) >= t["_ult"]:
+            t["nombre"], t["_ult"] = base, str(r["ult"])
+        t["qty"]      += int(r["qty"] or 0)
+        t["subtotal"] += float(r["subtotal"] or 0)
+        pn = r["pres"] or ""
+        dp = t["_pres"].setdefault(pn, {"nombre": pn or "Sin presentación", "qty": 0, "subtotal": 0.0})
+        dp["qty"] += int(r["qty"] or 0); dp["subtotal"] += float(r["subtotal"] or 0)
+    for t in top_map.values():
+        ps = t.pop("_pres"); t.pop("_ult")
+        # desglose solo si el producto se vendio por presentacion
+        t["presentaciones"] = (sorted(ps.values(), key=lambda x: -x["qty"])
+                               if any(ps) else [])
     top_productos = sorted(top_map.values(), key=lambda x: x["qty"], reverse=True)[:10]
 
     # Cierre solo aplica a vista de un día exacto. Solo el vigente (reabierta=0):

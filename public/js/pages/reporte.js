@@ -174,17 +174,24 @@ Pages.reporte._load = async function() {
       : topList.map((p, i) => {
           const pct = topList[0].qty > 0 ? Math.round(p.qty / topList[0].qty * 100) : 0;
           const medal = i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : `${i+1}.`;
-          return `<tr>
+          // Desglose por presentacion (media pinta / pinta / rober): se abre tocando la fila
+          const pres = p.presentaciones || [];
+          const desg = pres.length ? `<tr class="top-desglose" id="top-desg-${i}" style="display:none"><td></td><td colspan="3">
+              ${pres.map(x => `<div style="display:flex;justify-content:space-between;font-size:12px;color:var(--text2);padding:2px 0">
+                <span>${x.nombre}</span><span class="font-mono">×${x.qty} · ${UI.money(x.subtotal, sym)}</span></div>`).join('')}
+            </td></tr>` : '';
+          return `<tr ${pres.length ? `style="cursor:pointer" title="Ver por presentación"
+              onclick="const d=document.getElementById('top-desg-${i}');d.style.display=d.style.display==='none'?'':'none'"` : ''}>
             <td style="width:28px;font-size:13px;text-align:center">${medal}</td>
             <td>
-              <div style="font-size:13px;font-weight:600;margin-bottom:3px">${p.nombre}</div>
+              <div style="font-size:13px;font-weight:600;margin-bottom:3px">${p.nombre}${pres.length ? ` <span class="pres-cant">▾ ${pres.length} presentaci${pres.length === 1 ? 'ón' : 'ones'}</span>` : ''}</div>
               <div style="background:var(--bg3);height:4px;border-radius:2px">
                 <div style="width:${pct}%;background:var(--amber);height:4px;border-radius:2px"></div>
               </div>
             </td>
             <td class="font-mono" style="text-align:center;color:var(--text2);white-space:nowrap">×${p.qty}</td>
             <td class="font-mono" style="text-align:right;color:var(--amber);font-weight:700;white-space:nowrap">${UI.money(p.subtotal, sym)}</td>
-          </tr>`;
+          </tr>${desg}`;
         }).join('');
 
     /* ── Historial de cierres ── */
