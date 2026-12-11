@@ -107,7 +107,7 @@ Pages.bar._render = function() {
         <span class="bar-btn-cat" style="background:${p.categoria_color||'#555'}">${p.categoria_nombre||''}</span>
         <span class="bar-btn-name">${p.nombre}</span>
         ${p.descripcion ? `<span class="bar-btn-desc">${p.descripcion}</span>` : ''}
-        <span class="bar-btn-price">${sym}${parseInt(p.precio).toLocaleString('es-AR')}${UI.pres.lista(p).length > 1 ? ` <span class="pres-cant">· ${UI.pres.lista(p).length} tamaños</span>` : ''}</span>
+        <span class="bar-btn-price">${sym}${parseInt(p.precio).toLocaleString('es-AR')}${UI.fmt.lista(p).length > 1 ? ` <span class="pres-cant">· ${UI.fmt.lista(p).length} formatos</span>` : ''}</span>
       </div>`).join('');
 
     productosHtml += separador + btns;
@@ -143,10 +143,10 @@ Pages.bar._imprimir = async function(pid) {
   if (!medio) { UI.toast('No hay formas de pago activas en Configuración.', 'warn'); return; }
   const btn = document.getElementById(`bar-btn-${pid}`);
   if (!btn || btn.dataset.printing) return;
-  // Presentacion: con varias, selector de botones grandes (un toque elige e imprime);
+  // Formato: con varios, selector de botones grandes (un toque elige e imprime);
   // con una o ninguna, directo. El precio lo pone el servidor.
   const prod = Pages.bar._productos.find(p => p.id === pid);
-  const pres = await UI.pres.elegir(prod, App.config().moneda || '$');
+  const pres = await UI.fmt.elegir(prod, App.config().moneda || '$');
   if (pres === undefined) return;                       // cerró el selector
   if (btn.dataset.printing) return;
 
@@ -155,8 +155,8 @@ Pages.bar._imprimir = async function(pid) {
   const orig = btn.querySelector('.bar-btn-name').textContent;
 
   try {
-    await API.post('/api/bar/imprimir', { producto_id: pid, medio_pago: medio, presentacion_id: pres ? pres.id : null });
-    btn.querySelector('.bar-btn-name').textContent = `✓ ${pres && UI.pres.lista(prod).length > 1 ? pres.nombre + ' · ' : ''}${UI.medioNombre(medio)}`;
+    await API.post('/api/bar/imprimir', { producto_id: pid, medio_pago: medio, formato_id: pres ? pres.id : null });
+    btn.querySelector('.bar-btn-name').textContent = `✓ ${pres && UI.fmt.lista(prod).length > 1 ? pres.nombre + ' · ' : ''}${UI.medioNombre(medio)}`;
     setTimeout(() => {
       btn.querySelector('.bar-btn-name').textContent = orig;
       btn.classList.remove('printing');

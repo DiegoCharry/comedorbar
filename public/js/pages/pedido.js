@@ -83,7 +83,7 @@ Pages.pedido = async function(mesaId, ordenId) {
               : `<div class="prod-img-placeholder">🍽️</div>`}
             <div class="prod-info">
               <div class="prod-name">${p.nombre}</div>
-              <div class="prod-price">${UI.pres.etiquetaPrecio(p, sym)}</div>
+              <div class="prod-price">${UI.fmt.etiquetaPrecio(p, sym)}</div>
             </div>
           </button>`).join('');
     }
@@ -216,15 +216,15 @@ Pages.pedido.addItem = async function(ordenId, mesaId, prodId) {
     }
   }
 
-  // Modal de cantidad + notas (+ presentacion si el producto tiene varias: botones
+  // Modal de cantidad + notas (+ formato si el producto tiene varios: botones
   // grandes con la Pinta marcada; con una sola o ninguna no se muestra nada)
   const prod = (Pages.pedido._prods || []).find(p => p.id === prodId);
   const sym  = App.config().moneda || '$';
-  const conSelector = prod && UI.pres.directa(prod) === undefined;
+  const conSelector = prod && UI.fmt.directa(prod) === undefined;
   const ov = UI.modal({
-    title: conSelector ? UI.pres.esc(prod.nombre) : 'Agregar al pedido', size: 'modal-sm',
+    title: conSelector ? UI.fmt.esc(prod.nombre) : 'Agregar al pedido', size: 'modal-sm',
     body: `
-      ${conSelector ? `<div class="form-group"><label>Presentación</label>${UI.pres.botonesHtml(prod, sym, 'add')}</div>` : ''}
+      ${conSelector ? `<div class="form-group"><label>Formato</label>${UI.fmt.botonesHtml(prod, sym, 'add')}</div>` : ''}
       <div class="form-group"><label>Cantidad</label>
         <div style="display:flex;align-items:center;gap:12px">
           <button class="qty-btn" style="width:36px;height:36px;font-size:20px" onclick="document.getElementById('add-qty').value=Math.max(1,+document.getElementById('add-qty').value-1)">−</button>
@@ -242,12 +242,12 @@ Pages.pedido.addItem = async function(ordenId, mesaId, prodId) {
 Pages.pedido._confirmAdd = async function(ordenId, prodId, mesaId) {
   const cantidad = parseInt(document.getElementById('add-qty').value) || 1;
   const notas    = document.getElementById('add-nota').value.trim();
-  // Presentacion: la marcada en el selector, o la unica del producto (null si no tiene).
+  // Formato: el marcado en el selector, o el unico del producto (null si no tiene).
   // El precio lo calcula el servidor.
   const prod = (Pages.pedido._prods || []).find(p => p.id === prodId);
-  const presentacion_id = UI.pres.seleccionada(null, 'add') ?? (UI.pres.directa(prod)?.id ?? null);
+  const formato_id = UI.fmt.seleccionada(null, 'add') ?? (UI.fmt.directa(prod)?.id ?? null);
   try {
-    await API.post(`/api/ordenes/${ordenId}/item`, { producto_id: prodId, cantidad, notas, presentacion_id });
+    await API.post(`/api/ordenes/${ordenId}/item`, { producto_id: prodId, cantidad, notas, formato_id });
     UI.closeAllModals();
     const ord = await API.get(`/api/ordenes/mesa/${mesaId}`);
     Pages.pedido._orden = ord;

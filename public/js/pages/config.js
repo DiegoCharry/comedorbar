@@ -74,11 +74,11 @@ Pages.config = async function() {
       </div>
       </div>
 
-      <!-- ── Precios: redondeo de presentaciones ───────── -->
+      <!-- ── Precios: redondeo de formatos ─────────────── -->
       <div class="card mb-16">
-        ${_secHdr('precios', 'Precios y presentaciones')}
-          <p class="text-sm text-muted" style="margin-bottom:10px">Redondeo de los precios automáticos de presentaciones
-            (media pinta, rober, o con recargo). La de referencia sin recargo y los precios fijos no se redondean.</p>
+        ${_secHdr('precios', 'Precios y formatos')}
+          <p class="text-sm text-muted" style="margin-bottom:10px">Redondeo de los precios automáticos de los formatos
+            (porción, media pinta, rober, o con recargo). El de referencia sin recargo y los precios fijos no se redondean.</p>
           <div style="display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap">
             <div class="form-group" style="margin:0"><label>Redondear al múltiplo de</label>
               <select class="form-control" id="cfg-redondeo" onchange="Pages.config._redondeoPrevia()" style="min-width:120px">
@@ -1114,7 +1114,7 @@ Pages.config._redondeoPrevia = async function() {
   try {
     const r = await API.post('/api/precios/simular', { redondeo: +sel.value, muestra: 4 });
     box.innerHTML = r.muestra.length === 0
-      ? '<p class="text-sm text-muted">Ningún producto vende por presentación todavía.</p>'
+      ? '<p class="text-sm text-muted">Ningún producto vende en formatos todavía.</p>'
       : `<table class="pres-edit" style="max-width:560px"><thead><tr><th>Producto</th><th>Con $${r.redondeo_actual} (actual)</th><th>Con $${r.redondeo}</th></tr></thead><tbody>
          ${r.muestra.map(x => `<tr><td>${Pages.config._esc(x.nombre)} <span class="pres-origen">${Pages.config._esc(x.origen)}</span></td>
            <td class="font-mono">${UI.money(x.antes, sym)}</td>

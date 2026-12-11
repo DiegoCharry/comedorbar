@@ -6,7 +6,6 @@ Pages.productos = async function() {
   hdrAct.innerHTML = `
     <button class="btn btn-ghost btn-sm" onclick="Pages.productos()">${UI.icons.reload}</button>
     <button class="btn btn-ghost btn-sm" onclick="Pages.productos.nuevaCat()">+ Categoría</button>
-    <button class="btn btn-ghost btn-sm" onclick="Pages.productos.catalogoPres()">Presentaciones</button>
     <button class="btn btn-ghost btn-sm" onclick="Pages.productos.subaCategoria()">Suba por categoría %</button>
     <button class="btn btn-primary btn-sm" onclick="Pages.productos.nuevo()">${UI.icons.plus} Producto</button>
   `;
@@ -17,7 +16,9 @@ Pages.productos = async function() {
       API.get('/api/productos/categorias'),
       API.get('/api/productos')
     ]);
+    Pages.productos._cats = cats;
     const sym = App.config().moneda || '$';
+    const esc = UI.fmt.esc;
 
     let html = '';
     for (const cat of cats) {
@@ -27,27 +28,28 @@ Pages.productos = async function() {
           <div class="card-header">
             <div class="flex-center gap-8">
               <span style="width:10px;height:10px;border-radius:50%;background:${cat.color};display:inline-block"></span>
-              <span class="card-title">${cat.nombre}</span>
+              <span class="card-title">${esc(cat.nombre)}</span>
               <span class="text-muted text-sm">(${catProds.length})</span>
+              ${cat.usa_formatos ? '<span class="badge badge-amber" title="Vender en formatos">Formatos</span>' : ''}
             </div>
             <div class="flex gap-8">
-              <button class="btn btn-ghost btn-sm" onclick="Pages.productos.editCat(${cat.id},'${cat.nombre}','${cat.color}',${cat.orden},'${cat.sector||'cocina'}')">${UI.icons.edit}</button>
+              <button class="btn btn-ghost btn-sm" onclick="Pages.productos.editCat(${cat.id})">${UI.icons.edit}</button>
             </div>
           </div>
           ${catProds.length === 0 ? '<p class="text-muted text-sm">Sin productos</p>' : `
           <div class="table-wrap">
             <table>
-              <thead><tr><th>Imagen</th><th>Nombre</th><th>Precio base</th><th>Presentaciones</th><th>Descripción</th><th></th></tr></thead>
+              <thead><tr><th>Imagen</th><th>Nombre</th><th>Precio base</th>${cat.usa_formatos ? '<th>Formatos</th>' : ''}<th>Descripción</th><th></th></tr></thead>
               <tbody>
                 ${catProds.map(p => `
                   <tr>
                     <td><img src="${p.imagen||'/img/no-image.svg'}" style="width:44px;height:44px;object-fit:cover;border-radius:6px;border:1px solid var(--border)" onerror="this.src='/img/no-image.svg'"></td>
                     <td style="font-weight:600">${p.nombre}</td>
                     <td class="font-mono" style="color:var(--amber)">${UI.money(p.precio_base ?? p.precio,sym)}</td>
-                    <td class="text-sm">${(p.presentaciones || []).length
-                      ? p.presentaciones.map(x => `<div style="white-space:nowrap">${UI.pres.esc(x.nombre)} <span class="font-mono">${UI.money(x.precio,sym)}</span>
-                          <span class="pres-origen">${x.origen === 'automatico' ? '' : UI.pres.esc(x.origen_txt)}</span></div>`).join('')
-                      : '<span class="text-muted">—</span>'}</td>
+                    ${cat.usa_formatos ? `<td class="text-sm">${(p.formatos || []).length
+                      ? p.formatos.map(x => `<div style="white-space:nowrap">${esc(x.nombre)} <span class="font-mono">${UI.money(x.precio,sym)}</span>
+                          <span class="pres-origen">${x.origen === 'automatico' ? '' : esc(x.origen_txt)}</span></div>`).join('')
+                      : '<span class="text-muted">— (precio único)</span>'}</td>` : ''}
                     <td class="text-muted text-sm">${p.descripcion||'—'}</td>
                     <td>
                       <div class="flex gap-8">
@@ -69,18 +71,20 @@ Pages.productos = async function() {
 
 Pages.productos._formBody = async function(prod = null) {
   const cats = await API.get('/api/productos/categorias');
+  Pages.productos._cats = cats;
+  Pages.productos._prod = prod;
   return `
     <div class="form-group"><label>Nombre *</label><input class="form-control" id="pf-nombre" value="${prod?.nombre||''}"></div>
     <div class="form-row">
       <div class="form-group"><label>Categoría *</label>
-        <select class="form-control" id="pf-cat">
-          ${cats.map(c => `<option value="${c.id}" ${prod?.categoria_id==c.id?'selected':''}>${c.nombre}</option>`).join('')}
+        <select class="form-control" id="pf-cat" onchange="Pages.productos._fmtCargar()">
+          ${cats.map(c => `<option value="${c.id}" ${prod?.categoria_id==c.id?'selected':''}>${UI.fmt.esc(c.nombre)}</option>`).join('')}
         </select>
       </div>
-      <div class="form-group"><label>Precio base * <span class="pres-origen">(precio de la Pinta / referencia)</span></label><input class="form-control" id="pf-precio" type="number" step="0.01" min="0" value="${prod?.precio_base ?? prod?.precio ?? ''}" oninput="Pages.productos._presCalc()"></div>
+      <div class="form-group"><label id="pf-precio-label">Precio *</label><input class="form-control" id="pf-precio" type="number" step="0.01" min="0" value="${prod?.precio_base ?? prod?.precio ?? ''}" oninput="Pages.productos._fmtCalc()"></div>
     </div>
     <div class="form-group"><label>Descripción</label><input class="form-control" id="pf-desc" value="${prod?.descripcion||''}"></div>
-    ${await Pages.productos._presSeccion(prod)}
+    <div id="pf-formatos"></div>
     <div class="form-group">
       <label>Imagen del producto</label>
       <div style="display:flex;align-items:center;gap:12px">
@@ -109,6 +113,7 @@ Pages.productos.nuevo = async function() {
     footer: `<button class="btn btn-ghost" onclick="UI.closeModal(this)">Cancelar</button>
              <button class="btn btn-primary" onclick="Pages.productos._save(null)">Guardar</button>`
   });
+  Pages.productos._fmtCargar();
 };
 
 Pages.productos.edit = async function(id) {
@@ -121,6 +126,7 @@ Pages.productos.edit = async function(id) {
     footer: `<button class="btn btn-ghost" onclick="UI.closeModal(this)">Cancelar</button>
              <button class="btn btn-primary" onclick="Pages.productos._save(${id})">Guardar</button>`
   });
+  Pages.productos._fmtCargar();
 };
 
 Pages.productos._save = async function(id) {
@@ -139,19 +145,21 @@ Pages.productos._save = async function(id) {
   fd.append('descripcion', descripcion);
   if (imgFile) fd.append('imagen', imgFile);
 
-  const pres = Pages.productos._presLeer();
-  if (pres.error) return UI.toast(pres.error, 'warn');
+  const fm = Pages.productos._fmtLeer();
+  if (fm.error) return UI.toast(fm.error, 'warn');
   try {
     const url = id ? `/api/productos/${id}` : '/api/productos';
     const method = id ? 'PUT' : 'POST';
     const res = await API.upload(url, fd, method);
     const pid = id || res.id;
-    // Presentaciones: se guardan todas las filas (el servidor solo registra lo que cambió)
-    // (las inactivas en el catalogo no se tocan: quedan como estaban para cuando se reactiven)
-    const guardar = pres.lista.filter(x => x._cat).map(({ _cat, ...x }) => x);
-    if (pid && guardar.length) await API.put(`/api/productos/${pid}/presentaciones`, { presentaciones: guardar });
+    // Formatos de la categoria (nueva): se guardan todas las filas; el servidor registra
+    // solo lo que cambio. Los inactivos en la categoria no se tocan.
+    const guardar = fm.lista.filter(x => x._activoFormato).map(({ _activoFormato, ...x }) => x);
+    if (pid && guardar.length) await API.put(`/api/productos/${pid}/formatos`, { formatos: guardar });
     UI.closeAllModals();
-    UI.toast(id ? 'Producto actualizado' : 'Producto creado');
+    if (res.formatos_descartados?.length)
+      UI.toast(`Se descartaron los formatos de la categoría anterior: ${res.formatos_descartados.join(', ')}`, 'warn', 5000);
+    else UI.toast(id ? 'Producto actualizado' : 'Producto creado');
     Pages.productos();
   } catch(e) { UI.toast(e.message,'error'); }
 };
@@ -163,129 +171,96 @@ Pages.productos.del = function(id) {
   });
 };
 
-Pages.productos.nuevaCat = function() {
-  UI.modal({
-    title: 'Nueva Categoría', size: 'modal-sm',
-    body: `
-      <div class="form-group"><label>Nombre</label><input class="form-control" id="cat-nombre" placeholder="Bebidas Frías"></div>
-      <div class="form-row">
-        <div class="form-group"><label>Orden</label><input class="form-control" id="cat-orden" type="number" value="0"></div>
-        <div class="form-group"><label>Color</label><input class="form-control" id="cat-color" type="color" value="#1a3a5c" style="height:40px;padding:4px"></div>
-      </div>
-      <div class="form-group"><label>Sector de comanda</label>
-        <select class="form-control" id="cat-sector">
-          <option value="cocina">Cocina</option>
-          <option value="barra">Barra</option>
-        </select>
-      </div>`,
-    footer: `<button class="btn btn-ghost" onclick="UI.closeModal(this)">Cancelar</button>
-             <button class="btn btn-primary" onclick="Pages.productos._saveCat(null)">Guardar</button>`
-  });
-};
-
-Pages.productos.editCat = function(id, nombre, color, orden, sector) {
-  sector = sector || 'cocina';
-  UI.modal({
-    title: 'Editar Categoría', size: 'modal-sm',
-    body: `
-      <div class="form-group"><label>Nombre</label><input class="form-control" id="cat-nombre" value="${nombre}"></div>
-      <div class="form-row">
-        <div class="form-group"><label>Orden</label><input class="form-control" id="cat-orden" type="number" value="${orden}"></div>
-        <div class="form-group"><label>Color</label><input class="form-control" id="cat-color" type="color" value="${color}" style="height:40px;padding:4px"></div>
-      </div>
-      <div class="form-group"><label>Sector de comanda</label>
-        <select class="form-control" id="cat-sector">
-          <option value="cocina" ${sector==='cocina'?'selected':''}>Cocina</option>
-          <option value="barra" ${sector==='barra'?'selected':''}>Barra</option>
-        </select>
-      </div>`,
-    footer: `<button class="btn btn-ghost" onclick="UI.closeModal(this)">Cancelar</button>
-             <button class="btn btn-primary" onclick="Pages.productos._saveCat(${id})">Guardar</button>`
-  });
-};
-
-Pages.productos._saveCat = async function(id) {
-  const nombre = document.getElementById('cat-nombre').value.trim();
-  const orden  = parseInt(document.getElementById('cat-orden').value) || 0;
-  const color  = document.getElementById('cat-color').value;
-  const sector = document.getElementById('cat-sector').value;
-  if (!nombre) return UI.toast('Nombre requerido','warn');
+/* ── Formatos del producto (admin/owner) ──────────────────────────────────────
+   Solo si la categoria vende en formatos, y solo los de esa categoria. Una fila por
+   formato: casilla "se vende", recargo % y precio fijo opcionales, y el precio
+   resultante EN VIVO calculado por el servidor (POST /api/precios/simular). */
+Pages.productos._fmt = [];          // filas del formulario abierto
+Pages.productos._fmtCargar = async function() {
+  const box = document.getElementById('pf-formatos');
+  if (!box) return;
+  const prod = Pages.productos._prod;
+  const cid  = +document.getElementById('pf-cat').value;
+  const cat  = (Pages.productos._cats || []).find(c => c.id === cid);
+  const esc  = UI.fmt.esc;
+  let filas = [], ref = null, usa = false;
   try {
-    if (id) await API.put(`/api/productos/categorias/${id}`, { nombre, orden, color, activa: 1, sector });
-    else    await API.post('/api/productos/categorias', { nombre, orden, color, sector });
-    UI.closeAllModals();
-    UI.toast(id ? 'Categoría actualizada' : 'Categoría creada');
-    Pages.productos();
-  } catch(e) { UI.toast(e.message,'error'); }
-};
-
-/* ── Presentaciones del producto (admin/owner) ───────────────────────────────
-   Una fila por presentacion del catalogo: casilla "se vende", recargo % y precio fijo
-   opcionales, y el precio resultante EN VIVO calculado por el servidor
-   (POST /api/precios/simular, la misma funcion que al vender). */
-Pages.productos._pres = [];        // filas del formulario abierto
-Pages.productos._presSeccion = async function(prod) {
-  let filas;
-  try {
-    if (prod) filas = (await API.get(`/api/productos/${prod.id}/presentaciones`)).presentaciones;
-    else filas = (await API.get('/api/presentaciones')).filter(x => x.activo)
-                   .map(x => ({ presentacion_id: x.id, nombre: x.nombre, factor: x.factor, activo: false,
-                                activo_catalogo: 1, recargo_pct: null, precio_fijo: null }));
-  } catch (e) { return `<p class="text-red text-sm">Presentaciones: ${UI.pres.esc(e.message)}</p>`; }
-  Pages.productos._pres = filas;
-  if (!filas.length) return '';
+    if (prod && prod.categoria_id === cid) {
+      const r = await API.get(`/api/productos/${prod.id}/formatos`);
+      filas = r.formatos; ref = r.referencia; usa = r.usa_formatos;
+    } else {
+      const r = await API.get(`/api/productos/categorias/${cid}/formatos`);
+      usa = r.usa_formatos; ref = r.referencia;
+      filas = usa ? r.formatos.filter(f => f.activo).map(f => ({
+        formato_id: f.id, nombre: f.nombre, valor: f.valor, valor_decimal: f.valor_decimal,
+        es_referencia: f.es_referencia, activo_formato: true, activo: false, recargo_pct: null, precio_fijo: null })) : [];
+    }
+  } catch (e) { box.innerHTML = `<p class="text-red text-sm">Formatos: ${esc(e.message)}</p>`; return; }
+  // Cambio de categoria de un producto con formatos: se descartan (aviso)
+  const teniaFormatos = prod && prod.categoria_id !== cid && (prod.formatos || []).length;
+  const anterior = prod && (Pages.productos._cats || []).find(c => c.id === prod.categoria_id);
+  const aviso = teniaFormatos
+    ? `<p class="pres-aviso" id="pf-aviso-cat" style="font-size:13px">⚠ Al cambiar de categoría se descartan los formatos de ${esc(anterior?.nombre || 'la categoría anterior')}
+         (${prod.formatos.map(f => esc(f.nombre)).join(', ')}). Las ventas pasadas no cambian.</p>` : '';
+  document.getElementById('pf-precio-label').innerHTML = usa && ref
+    ? `Precio base * <span class="pres-origen">(precio de ${esc(ref)})</span>` : 'Precio *';
+  Pages.productos._fmt = filas;
+  if (!usa || !filas.length) {
+    box.innerHTML = aviso + (usa ? `<p class="text-sm text-muted">${esc(cat?.nombre || '')} vende en formatos pero no tiene ninguno activo.</p>` : '');
+    return;
+  }
   const v = x => x == null ? '' : x;
-  setTimeout(() => Pages.productos._presCalc(), 0);
-  return `
+  box.innerHTML = aviso + `
     <div class="form-group" id="pf-pres">
-      <label>Presentaciones <span class="pres-origen">— sin ninguna marcada, se vende como hasta ahora (un solo precio)</span></label>
+      <label>Formatos <span class="pres-origen">— de ${esc(cat?.nombre || '')}; sin ninguno marcado se vende como hasta ahora (un solo precio)</span></label>
       <table class="pres-edit">
-        <thead><tr><th>Se vende</th><th>Presentación</th><th>Recargo %</th><th>Precio fijo</th><th>Precio de venta</th><th></th></tr></thead>
+        <thead><tr><th>Se vende</th><th>Formato</th><th>Recargo %</th><th>Precio fijo</th><th>Precio de venta</th><th></th></tr></thead>
         <tbody>
           ${filas.map((f, i) => `
           <tr id="pfp-row-${i}" class="${f.activo ? '' : 'off'}">
-            <td><input type="checkbox" id="pfp-act-${i}" ${f.activo ? 'checked' : ''} ${f.activo_catalogo ? '' : 'disabled'}
-                 onchange="Pages.productos._presCalc()"></td>
-            <td><b>${UI.pres.esc(f.nombre)}</b> <span class="pres-origen">× ${f.factor}${f.activo_catalogo ? '' : ' · inactiva en el catálogo'}</span></td>
+            <td><input type="checkbox" id="pfp-act-${i}" ${f.activo ? 'checked' : ''} ${f.activo_formato ? '' : 'disabled'}
+                 onchange="Pages.productos._fmtCalc()"></td>
+            <td><b>${esc(f.nombre)}</b> <span class="pres-origen">${esc(f.valor)}${f.es_referencia ? ' · referencia' : ''}${f.activo_formato ? '' : ' · inactivo en la categoría'}</span></td>
             <td><input class="form-control" id="pfp-rec-${i}" type="number" step="0.1" min="-100" max="500" placeholder="—"
-                 value="${v(f.recargo_pct)}" oninput="Pages.productos._presCalc()"></td>
+                 value="${v(f.recargo_pct)}" oninput="Pages.productos._fmtCalc()"></td>
             <td><input class="form-control" id="pfp-fijo-${i}" type="number" step="0.01" min="0" placeholder="automático"
-                 value="${v(f.precio_fijo)}" oninput="Pages.productos._presCalc()"></td>
+                 value="${v(f.precio_fijo)}" oninput="Pages.productos._fmtCalc()"></td>
             <td><div class="font-mono" id="pfp-precio-${i}" style="font-weight:700;color:var(--amber)">…</div>
                 <div class="pres-origen" id="pfp-origen-${i}"></div>
                 <div class="pres-aviso" id="pfp-aviso-${i}"></div></td>
             <td><button type="button" class="btn btn-ghost btn-sm" id="pfp-auto-${i}" title="Borra el precio fijo"
-                 onclick="document.getElementById('pfp-fijo-${i}').value='';Pages.productos._presCalc()">Volver a automático</button></td>
+                 onclick="document.getElementById('pfp-fijo-${i}').value='';Pages.productos._fmtCalc()">Volver a automático</button></td>
           </tr>`).join('')}
         </tbody>
       </table>
     </div>`;
+  Pages.productos._fmtCalc();
 };
 
-/* Lee las filas del formulario. {lista:[{presentacion_id, activo, recargo_pct, precio_fijo}]} o {error}. */
-Pages.productos._presLeer = function() {
+/* Lee las filas. {lista:[{formato_id, activo, recargo_pct, precio_fijo, _activoFormato}]} o {error}. */
+Pages.productos._fmtLeer = function() {
   const lista = [];
-  for (let i = 0; i < Pages.productos._pres.length; i++) {
-    const f = Pages.productos._pres[i];
+  for (let i = 0; i < Pages.productos._fmt.length; i++) {
+    const f = Pages.productos._fmt[i];
     const act = document.getElementById(`pfp-act-${i}`);
     if (!act) continue;
     const rec  = document.getElementById(`pfp-rec-${i}`).value.trim();
     const fijo = document.getElementById(`pfp-fijo-${i}`).value.trim();
     if (rec !== '' && (isNaN(+rec) || +rec < -100 || +rec > 500)) return { error: `${f.nombre}: el recargo tiene que estar entre -100 y 500`, lista };
     if (fijo !== '' && (isNaN(+fijo) || +fijo < 0)) return { error: `${f.nombre}: el precio fijo no puede ser negativo`, lista };
-    lista.push({ presentacion_id: f.presentacion_id, activo: act.checked ? 1 : 0, _cat: !!f.activo_catalogo,
+    lista.push({ formato_id: f.formato_id, activo: act.checked ? 1 : 0, _activoFormato: !!f.activo_formato,
                  recargo_pct: rec === '' ? null : +rec, precio_fijo: fijo === '' ? null : +fijo });
   }
   return { lista };
 };
 
-Pages.productos._presTimer = null;
-Pages.productos._presCalc = function() {
-  clearTimeout(Pages.productos._presTimer);
-  Pages.productos._presTimer = setTimeout(Pages.productos._presCalcYa, 200);
+Pages.productos._fmtTimer = null;
+Pages.productos._fmtCalc = function() {
+  clearTimeout(Pages.productos._fmtTimer);
+  Pages.productos._fmtTimer = setTimeout(Pages.productos._fmtCalcYa, 200);
 };
-Pages.productos._presCalcYa = async function() {
-  const { lista, error } = Pages.productos._presLeer();
+Pages.productos._fmtCalcYa = async function() {
+  const { lista, error } = Pages.productos._fmtLeer();
   if (!lista.length) return;
   const sym  = App.config().moneda || '$';
   const base = parseFloat(document.getElementById('pf-precio')?.value) || 0;
@@ -295,9 +270,9 @@ Pages.productos._presCalcYa = async function() {
   });
   if (error) return;
   let res;
-  try { res = await API.post('/api/precios/simular', { precio_base: base, presentaciones: lista }); }
+  try { res = await API.post('/api/precios/simular', { precio_base: base, formatos: lista.map(({ _activoFormato, ...x }) => x) }); }
   catch (e) { return; }
-  res.presentaciones.forEach((r, i) => {
+  res.formatos.forEach((r, i) => {
     const el = id => document.getElementById(`${id}-${i}`);
     if (!el('pfp-precio')) return;
     el('pfp-precio').textContent = UI.money(r.precio, sym);
@@ -308,82 +283,224 @@ Pages.productos._presCalcYa = async function() {
   });
 };
 
-/* ── Catálogo de presentaciones ─────────────────────────────────────────────── */
-Pages.productos.catalogoPres = async function() {
-  let lista;
-  try { lista = await API.get('/api/presentaciones'); } catch (e) { return UI.toast(e.message, 'error'); }
-  Pages.productos._catPres = lista;
-  const unos = lista.filter(x => x.activo && +x.factor === 1);
-  const ov = UI.modal({
-    title: 'Presentaciones', size: 'modal-lg',
-    body: `
-      <p class="text-sm text-muted" style="margin-bottom:10px">El factor multiplica el precio base del producto
-        (factor 1 = presentación de referencia). Cada producto elige cuáles vende en su ficha.</p>
-      ${unos.length > 1 ? `<p class="pres-aviso" id="cp-aviso-f1" style="font-size:13px;margin-bottom:8px">⚠ Hay ${unos.length} presentaciones activas con factor 1
-        (${unos.map(x => UI.pres.esc(x.nombre)).join(', ')}): la de referencia es la primera por orden.</p>` : ''}
-      <table class="pres-edit">
-        <thead><tr><th>Nombre</th><th>Factor</th><th>Orden</th><th>Activa</th><th>Productos</th><th></th></tr></thead>
-        <tbody>
-          ${lista.map(x => `
-          <tr>
-            <td><input class="form-control" id="cp-nom-${x.id}" value="${UI.pres.esc(x.nombre)}" maxlength="40"></td>
-            <td><input class="form-control" id="cp-fac-${x.id}" type="number" step="0.01" min="0.01" value="${x.factor}"></td>
-            <td><input class="form-control" id="cp-ord-${x.id}" type="number" value="${x.orden}" style="max-width:70px"></td>
-            <td><input type="checkbox" id="cp-act-${x.id}" ${x.activo ? 'checked' : ''}></td>
-            <td class="text-sm">${x.n_productos ?? 0}</td>
-            <td style="white-space:nowrap">
-              <button class="btn btn-primary btn-sm" onclick="Pages.productos._guardarPres(${x.id})">Guardar</button>
-              <button class="btn btn-ghost btn-sm text-red" onclick="Pages.productos._borrarPres(${x.id})">${UI.icons.trash}</button>
-            </td>
-          </tr>`).join('')}
-          <tr>
-            <td><input class="form-control" id="cp-nom-new" placeholder="Nueva (ej: Jarra)" maxlength="40"></td>
-            <td><input class="form-control" id="cp-fac-new" type="number" step="0.01" min="0.01" placeholder="2"></td>
-            <td><input class="form-control" id="cp-ord-new" type="number" value="${lista.length + 1}" style="max-width:70px"></td>
-            <td></td><td></td>
-            <td><button class="btn btn-primary btn-sm" onclick="Pages.productos._guardarPres(null)">${UI.icons.plus} Agregar</button></td>
-          </tr>
-        </tbody>
-      </table>`,
-    footer: `<button class="btn btn-ghost" onclick="UI.closeModal(this)">Cerrar</button>`
-  });
-  return ov;
+/* ── Categoría: datos + "Vender en formatos" + lista de formatos ──────────────── */
+Pages.productos.nuevaCat = () => Pages.productos.catModal(null);
+Pages.productos.editCat  = async function(id) {
+  const cats = Pages.productos._cats || await API.get('/api/productos/categorias');
+  Pages.productos.catModal(cats.find(c => c.id === id) || null);
 };
 
-Pages.productos._guardarPres = async function(id) {
-  const k = id ?? 'new';
-  const nombre = document.getElementById(`cp-nom-${k}`).value.trim();
-  const factor = parseFloat(document.getElementById(`cp-fac-${k}`).value);
-  const orden  = parseInt(document.getElementById(`cp-ord-${k}`).value) || 0;
-  const activo = id ? (document.getElementById(`cp-act-${k}`).checked ? 1 : 0) : 1;
-  if (!nombre) return UI.toast('Nombre requerido', 'warn');
-  if (!(factor > 0)) return UI.toast('El factor tiene que ser mayor que 0', 'warn');
-  const guardar = async () => {
-    try {
-      if (id) await API.put(`/api/presentaciones/${id}`, { nombre, factor, orden, activo });
-      else    await API.post('/api/presentaciones', { nombre, factor, orden, activo });
-      UI.toast('Presentación guardada');
-      UI.closeAllModals();
-      Pages.productos();                       // la lista muestra los precios nuevos
-      await Pages.productos.catalogoPres();
-    } catch (e) { UI.toast(e.message, 'error'); }
-  };
-  const old = (Pages.productos._catPres || []).find(x => x.id === id);
-  if (old && +old.factor !== factor) {
-    // Cambiar el factor cambia el precio automatico de todos los productos que la venden
-    const n = old.n_productos || 0;
-    return UI.confirm(`Cambiar el factor de <b>${UI.pres.esc(old.nombre)}</b> de ${old.factor} a ${factor} cambia el precio
-      automático en <b>${n} producto${n === 1 ? '' : 's'}</b> (los precios fijos no cambian). ¿Seguir?`, guardar);
+/* "Equivale a": 1/8, 8/8, 1/3 (fraccion tal cual) o decimal con coma o punto, hasta 4
+   cifras (pasa a fraccion exacta). Devuelve {num, den, dec} o null si es invalido. */
+Pages.productos._parseValor = function(txt) {
+  const s = String(txt ?? '').replace(/\s/g, '');
+  let m = /^(\d{1,6})\/(\d{1,6})$/.exec(s);
+  if (m) { const n = +m[1], d = +m[2]; return n > 0 && d > 0 ? { num: n, den: d, dec: n / d } : null; }
+  m = /^(\d{1,6})(?:[.,](\d{1,4}))?$/.exec(s);
+  if (m) { const v = parseFloat(m[1] + '.' + (m[2] || '0')); return v > 0 ? { dec: v } : null; }
+  return null;
+};
+Pages.productos._fmtDec = function(v) {
+  const r = Math.round(v * 10000) / 10000;
+  return (Math.abs(r - v) > 1e-12 ? '≈ ' : '= ') + r.toLocaleString('es-AR', { maximumFractionDigits: 4 });
+};
+
+Pages.productos.catModal = async function(cat) {
+  const esc = UI.fmt.esc;
+  let info = { usa_formatos: false, formatos: [] };
+  if (cat) {
+    try { info = await API.get(`/api/productos/categorias/${cat.id}/formatos`); }
+    catch (e) { return UI.toast(e.message, 'error'); }
   }
-  guardar();
+  Pages.productos._catEdit = { cat, info, filas: info.formatos.map(f => ({ ...f })) };
+  const sector = cat?.sector || 'cocina';
+  const otras = (Pages.productos._cats || []).filter(c => !cat || c.id !== cat.id);
+  UI.modal({
+    title: cat ? 'Editar Categoría' : 'Nueva Categoría', size: 'modal-lg',
+    body: `
+      <div class="form-row">
+        <div class="form-group"><label>Nombre</label><input class="form-control" id="cat-nombre" value="${esc(cat?.nombre || '')}" placeholder="Pizzas"></div>
+        <div class="form-group"><label>Sector de comanda</label>
+          <select class="form-control" id="cat-sector">
+            <option value="cocina" ${sector === 'cocina' ? 'selected' : ''}>Cocina</option>
+            <option value="barra" ${sector === 'barra' ? 'selected' : ''}>Barra</option>
+          </select></div>
+      </div>
+      <div class="form-row">
+        <div class="form-group"><label>Orden</label><input class="form-control" id="cat-orden" type="number" value="${cat?.orden ?? 0}"></div>
+        <div class="form-group"><label>Color</label><input class="form-control" id="cat-color" type="color" value="${cat?.color || '#1a3a5c'}" style="height:40px;padding:4px"></div>
+      </div>
+      <label class="cfg-toggle" style="gap:10px;margin:6px 0 10px">
+        <input type="checkbox" id="cat-usa-formatos" ${info.usa_formatos ? 'checked' : ''} onchange="Pages.productos._catRender()">
+        <span class="cfg-toggle-track"></span>
+        <span><b>Vender en formatos</b> <span class="pres-origen">— porción / media / completa, media pinta / pinta…</span></span>
+      </label>
+      <div id="cat-formatos"></div>
+      <div class="form-group" id="cat-copiar" style="margin-top:8px">
+        <label>Copiar formatos de otra categoría</label>
+        <select class="form-control" style="max-width:320px" onchange="Pages.productos._catCopiar(this)">
+          <option value="">Elegí una categoría…</option>
+          ${otras.map(c => `<option value="${c.id}">${esc(c.nombre)}${c.usa_formatos ? ' (con formatos)' : ''}</option>`).join('')}
+        </select>
+      </div>`,
+    footer: `<button class="btn btn-ghost" onclick="UI.closeModal(this)">Cancelar</button>
+             <button class="btn btn-primary" onclick="Pages.productos._saveCat()">Guardar</button>`
+  });
+  Pages.productos._catRender();
 };
 
-Pages.productos._borrarPres = function(id) {
-  const x = (Pages.productos._catPres || []).find(p => p.id === id);
-  UI.confirm(`¿Borrar la presentación <b>${UI.pres.esc(x?.nombre)}</b>? Si ya se usó en productos o ventas no se puede: desactivala.`, async () => {
-    try { await API.del(`/api/presentaciones/${id}`); UI.toast('Presentación borrada'); UI.closeAllModals(); Pages.productos.catalogoPres(); }
-    catch (e) { UI.toast(e.message, 'error'); }
+/* Lee lo que haya escrito en la tabla antes de re-renderizar (no perder cambios). */
+Pages.productos._catLeerFilas = function() {
+  const ce = Pages.productos._catEdit;
+  ce.filas.forEach((f, i) => {
+    const el = id => document.getElementById(`${id}-${i}`);
+    if (!el('cf-nom')) return;
+    f.nombre = el('cf-nom').value; f.valor = el('cf-val').value; f.orden = el('cf-ord').value;
+    f.activo = el('cf-act').checked; f.es_referencia = el('cf-ref').checked;
   });
+};
+
+Pages.productos._catRender = function() {
+  const ce = Pages.productos._catEdit;
+  const box = document.getElementById('cat-formatos');
+  if (!box) return;
+  const on = document.getElementById('cat-usa-formatos').checked;
+  document.getElementById('cat-copiar').style.display = on ? '' : 'none';
+  if (!on) {
+    const n = (ce.info.formatos || []).reduce((s, f) => Math.max(s, f.n_productos || 0), 0);
+    box.innerHTML = ce.info.usa_formatos && n
+      ? `<p class="pres-aviso" style="font-size:13px">⚠ Hay productos de esta categoría configurados con formatos: al guardar te vamos a pedir confirmación.
+           Se van a vender a su precio base, como antes; las ventas pasadas no cambian.</p>` : '';
+    return;
+  }
+  const esc = UI.fmt.esc;
+  const rapidos = ['1/2', '1/4', '1/8', '2', '4'];
+  box.innerHTML = `
+    <p class="pres-origen" style="margin-bottom:6px">Un formato es la <b>referencia</b> (vale 1): el precio base del producto es su precio.
+      Los demás se calculan con su valor: precio base × valor.</p>
+    <table class="pres-edit" id="cat-fmt-tabla">
+      <thead><tr><th>Nombre</th><th>Equivale a</th><th>Orden</th><th>Activo</th><th>Referencia</th><th></th></tr></thead>
+      <tbody>
+        ${ce.filas.map((f, i) => {
+          const usado = f.usado_en_ventas || f.n_productos > 0;
+          return `
+        <tr>
+          <td><input class="form-control" id="cf-nom-${i}" value="${esc(f.nombre || '')}" maxlength="40" placeholder="Porción"></td>
+          <td style="min-width:230px">
+            <div style="display:flex;align-items:center;gap:8px">
+              <input class="form-control" id="cf-val-${i}" value="${esc(f.valor ?? '')}" placeholder="1/8" style="max-width:90px"
+                oninput="Pages.productos._catValor(${i})">
+              <span class="pres-origen" id="cf-dec-${i}"></span>
+            </div>
+            <div style="display:flex;gap:4px;margin-top:4px;flex-wrap:wrap">
+              ${rapidos.map(r => `<button type="button" class="btn btn-ghost btn-sm" style="padding:2px 8px"
+                 onclick="document.getElementById('cf-val-${i}').value='${r}';Pages.productos._catValor(${i})">${r}</button>`).join('')}
+            </div>
+          </td>
+          <td><input class="form-control" id="cf-ord-${i}" type="number" value="${f.orden ?? i + 1}" style="max-width:64px"></td>
+          <td><input type="checkbox" id="cf-act-${i}" ${f.activo !== false ? 'checked' : ''}></td>
+          <td><input type="radio" name="cf-ref" id="cf-ref-${i}" ${f.es_referencia ? 'checked' : ''}
+               onchange="const v=document.getElementById('cf-val-${i}'); if(!v.value) { v.value='1'; Pages.productos._catValor(${i}); }"></td>
+          <td style="white-space:nowrap">
+            ${f.n_productos ? `<span class="pres-origen" title="Productos que lo venden">${f.n_productos} prod.</span>` : ''}
+            ${usado ? `<span class="pres-origen" title="Ya se usó: desactivalo en lugar de borrarlo">en uso</span>`
+                    : `<button type="button" class="btn btn-ghost btn-sm text-red" onclick="Pages.productos._catQuitar(${i})">${UI.icons.trash}</button>`}
+          </td>
+        </tr>`; }).join('')}
+      </tbody>
+    </table>
+    <p class="pres-origen" style="margin-top:4px">Escribí 1/3 para un tercio exacto; los decimales admiten hasta 4 cifras.</p>
+    <button type="button" class="btn btn-ghost btn-sm" style="margin-top:6px" onclick="Pages.productos._catAgregar()">${UI.icons.plus} Agregar formato</button>
+    <p class="text-red text-sm" id="cat-fmt-error" style="margin-top:6px"></p>`;
+  ce.filas.forEach((_, i) => Pages.productos._catValor(i));
+};
+
+Pages.productos._catValor = function(i) {
+  const inp = document.getElementById(`cf-val-${i}`), out = document.getElementById(`cf-dec-${i}`);
+  if (!inp || !out) return;
+  const p = Pages.productos._parseValor(inp.value);
+  inp.style.borderColor = inp.value && !p ? 'var(--red)' : '';
+  out.textContent = !inp.value ? '' : p ? Pages.productos._fmtDec(p.dec) : 'inválido';
+  out.style.color = inp.value && !p ? 'var(--red)' : '';
+};
+
+Pages.productos._catAgregar = function() {
+  Pages.productos._catLeerFilas();
+  const ce = Pages.productos._catEdit;
+  ce.filas.push({ id: null, nombre: '', valor: ce.filas.length ? '' : '1', orden: ce.filas.length + 1,
+                  activo: true, es_referencia: !ce.filas.some(f => f.es_referencia) });
+  Pages.productos._catRender();
+  document.getElementById(`cf-nom-${ce.filas.length - 1}`)?.focus();
+};
+
+Pages.productos._catQuitar = function(i) {
+  Pages.productos._catLeerFilas();
+  Pages.productos._catEdit.filas.splice(i, 1);
+  Pages.productos._catRender();
+};
+
+Pages.productos._catCopiar = async function(sel) {
+  const cid = sel.value; sel.value = '';
+  if (!cid) return;
+  Pages.productos._catLeerFilas();
+  const ce = Pages.productos._catEdit;
+  try {
+    const r = await API.get(`/api/productos/categorias/${cid}/formatos`);
+    const ya = new Set(ce.filas.map(f => String(f.nombre || '').trim().toLowerCase()));
+    const hayRef = ce.filas.some(f => f.es_referencia);
+    let n = 0;
+    r.formatos.forEach(f => {
+      if (ya.has(f.nombre.toLowerCase())) return;
+      ce.filas.push({ id: null, nombre: f.nombre, valor: f.valor, orden: f.orden, activo: f.activo,
+                      es_referencia: !hayRef && f.es_referencia });
+      n++;
+    });
+    Pages.productos._catRender();
+    UI.toast(n ? `Se copiaron ${n} formato${n === 1 ? '' : 's'} de ${r.categoria}` : `${r.categoria} no tiene formatos nuevos para copiar`, n ? 'ok' : 'warn');
+  } catch (e) { UI.toast(e.message, 'error'); }
+};
+
+Pages.productos._saveCat = async function(confirmar = false) {
+  const ce = Pages.productos._catEdit;
+  const nombre = document.getElementById('cat-nombre').value.trim();
+  const orden  = parseInt(document.getElementById('cat-orden').value) || 0;
+  const color  = document.getElementById('cat-color').value;
+  const sector = document.getElementById('cat-sector').value;
+  const usa    = document.getElementById('cat-usa-formatos').checked;
+  if (!nombre) return UI.toast('Nombre requerido','warn');
+  Pages.productos._catLeerFilas();
+  const errEl = document.getElementById('cat-fmt-error');
+  if (usa) {
+    // Validacion en pantalla (el servidor valida igual)
+    for (const f of ce.filas) {
+      if (!String(f.nombre || '').trim()) return errEl && (errEl.textContent = 'Cada formato necesita un nombre');
+      if (!Pages.productos._parseValor(f.valor)) return errEl && (errEl.textContent = `${f.nombre}: el valor «${f.valor || 'vacío'}» no es válido (fracción como 1/3 o número mayor que 0)`);
+    }
+    if (!ce.filas.length) return errEl && (errEl.textContent = 'Agregá al menos el formato de referencia');
+    if (ce.filas.filter(f => f.es_referencia).length !== 1) return errEl && (errEl.textContent = 'Marcá un formato de referencia');
+  }
+  const formatos = ce.filas.map(f => ({ id: f.id || null, nombre: String(f.nombre).trim(), valor: f.valor,
+                                        orden: parseInt(f.orden) || 0, activo: !!f.activo, es_referencia: !!f.es_referencia }));
+  try {
+    let id = ce.cat?.id;
+    if (!confirmar) {
+      if (id) await API.put(`/api/productos/categorias/${id}`, { nombre, orden, color, activa: 1, sector });
+      else  { id = (await API.post('/api/productos/categorias', { nombre, orden, color, sector })).id; ce.cat = { id, nombre }; }
+    }
+    // Sin formatos y sin "Vender en formatos" no hace falta tocar nada mas
+    if (usa || ce.info.usa_formatos || formatos.length) {
+      await API.put(`/api/productos/categorias/${id}/formatos`, { usa_formatos: usa, formatos: usa ? formatos : formatos.filter(f => f.id), confirmar });
+    }
+    UI.closeAllModals();
+    UI.toast(ce.info.categoria_id ? 'Categoría actualizada' : 'Categoría creada');
+    Pages.productos();
+  } catch (e) {
+    if (e.status === 409 && e.data?.requiere === 'confirmar') {
+      return UI.confirm(e.data.avisos.map(a => UI.fmt.esc(a)).join('<br><br>') + '<br><br>¿Guardar igual?', () => Pages.productos._saveCat(true));
+    }
+    if (errEl) errEl.textContent = e.message;
+    UI.toast(e.message, 'error');
+  }
 };
 
 /* ── Suba masiva por categoría: SOLO el precio base ─────────────────────────── */
@@ -396,7 +513,7 @@ Pages.productos.subaCategoria = async function() {
         (redondeado según Configuración). Los precios fijos y los recargos no cambian.</p>
       <div class="form-row">
         <div class="form-group"><label>Categoría</label>
-          <select class="form-control" id="sc-cat">${cats.map(c => `<option value="${c.id}">${UI.pres.esc(c.nombre)}</option>`).join('')}</select></div>
+          <select class="form-control" id="sc-cat">${cats.map(c => `<option value="${c.id}">${UI.fmt.esc(c.nombre)}</option>`).join('')}</select></div>
         <div class="form-group"><label>Porcentaje (ej: 10 o -5)</label>
           <input class="form-control" id="sc-pct" type="number" step="0.1" placeholder="10"></div>
       </div>
@@ -420,9 +537,9 @@ Pages.productos._subaPrevia = async function() {
     const r = await API.post(`/api/productos/categorias/${cid}/subir-precio`, { pct });
     document.getElementById('sc-previa').innerHTML = r.productos.length === 0 ? '<p class="text-muted">Sin productos activos</p>' : `
       <table class="pres-edit"><thead><tr><th>Producto</th><th>Base antes</th><th>Base después</th><th>Fijos (no cambian)</th></tr></thead><tbody>
-      ${r.productos.map(p => `<tr><td>${UI.pres.esc(p.nombre)}</td><td class="font-mono">${UI.money(p.antes, sym)}</td>
+      ${r.productos.map(p => `<tr><td>${UI.fmt.esc(p.nombre)}</td><td class="font-mono">${UI.money(p.antes, sym)}</td>
         <td class="font-mono" style="color:var(--amber)">${UI.money(p.despues, sym)}</td>
-        <td class="pres-origen">${p.fijos_sin_cambio.map(UI.pres.esc).join(', ') || '—'}</td></tr>`).join('')}
+        <td class="pres-origen">${p.fijos_sin_cambio.map(UI.fmt.esc).join(', ') || '—'}</td></tr>`).join('')}
       </tbody></table>
       <p class="pres-origen" style="margin-top:6px">${r.categoria}: ${r.pct > 0 ? '+' : ''}${r.pct}% · redondeo a ${r.redondeo}</p>`;
     document.getElementById('sc-ok').disabled = !r.productos.length;
@@ -432,7 +549,7 @@ Pages.productos._subaPrevia = async function() {
 Pages.productos._subaConfirmar = function() {
   const { cid, pct } = Pages.productos._subaDatos();
   const cat = document.getElementById('sc-cat').selectedOptions[0]?.textContent;
-  UI.confirm(`¿Aplicar ${pct > 0 ? '+' : ''}${pct}% al precio base de <b>${UI.pres.esc(cat)}</b>? Queda en el registro.`, async () => {
+  UI.confirm(`¿Aplicar ${pct > 0 ? '+' : ''}${pct}% al precio base de <b>${UI.fmt.esc(cat)}</b>? Queda en el registro.`, async () => {
     try {
       const r = await API.post(`/api/productos/categorias/${cid}/subir-precio`, { pct, confirmar: true });
       UI.closeAllModals(); UI.toast(`Precio base actualizado en ${r.cambiados} producto${r.cambiados === 1 ? '' : 's'}`);
