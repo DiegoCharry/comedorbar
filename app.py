@@ -617,6 +617,156 @@ def _migrar_presentaciones(db):
                (str(REDONDEO_DEFAULT),))
     db.commit()
 
+# ── Calculo del precio de venta ──────────────────────────────────────────────
+# UNICA fuente del precio: mesas, delivery, barra, carta y la vista previa de edicion
+# llaman a _precio_venta() / _calc_precio(). El cliente nunca manda el precio de un
+# producto. Precedencia (el primero que exista):
+#   1. precio_fijo de esa presentacion en ese producto -> tal cual, SIN redondeo.
+#   2. recargo_pct del producto para esa presentacion.
+#   3. sin recargo.
+# 2 y 3: precio_base x factor x (1 + recargo/100), con Decimal (no floats) y redondeo
+# half-up al multiplo de redondeo_precios UNA sola vez al final. Si el factor es 1 y no
+# hay recargo (o es 0) NO se redondea: se vende al precio_base exacto, como antes.
+from decimal import Decimal as _Dec, ROUND_HALF_UP as _HALF_UP
+
+class PrecioError(ValueError):
+    """Pedido de precio invalido (presentacion inexistente/inactiva, etc.): 400."""
+
+def _dec(x):
+    return _Dec(str(x))
+
+def _redondear(valor, multiplo):
+    """Al multiplo mas cercano, half-up (2325 a 50 -> 2350; 2275 -> 2300)."""
+    m = _Dec(int(multiplo))
+    return (_dec(valor) / m).quantize(_Dec(1), rounding=_HALF_UP) * m
+
+def _num(v):
+    """Decimal -> int si es entero, si no float (para JSON y REAL de sqlite)."""
+    v = _dec(v)
+    return int(v) if v == v.to_integral_value() else float(v)
+
+def _redondeo_actual():
+    try:
+        r = int(qone("SELECT valor FROM config WHERE clave='redondeo_precios'")[0])
+    except Exception:
+        return REDONDEO_DEFAULT
+    return r if r in REDONDEOS_PERMITIDOS else REDONDEO_DEFAULT
+
+def _calc_precio(precio_base, factor, recargo_pct=None, precio_fijo=None, redondeo=None):
+    """Funcion pura. Devuelve {precio, origen, origen_txt, automatico, redondeado}.
+    origen: fijo | recargo_producto | automatico. 'automatico' es el precio que tendria
+    sin precio fijo (para el aviso de la pantalla de edicion)."""
+    redondeo = redondeo or REDONDEO_DEFAULT
+    base, fac = _dec(precio_base or 0), _dec(factor)
+    rec = _dec(recargo_pct) if recargo_pct not in (None, "") else None
+    if rec is not None and rec == 0:
+        rec = None                               # recargo 0 = sin recargo
+    crudo = base * fac * ((_Dec(100) + rec) / _Dec(100) if rec is not None else _Dec(1))
+    redondea = fac != 1 or rec is not None
+    auto = _redondear(crudo, redondeo) if redondea else crudo
+    if auto < 0:
+        auto = _Dec(0)
+    if precio_fijo not in (None, ""):
+        return {"precio": _num(precio_fijo), "origen": "fijo", "origen_txt": "fijo",
+                "automatico": _num(auto), "redondeado": False}
+    if rec is not None:
+        txt = f"recargo producto {'+' if rec > 0 else ''}{_num(rec)}%"
+        return {"precio": _num(auto), "origen": "recargo_producto", "origen_txt": txt,
+                "automatico": _num(auto), "redondeado": redondea}
+    return {"precio": _num(auto), "origen": "automatico", "origen_txt": "automático",
+            "automatico": _num(auto), "redondeado": redondea}
+
+def _presentaciones_de(producto_id, solo_activas=True):
+    """Presentaciones configuradas del producto (activas en el producto Y en el catalogo,
+    salvo solo_activas=False), por orden del catalogo."""
+    cond = "AND pp.activo=1 AND pr.activo=1" if solo_activas else ""
+    return rows_to_list(q(f"""SELECT pr.id, pr.nombre, pr.factor, pr.orden, pr.activo AS activo_catalogo,
+                                     pp.activo, pp.recargo_pct, pp.precio_fijo
+                              FROM producto_presentaciones pp JOIN presentaciones pr ON pr.id=pp.presentacion_id
+                              WHERE pp.producto_id=? {cond} ORDER BY pr.orden, pr.id""", (producto_id,)))
+
+def _nombre_con_presentacion(nombre, presentacion):
+    return f"{nombre} – {presentacion}"
+
+def _precio_venta(prod, presentacion_id=None, redondeo=None):
+    """Precio y foto para VENDER prod (dict con id, nombre, precio). Devuelve
+    {precio, presentacion_id, presentacion_nombre, nombre_snapshot, origen}.
+    - Sin presentaciones activas: precio = productos.precio exacto, nombre de siempre,
+      presentacion NULL. Si igual mandan presentacion_id -> PrecioError.
+    - Con presentaciones: sin presentacion_id usa la de factor 1; si no se vende, la
+      primera activa por orden. Una inexistente o inactiva para el producto -> PrecioError."""
+    pres = _presentaciones_de(prod["id"])
+    if presentacion_id in ("", None):
+        presentacion_id = None
+    else:
+        try:
+            presentacion_id = int(presentacion_id)
+        except (TypeError, ValueError):
+            raise PrecioError("Presentación inválida")
+    if not pres:
+        if presentacion_id is not None:
+            raise PrecioError(f"{prod['nombre']} no se vende por presentación")
+        return {"precio": prod["precio"] or 0, "presentacion_id": None, "presentacion_nombre": None,
+                "nombre_snapshot": prod["nombre"], "origen": "automatico"}
+    if presentacion_id is None:
+        p = next((x for x in pres if _dec(x["factor"]) == 1), pres[0])
+    else:
+        p = next((x for x in pres if x["id"] == presentacion_id), None)
+        if not p:
+            raise PrecioError(f"La presentación no existe o no está activa para {prod['nombre']}")
+    c = _calc_precio(prod["precio"], p["factor"], p["recargo_pct"], p["precio_fijo"],
+                     redondeo or _redondeo_actual())
+    return {"precio": c["precio"], "presentacion_id": p["id"], "presentacion_nombre": p["nombre"],
+            "nombre_snapshot": _nombre_con_presentacion(prod["nombre"], p["nombre"]), "origen": c["origen"]}
+
+def _presentaciones_activas_por_producto():
+    """{producto_id: [presentaciones activas]} en una sola consulta (listados)."""
+    por = {}
+    for r in q("""SELECT pp.producto_id, pr.id, pr.nombre, pr.factor, pr.orden, pp.recargo_pct, pp.precio_fijo
+                  FROM producto_presentaciones pp JOIN presentaciones pr ON pr.id=pp.presentacion_id
+                  WHERE pp.activo=1 AND pr.activo=1 ORDER BY pr.orden, pr.id"""):
+        por.setdefault(r["producto_id"], []).append(dict(r))
+    return por
+
+def _presentaciones_venta(prod, redondeo, ver_detalle=False, pres=None):
+    """Lista para las pantallas de venta: [{id, nombre, precio, defecto}]; con ver_detalle
+    (admin/owner) tambien factor, recargo_pct, precio_fijo y origen."""
+    if pres is None:
+        pres = _presentaciones_de(prod["id"])
+    if not pres:
+        return []
+    defecto = next((x for x in pres if _dec(x["factor"]) == 1), pres[0])["id"]
+    out = []
+    for p in pres:
+        c = _calc_precio(prod["precio"], p["factor"], p["recargo_pct"], p["precio_fijo"], redondeo)
+        it = {"id": p["id"], "nombre": p["nombre"], "precio": c["precio"], "defecto": p["id"] == defecto}
+        if ver_detalle:
+            it.update(factor=p["factor"], recargo_pct=p["recargo_pct"], precio_fijo=p["precio_fijo"],
+                      origen=c["origen"], origen_txt=c["origen_txt"], automatico=c["automatico"])
+        out.append(it)
+    return out
+
+def _valida_presentacion_cfg(it):
+    """Valida {recargo_pct, precio_fijo} de una presentacion de producto. Devuelve
+    (recargo, fijo) normalizados (None si vacios) o levanta PrecioError."""
+    def num(v, campo):
+        if v in (None, ""):
+            return None
+        try:
+            x = _dec(v)
+        except Exception:
+            raise PrecioError(f"{campo} inválido")
+        if not x.is_finite():
+            raise PrecioError(f"{campo} inválido")
+        return x
+    rec  = num(it.get("recargo_pct"), "Recargo %")
+    fijo = num(it.get("precio_fijo"), "Precio fijo")
+    if rec is not None and not (-100 <= rec <= 500):
+        raise PrecioError("El recargo % tiene que estar entre -100 y 500")
+    if fijo is not None and fijo < 0:
+        raise PrecioError("El precio fijo no puede ser negativo")
+    return (_num(rec) if rec is not None else None, _num(fijo) if fijo is not None else None)
+
 # ─── AUTH ─────────────────────────────────────────────────────────────────────
 ROLES_LOG = ("caja", "admin", "owner")     # el log (panel) no lo ven los mozos
 
@@ -755,6 +905,11 @@ def carta_publica():
             (cat["id"],)
         ))
     cats = [c for c in cats if c["productos"]]  # ocultar categorías vacías
+    # Con presentaciones: cada una con su precio final (misma funcion que al vender)
+    redondeo, por = _redondeo_actual(), _presentaciones_activas_por_producto()
+    for cat in cats:
+        for p in cat["productos"]:
+            p["presentaciones"] = _presentaciones_venta(p, redondeo, pres=por.get(p["id"], []))
 
     def fmt_precio(p):
         try:
@@ -762,6 +917,12 @@ def carta_publica():
             return f"{sym}{v:,.0f}".replace(",", ".")
         except Exception:
             return f"{sym}{p}"
+
+    def precio_html(p):
+        if not p.get("presentaciones"):
+            return f'<p class="p-price">{fmt_precio(p["precio"])}</p>'
+        return "".join(f'<p class="p-price">{x["nombre"]} · {fmt_precio(x["precio"])}</p>'
+                       for x in p["presentaciones"])
 
     logo_html = f'<img src="{logo}" alt="{nombre}" class="hdr-logo">' if logo else ""
     dir_html  = f'<span class="hdr-dir">📍 {direccion}</span>' if direccion else ""
@@ -790,7 +951,7 @@ def carta_publica():
                 <div class="p-info">
                   <p class="p-name">{p["nombre"]}</p>
                   {desc}
-                  <p class="p-price">{fmt_precio(p["precio"])}</p>
+                  {precio_html(p)}
                 </div>
               </div>"""
         sections += f"""
@@ -1177,14 +1338,24 @@ def add_item(oid):
     if not prod: return jsonify({"error":"Producto no encontrado"}), 404
     cant  = int(d.get("cantidad",1))
     notas = d.get("notas","")
+    # Precio y foto calculados en el servidor (el precio que mande el cliente se ignora)
+    try:
+        v = _precio_venta(prod, d.get("presentacion_id"))
+    except PrecioError as ex:
+        return jsonify({"error": str(ex)}), 400
+    # Se suma a un item igual NO enviado: mismo producto, presentacion, notas y precio
+    # (si el precio cambio entre medio, va en otra linea con su propia foto).
     exist = row_to_dict(qone(
-        "SELECT * FROM orden_items WHERE orden_id=? AND producto_id=? AND notas=? AND enviado_cocina=0",
-        (oid, d["producto_id"], notas)))
+        "SELECT * FROM orden_items WHERE orden_id=? AND producto_id=? AND notas=? AND enviado_cocina=0 "
+        "AND presentacion_id IS ? AND precio_snapshot=?",
+        (oid, d["producto_id"], notas, v["presentacion_id"], v["precio"])))
     if exist:
         q("UPDATE orden_items SET cantidad=cantidad+? WHERE id=?", (cant, exist["id"]))
     else:
-        insert("INSERT INTO orden_items (orden_id,producto_id,nombre_snapshot,precio_snapshot,cantidad,notas,sector) VALUES (?,?,?,?,?,?,?)",
-               (oid, d["producto_id"], prod["nombre"], prod["precio"], cant, notas, _sector_de(d["producto_id"])))
+        insert("INSERT INTO orden_items (orden_id,producto_id,nombre_snapshot,precio_snapshot,cantidad,notas,sector,"
+               "presentacion_id,presentacion_nombre) VALUES (?,?,?,?,?,?,?,?,?)",
+               (oid, d["producto_id"], v["nombre_snapshot"], v["precio"], cant, notas, _sector_de(d["producto_id"]),
+                v["presentacion_id"], v["presentacion_nombre"]))
     _recalc(oid)
     return jsonify({"ok":True})
 
@@ -1460,7 +1631,28 @@ def get_productos():
         rows = q("""SELECT p.*, c.nombre AS categoria_nombre, c.color AS categoria_color
                     FROM productos p JOIN categorias c ON c.id=p.categoria_id
                     WHERE p.activo=1 ORDER BY c.orden,p.nombre""")
-    return jsonify(rows_to_list(rows))
+    return jsonify(_productos_para(rows_to_list(rows)))
+
+def _productos_para(prods):
+    """Productos tal como los ve el usuario actual:
+    - todos: precio = precio FINAL de venta (con presentaciones, el de la presentacion por
+      defecto) y presentaciones = [{id, nombre, precio, defecto}] (vacia si no tiene).
+    - admin/owner ademas: precio_base y, por presentacion, factor, recargo_pct,
+      precio_fijo y origen. Mozo y caja no reciben precio base ni recargos."""
+    admin = g.user.get("rol") in _ROLES_ADMIN
+    redondeo = _redondeo_actual()
+    por = _presentaciones_activas_por_producto()
+    out = []
+    for p in prods:
+        pres = _presentaciones_venta(p, redondeo, ver_detalle=admin, pres=por.get(p["id"], []))
+        p = dict(p)
+        if admin:
+            p["precio_base"] = p["precio"]
+        if pres:
+            p["precio"] = next(x for x in pres if x["defecto"])["precio"]
+        p["presentaciones"] = pres
+        out.append(p)
+    return out
 
 @app.post("/api/productos")
 @auth_required
@@ -1470,11 +1662,26 @@ def create_producto():
     fname = save_upload(f, IMG_PROD)
     imagen = f"/img/productos/{fname}" if fname else ""
     d   = request.form
-    if not d.get("nombre") or not d.get("precio"):
+    precio = d.get("precio_base", d.get("precio"))     # precio = precio_base (factor 1)
+    if not d.get("nombre") or not precio:
         return jsonify({"error":"Nombre y precio requeridos"}), 400
+    try:
+        precio = _precio_base_valido(precio)
+    except PrecioError as ex:
+        return jsonify({"error": str(ex)}), 400
     uid = insert("INSERT INTO productos (nombre,categoria_id,precio,descripcion,imagen) VALUES (?,?,?,?,?)",
-                 (d["nombre"], int(d["categoria_id"]), float(d["precio"]), d.get("descripcion",""), imagen))
+                 (d["nombre"], int(d["categoria_id"]), precio, d.get("descripcion",""), imagen))
+    log_action("Creó producto", f"{d['nombre']} — precio base {_fmt_plata(precio)}")
     return jsonify({"id":uid,"imagen":imagen})
+
+def _precio_base_valido(v):
+    try:
+        x = float(str(v).replace(",", "."))
+    except (TypeError, ValueError):
+        raise PrecioError("Precio inválido")
+    if x != x or x in (float("inf"), float("-inf")) or x < 0:
+        raise PrecioError("El precio no puede ser negativo")
+    return x
 
 @app.put("/api/productos/<int:pid>")
 @auth_required
@@ -1492,10 +1699,16 @@ def update_producto(pid):
     else:
         imagen = old.get("imagen","")
     d = request.form
+    try:
+        precio = _precio_base_valido(d.get("precio_base", d.get("precio", old["precio"])))
+    except PrecioError as ex:
+        return jsonify({"error": str(ex)}), 400
     q("UPDATE productos SET nombre=?,categoria_id=?,precio=?,descripcion=?,imagen=?,activo=? WHERE id=?",
       (d.get("nombre",old["nombre"]), int(d.get("categoria_id",old["categoria_id"])),
-       float(d.get("precio",old["precio"])), d.get("descripcion",old.get("descripcion","")),
+       precio, d.get("descripcion",old.get("descripcion","")),
        imagen, int(d.get("activo",1)), pid))
+    if float(old["precio"] or 0) != precio:
+        log_action("Cambió precio base", f"{old['nombre']}: {_fmt_plata(old['precio'] or 0)} → {_fmt_plata(precio)}")
     return jsonify({"ok":True,"imagen":imagen})
 
 @app.delete("/api/productos/<int:pid>")
@@ -1504,6 +1717,225 @@ def delete_producto(pid):
     if g.user["rol"] not in ("admin","owner"): return jsonify({"error":"Sin permiso"}), 403
     q("UPDATE productos SET activo=0 WHERE id=?", (pid,))
     return jsonify({"ok":True})
+
+# ─── Presentaciones: catalogo y configuracion por producto ────────────────────
+# Leer el catalogo: cualquier rol (nombres y factores, sin precios). Editar catalogo,
+# presentaciones de un producto y simular precios: solo admin/owner. Todo cambio queda
+# en el log con valor anterior y nuevo (el usuario lo pone log_action).
+def _fmt_num(v):
+    return "—" if v is None else f"{_num(v)}"
+
+def _pct_txt(v):
+    return "sin recargo" if v is None else f"{'+' if float(v) > 0 else ''}{_num(v)}%"
+
+def _fijo_txt(v):
+    return "sin fijo" if v is None else _fmt_plata(v)
+
+def _datos_presentacion(d, parcial=False, actual=None):
+    actual = actual or {}
+    nombre = str(d.get("nombre", actual.get("nombre", "")) or "").strip()[:40]
+    if not nombre:
+        raise PrecioError("Nombre requerido")
+    try:
+        factor = _dec(d.get("factor", actual.get("factor")))
+        assert factor.is_finite() and factor > 0
+    except Exception:
+        raise PrecioError("El factor tiene que ser un número mayor que 0")
+    try:
+        orden = int(d.get("orden", actual.get("orden", 0)) or 0)
+        activo = 1 if int(d.get("activo", actual.get("activo", 1))) else 0
+    except (TypeError, ValueError):
+        raise PrecioError("Orden o activo inválido")
+    return nombre, float(factor), orden, activo
+
+@app.get("/api/presentaciones")
+@auth_required
+def get_presentaciones():
+    return jsonify(rows_to_list(q("SELECT id,nombre,factor,orden,activo FROM presentaciones ORDER BY orden,id")))
+
+@app.post("/api/presentaciones")
+@auth_required
+@role(*_ROLES_ADMIN)
+def create_presentacion():
+    try:
+        nombre, factor, orden, activo = _datos_presentacion(request.get_json(silent=True) or {})
+    except PrecioError as ex:
+        return jsonify({"error": str(ex)}), 400
+    if qone("SELECT 1 FROM presentaciones WHERE LOWER(nombre)=LOWER(?)", (nombre,)):
+        return jsonify({"error": f"Ya existe la presentación {nombre}"}), 409
+    pid = insert("INSERT INTO presentaciones (nombre,factor,orden,activo) VALUES (?,?,?,?)", (nombre, factor, orden, activo))
+    log_action("Creó presentación", f"{nombre} (factor {_fmt_num(factor)}, orden {orden}{'' if activo else ', inactiva'})")
+    return jsonify({"id": pid})
+
+@app.put("/api/presentaciones/<int:prid>")
+@auth_required
+@role(*_ROLES_ADMIN)
+def update_presentacion(prid):
+    old = row_to_dict(qone("SELECT * FROM presentaciones WHERE id=?", (prid,)))
+    if not old: return jsonify({"error": "Presentación no encontrada"}), 404
+    try:
+        nombre, factor, orden, activo = _datos_presentacion(request.get_json(silent=True) or {}, actual=old)
+    except PrecioError as ex:
+        return jsonify({"error": str(ex)}), 400
+    if qone("SELECT 1 FROM presentaciones WHERE LOWER(nombre)=LOWER(?) AND id<>?", (nombre, prid)):
+        return jsonify({"error": f"Ya existe la presentación {nombre}"}), 409
+    q("UPDATE presentaciones SET nombre=?,factor=?,orden=?,activo=? WHERE id=?", (nombre, factor, orden, activo, prid))
+    cambios = []
+    if old["nombre"] != nombre:                 cambios.append(f"nombre {old['nombre']} → {nombre}")
+    if float(old["factor"]) != factor:          cambios.append(f"factor {_fmt_num(old['factor'])} → {_fmt_num(factor)}")
+    if int(old["orden"]) != orden:              cambios.append(f"orden {old['orden']} → {orden}")
+    if int(old["activo"]) != activo:            cambios.append("activa → inactiva" if not activo else "inactiva → activa")
+    if cambios:
+        log_action("Cambió presentación", f"{old['nombre']}: " + ", ".join(cambios))
+    return jsonify({"ok": True})
+
+@app.delete("/api/presentaciones/<int:prid>")
+@auth_required
+@role(*_ROLES_ADMIN)
+def delete_presentacion(prid):
+    """Se borra solo si nunca se uso (ni en productos ni en ventas); si no, se desactiva."""
+    old = row_to_dict(qone("SELECT * FROM presentaciones WHERE id=?", (prid,)))
+    if not old: return jsonify({"error": "Presentación no encontrada"}), 404
+    usada = qone("SELECT 1 FROM producto_presentaciones WHERE presentacion_id=? "
+                 "UNION ALL SELECT 1 FROM orden_items WHERE presentacion_id=? "
+                 "UNION ALL SELECT 1 FROM pedido_delivery_items WHERE presentacion_id=? "
+                 "UNION ALL SELECT 1 FROM bar_ventas WHERE presentacion_id=? LIMIT 1", (prid,) * 4)
+    if usada:
+        return jsonify({"error": f"{old['nombre']} ya se usó en productos o ventas: desactivala en lugar de borrarla"}), 409
+    q("DELETE FROM presentaciones WHERE id=?", (prid,))
+    log_action("Borró presentación", f"{old['nombre']} (factor {_fmt_num(old['factor'])})")
+    return jsonify({"ok": True})
+
+def _config_presentaciones(prod, redondeo):
+    """Para la pantalla de edicion: cada presentacion del catalogo activa (y las inactivas
+    que el producto tenga configuradas) con su configuracion y el precio resultante."""
+    conf = {r["id"]: r for r in _presentaciones_de(prod["id"], solo_activas=False)}
+    out = []
+    for pr in rows_to_list(q("SELECT * FROM presentaciones ORDER BY orden,id")):
+        c = conf.get(pr["id"])
+        if not pr["activo"] and not c:
+            continue
+        rec, fijo = (c["recargo_pct"], c["precio_fijo"]) if c else (None, None)
+        calc = _calc_precio(prod["precio"], pr["factor"], rec, fijo, redondeo)
+        out.append({"presentacion_id": pr["id"], "nombre": pr["nombre"], "factor": pr["factor"],
+                    "activo_catalogo": pr["activo"], "activo": bool(c and c["activo"]),
+                    "recargo_pct": rec, "precio_fijo": fijo, **calc})
+    return out
+
+@app.get("/api/productos/<int:pid>/presentaciones")
+@auth_required
+@role(*_ROLES_ADMIN)
+def get_producto_presentaciones(pid):
+    prod = row_to_dict(qone("SELECT * FROM productos WHERE id=?", (pid,)))
+    if not prod: return jsonify({"error": "Producto no encontrado"}), 404
+    red = _redondeo_actual()
+    return jsonify({"producto_id": pid, "precio_base": prod["precio"], "redondeo": red,
+                    "presentaciones": _config_presentaciones(prod, red)})
+
+@app.put("/api/productos/<int:pid>/presentaciones")
+@auth_required
+@role(*_ROLES_ADMIN)
+def set_producto_presentaciones(pid):
+    """{presentaciones: [{presentacion_id, activo, recargo_pct, precio_fijo}]}. Se valida
+    todo antes de guardar nada. Solo cambian las presentaciones que vienen en la lista."""
+    prod = row_to_dict(qone("SELECT * FROM productos WHERE id=?", (pid,)))
+    if not prod: return jsonify({"error": "Producto no encontrado"}), 404
+    d = request.get_json(silent=True)
+    lista = d.get("presentaciones") if isinstance(d, dict) else None
+    if not isinstance(lista, list):
+        return jsonify({"error": "Falta la lista de presentaciones"}), 400
+    catalogo = {r["id"]: dict(r) for r in q("SELECT * FROM presentaciones")}
+    nuevos = {}
+    try:
+        for it in lista:
+            if not isinstance(it, dict):
+                raise PrecioError("Presentación inválida")
+            try:
+                prid = int(it.get("presentacion_id"))
+            except (TypeError, ValueError):
+                raise PrecioError("Presentación inválida")
+            if prid not in catalogo:
+                raise PrecioError("La presentación no existe")
+            activo = 1 if it.get("activo") in (True, 1, "1", "true") else 0
+            if activo and not catalogo[prid]["activo"]:
+                raise PrecioError(f"La presentación {catalogo[prid]['nombre']} está inactiva en el catálogo")
+            rec, fijo = _valida_presentacion_cfg(it)
+            nuevos[prid] = (activo, rec, fijo)
+    except PrecioError as ex:
+        return jsonify({"error": str(ex)}), 400
+    antes = {r["id"]: r for r in _presentaciones_de(pid, solo_activas=False)}
+    cambios = []
+    db = get_db()
+    for prid, (activo, rec, fijo) in nuevos.items():
+        a = antes.get(prid) or {"activo": 0, "recargo_pct": None, "precio_fijo": None}
+        db.execute("""INSERT INTO producto_presentaciones (producto_id,presentacion_id,activo,recargo_pct,precio_fijo)
+                      VALUES (?,?,?,?,?) ON CONFLICT(producto_id,presentacion_id)
+                      DO UPDATE SET activo=excluded.activo, recargo_pct=excluded.recargo_pct, precio_fijo=excluded.precio_fijo""",
+                   (pid, prid, activo, rec, fijo))
+        n, det = catalogo[prid]["nombre"], []
+        if int(a["activo"] or 0) != activo:  det.append("se vende" if activo else "no se vende")
+        if a["recargo_pct"] != rec and not (a["recargo_pct"] is not None and rec is not None and float(a["recargo_pct"]) == float(rec)):
+            det.append(f"recargo {_pct_txt(a['recargo_pct'])} → {_pct_txt(rec)}")
+        if a["precio_fijo"] != fijo and not (a["precio_fijo"] is not None and fijo is not None and float(a["precio_fijo"]) == float(fijo)):
+            det.append(f"precio fijo {_fijo_txt(a['precio_fijo'])} → {_fijo_txt(fijo)}")
+        if det:
+            cambios.append(f"{n}: " + ", ".join(det))
+    db.commit()
+    if cambios:
+        log_action("Cambió presentaciones de producto", f"{prod['nombre']} — " + "; ".join(cambios))
+    red = _redondeo_actual()
+    return jsonify({"ok": True, "presentaciones": _config_presentaciones(prod, red)})
+
+@app.post("/api/precios/simular")
+@auth_required
+@role(*_ROLES_ADMIN)
+def simular_precios():
+    """Vista previa sin guardar, con la MISMA funcion de calculo.
+    - {precio_base, presentaciones:[{presentacion_id, recargo_pct, precio_fijo}], redondeo?}
+      -> precio y origen de cada una (pantalla de edicion de producto).
+    - {redondeo, muestra: n} -> productos con presentaciones: precio con el redondeo
+      actual y con el nuevo (Configuracion)."""
+    d = request.get_json(silent=True) or {}
+    actual = _redondeo_actual()
+    red = d.get("redondeo", actual)
+    try:
+        red = int(red)
+    except (TypeError, ValueError):
+        red = None
+    if red not in REDONDEOS_PERMITIDOS:
+        return jsonify({"error": "Redondeo inválido: " + ", ".join(map(str, REDONDEOS_PERMITIDOS))}), 400
+    if "muestra" in d:
+        try: n = max(1, min(int(d.get("muestra") or 4), 20))
+        except (TypeError, ValueError): n = 4
+        out = []
+        por = _presentaciones_activas_por_producto()
+        prods = rows_to_list(q("SELECT id,nombre,precio FROM productos WHERE activo=1 ORDER BY nombre"))
+        # primero los que tienen presentaciones de factor != 1 o recargo (los que cambian)
+        prods.sort(key=lambda p: (not any(_dec(x["factor"]) != 1 or x["recargo_pct"] for x in por.get(p["id"], [])),
+                                  p["id"] not in por, p["nombre"]))
+        for p in prods:
+            for x in por.get(p["id"], []):
+                if len(out) >= n: break
+                a = _calc_precio(p["precio"], x["factor"], x["recargo_pct"], x["precio_fijo"], actual)
+                b = _calc_precio(p["precio"], x["factor"], x["recargo_pct"], x["precio_fijo"], red)
+                out.append({"nombre": _nombre_con_presentacion(p["nombre"], x["nombre"]),
+                            "antes": a["precio"], "despues": b["precio"], "origen": b["origen_txt"]})
+        return jsonify({"redondeo_actual": actual, "redondeo": red, "muestra": out})
+    try:
+        base = _precio_base_valido(d.get("precio_base", 0))
+    except PrecioError as ex:
+        return jsonify({"error": str(ex)}), 400
+    catalogo = {r["id"]: dict(r) for r in q("SELECT * FROM presentaciones")}
+    out = []
+    for it in d.get("presentaciones") or []:
+        try:
+            prid = int(it.get("presentacion_id"))
+            if prid not in catalogo: raise PrecioError("La presentación no existe")
+            rec, fijo = _valida_presentacion_cfg(it)
+        except (PrecioError, TypeError, ValueError) as ex:
+            return jsonify({"error": str(ex) or "Presentación inválida"}), 400
+        out.append({"presentacion_id": prid, **_calc_precio(base, catalogo[prid]["factor"], rec, fijo, red)})
+    return jsonify({"redondeo": red, "presentaciones": out})
 
 # Hoja con los metadatos de categorías (orden, color, sector) en el Excel de
 # productos. Permite migrar el menú completo a una instalación nueva.
@@ -1541,7 +1973,8 @@ def export_productos():
         filas_cat.append([titulo, cat["nombre"], cat["orden"], cat["color"] or "", cat.get("sector") or "cocina"])
         ws = wb.create_sheet(title=titulo)
         # Cabecera con estilo
-        ws.append(["Nombre", "Precio", "Descripcion", "Imagen"])
+        # "Precio base" = productos.precio (factor 1). Importar lee la columna B por posicion.
+        ws.append(["Nombre", "Precio base", "Descripcion", "Imagen"])
         for cell in ws[1]:
             cell.font      = hdr_font
             cell.fill      = hdr_fill
@@ -1607,6 +2040,7 @@ def import_productos():
             meta_cats[hoja] = {"nombre": nombre or hoja, "orden": orden, "color": color, "sector": sector}
 
     creados = actualizados = errores = imagenes_faltantes = 0
+    cambios_precio = []        # precio_base de productos existentes (solo eso cambia el Excel)
     for sheet_name in wb.sheetnames:
         if sheet_name == _HOJA_CATEGORIAS: continue
         ws   = wb[sheet_name]
@@ -1654,7 +2088,9 @@ def import_productos():
                 errores += 1
                 continue
 
-            existente = row_to_dict(qone("SELECT id,imagen FROM productos WHERE LOWER(nombre)=LOWER(?) AND categoria_id=? AND activo=1", (nombre, cat_id)))
+            existente = row_to_dict(qone("SELECT id,nombre,precio,imagen FROM productos WHERE LOWER(nombre)=LOWER(?) AND categoria_id=? AND activo=1", (nombre, cat_id)))
+            if existente and float(existente["precio"] or 0) != precio:
+                cambios_precio.append(f"{existente['nombre']} {_fmt_plata(existente['precio'] or 0)} → {_fmt_plata(precio)}")
             if existente:
                 q("UPDATE productos SET precio=?,descripcion=?,imagen=? WHERE id=?",
                   (precio, descripcion, imagen or existente["imagen"] or "", existente["id"]))
@@ -1666,6 +2102,10 @@ def import_productos():
 
     log_action("Importó productos", f"{creados} creados, {actualizados} actualizados"
                + (f", {imagenes_faltantes} imágenes no encontradas" if imagenes_faltantes else ""))
+    if cambios_precio:
+        det = "; ".join(cambios_precio)
+        log_action("Cambió precio base (Excel)", f"{len(cambios_precio)} producto{'s' if len(cambios_precio) != 1 else ''}: "
+                   + (det if len(det) <= 3000 else det[:3000] + "…"))
     return jsonify({"creados":creados, "actualizados":actualizados, "errores":errores,
                     "imagenes_faltantes":imagenes_faltantes})
 
@@ -2239,6 +2679,34 @@ def list_delivery():
     pedidos.sort(key=lambda p: (p["entrega_at"] or str(p.get("created_at") or ""), str(p.get("created_at") or "")))
     return jsonify(pedidos)
 
+def _item_delivery(it):
+    """Item de delivery listo para guardar. Con producto_id: nombre, precio y presentacion
+    los calcula el servidor (_precio_venta) y se IGNORA cualquier precio del cliente.
+    Sin producto_id: item manual (cargo suelto) con nombre y precio del pedido; solo
+    llegan aca caja/admin/owner (@role de las rutas de delivery)."""
+    prod_id = it.get("producto_id")
+    cant = int(it.get("cantidad", 1))
+    if prod_id:
+        prod = row_to_dict(qone("SELECT * FROM productos WHERE id=?", (prod_id,)))
+        if not prod:
+            raise LookupError(prod_id)
+        v = _precio_venta(prod, it.get("presentacion_id"))
+        return {"producto_id": prod_id, "nombre_snapshot": v["nombre_snapshot"], "precio": v["precio"],
+                "cantidad": cant, "notas": it.get("notas", ""), "presentacion_id": v["presentacion_id"],
+                "presentacion_nombre": v["presentacion_nombre"]}
+    try:
+        precio = float(it.get("precio_snapshot", 0) or 0)
+    except (TypeError, ValueError):
+        raise PrecioError("Precio inválido")
+    return {"producto_id": None, "nombre_snapshot": str(it.get("nombre_snapshot") or "").strip(), "precio": precio,
+            "cantidad": cant, "notas": it.get("notas", ""), "presentacion_id": None, "presentacion_nombre": None}
+
+def _insert_item_delivery(pedido_id, it):
+    insert("INSERT INTO pedido_delivery_items (pedido_id,producto_id,nombre_snapshot,precio_snapshot,cantidad,notas,sector,"
+           "presentacion_id,presentacion_nombre) VALUES (?,?,?,?,?,?,?,?,?)",
+           (pedido_id, it["producto_id"], it["nombre_snapshot"], it["precio"], it["cantidad"], it["notas"],
+            _sector_de(it["producto_id"]), it["presentacion_id"], it["presentacion_nombre"]))
+
 @app.post("/api/delivery")
 @auth_required
 @role(*_ROLES_CAJA, msg=_MSG_DELIVERY)
@@ -2250,22 +2718,23 @@ def create_delivery():
     d["forma_pago"] = d.get("forma_pago") or medios_activos()[0]
     err = _medio_rechazado(d["forma_pago"])
     if err: return jsonify({"error": err}), 400
+    # Items opcionales al crear: se validan TODOS antes de crear el pedido
+    items = []
+    for it in d.get("items", []):
+        try:
+            items.append(_item_delivery(it))
+        except PrecioError as ex:
+            return jsonify({"error": str(ex)}), 400
+        except LookupError:
+            return jsonify({"error": "Producto no encontrado"}), 404
     uid = insert(
         "INSERT INTO pedidos_delivery (nombre,telefono,direccion,forma_pago,hora_entrega,observaciones,usuario_nombre) VALUES (?,?,?,?,?,?,?)",
         (d["nombre"], d.get("telefono",""), d.get("direccion",""),
          d["forma_pago"], d["hora_entrega"],
          d.get("observaciones",""), g.user.get("nombre","")))
-    # Items opcionales al crear
-    for it in d.get("items", []):
-        prod_id = it.get("producto_id")
-        nombre  = it.get("nombre_snapshot","")
-        precio  = float(it.get("precio_snapshot", 0))
-        if prod_id:
-            prod = row_to_dict(qone("SELECT nombre,precio FROM productos WHERE id=?", (prod_id,)))
-            if prod: nombre = prod["nombre"]; precio = float(prod["precio"])
-        if nombre:
-            insert("INSERT INTO pedido_delivery_items (pedido_id,producto_id,nombre_snapshot,precio_snapshot,cantidad,notas,sector) VALUES (?,?,?,?,?,?,?)",
-                   (uid, prod_id, nombre, precio, int(it.get("cantidad",1)), it.get("notas",""), _sector_de(prod_id)))
+    for it in items:
+        if it["nombre_snapshot"]:
+            _insert_item_delivery(uid, it)
     _recalc_delivery_total(uid)
     log_action("Nuevo delivery", f"#{uid} {d['nombre']}")
     return jsonify({"id": uid})
@@ -2321,15 +2790,13 @@ def cancelar_delivery(pid):
 def add_delivery_item(pid):
     if (e := _delivery_bloqueado(pid)): return jsonify({"error": e}), 409
     d = request.json or {}
-    prod_id = d.get("producto_id")
-    if prod_id:
-        prod = row_to_dict(qone("SELECT * FROM productos WHERE id=?", (prod_id,)))
-        if not prod: return jsonify({"error":"Producto no encontrado"}), 404
-        nombre = prod["nombre"]; precio = float(prod["precio"])
-    else:
-        nombre = d.get("nombre",""); precio = float(d.get("precio", 0))
-    insert("INSERT INTO pedido_delivery_items (pedido_id,producto_id,nombre_snapshot,precio_snapshot,cantidad,notas,sector) VALUES (?,?,?,?,?,?,?)",
-           (pid, prod_id, nombre, precio, int(d.get("cantidad",1)), d.get("notas",""), _sector_de(prod_id)))
+    try:
+        it = _item_delivery({**d, "nombre_snapshot": d.get("nombre", ""), "precio_snapshot": d.get("precio", 0)})
+    except PrecioError as ex:
+        return jsonify({"error": str(ex)}), 400
+    except LookupError:
+        return jsonify({"error": "Producto no encontrado"}), 404
+    _insert_item_delivery(pid, it)
     _recalc_delivery_total(pid)
     return jsonify({"ok": True})
 
@@ -4232,6 +4699,19 @@ def set_config():
         return jsonify({"error": f"No se puede guardar {', '.join(rechazadas)} desde Configuración: las claves con "
                                  f"token, secret, password o key no se guardan por este medio. No se guardó ningún cambio.",
                         "claves_rechazadas": rechazadas}), 400
+    redondeo_log = None
+    if "redondeo_precios" in d:
+        v = d["redondeo_precios"]
+        try:
+            assert not isinstance(v, bool) and str(v).strip().isdigit()
+            v = int(str(v).strip())
+            assert v in REDONDEOS_PERMITIDOS
+        except Exception:
+            return jsonify({"error": "Redondeo inválido: tiene que ser " + ", ".join(map(str, REDONDEOS_PERMITIDOS))}), 400
+        antes_r = _redondeo_actual()
+        d["redondeo_precios"] = str(v)
+        if v != antes_r:
+            redondeo_log = f"{antes_r} → {v}"
     if "medios_pago" in d:
         v = d["medios_pago"]
         lista = [str(x) for x in v] if isinstance(v, list) else str(v or "").split(",")
@@ -4276,6 +4756,8 @@ def set_config():
         d["jornada_corte"] = v
     for k, v in d.items():
         q("INSERT OR REPLACE INTO config (clave,valor) VALUES (?,?)", (k, v))
+    if redondeo_log:
+        log_action("Cambió el redondeo de precios", redondeo_log)
     if corte_log:
         log_action("Cambió la hora de corte", f"{corte_log} (vale para todas las jornadas, también las anteriores)")
     return jsonify({"ok":True})
@@ -4425,7 +4907,8 @@ class ESCPOS:
         self._buf += self.GS + b'!' + bytes([n]); return self
 
     # Caracteres que algunas impresoras no manejan bien (puntuación invertida española)
-    _NORMALIZE = str.maketrans({'¡': '!', '¿': '?'})
+    # cp850 no tiene guiones largos: "Rubia – Pinta" sale "Rubia - Pinta" (no "Rubia ? Pinta")
+    _NORMALIZE = str.maketrans({'¡': '!', '¿': '?', '–': '-', '—': '-'})
 
     def text(self, s):
         self._buf += s.translate(self._NORMALIZE).encode('cp850', errors='replace'); return self
@@ -4659,13 +5142,17 @@ def bar_imprimir():
         "SELECT p.*, c.nombre AS cat_nombre FROM productos p "
         "LEFT JOIN categorias c ON c.id=p.categoria_id WHERE p.id=?", (pid,)))
     if not prod: return jsonify({"error":"Producto no encontrado"}), 404
+    try:
+        v = _precio_venta(prod, d.get("presentacion_id"))      # precio del servidor, nunca del cliente
+    except PrecioError as ex:
+        return jsonify({"error": str(ex)}), 400
 
     cfg        = get_config_dict()
     sym        = cfg.get('moneda', '$')
-    precio     = int(round(float(prod['precio'])))
+    precio     = int(round(float(v['precio'])))
     precio_str = f"{sym}{precio:,}".replace(',', '.')
     hora_str   = datetime.now().strftime('%d/%m/%Y %H:%M')
-    nombre     = prod['nombre']
+    nombre     = v['nombre_snapshot']          # "Rubia – Pinta" con presentaciones
     desc       = prod.get('descripcion') or ''
 
     e = ESCPOS().init()
@@ -4701,9 +5188,10 @@ def bar_imprimir():
     try:
         _enviar_impresora(e.build(), cfg)
         # Registrar en bar_ventas
-        q("INSERT INTO bar_ventas (producto_id,producto_nombre,precio,usuario_nombre,medio_pago) VALUES (?,?,?,?,?)",
-          (pid, prod["nombre"], prod["precio"], g.user.get("nombre",""), medio))
-        log_action("Imprimió BAR", f"{prod['nombre']} — {_MEDIO_NOMBRE.get(medio, medio)}")
+        q("INSERT INTO bar_ventas (producto_id,producto_nombre,precio,usuario_nombre,medio_pago,presentacion_id,presentacion_nombre) "
+          "VALUES (?,?,?,?,?,?,?)",
+          (pid, v["nombre_snapshot"], v["precio"], g.user.get("nombre",""), medio, v["presentacion_id"], v["presentacion_nombre"]))
+        log_action("Imprimió BAR", f"{v['nombre_snapshot']} — {_MEDIO_NOMBRE.get(medio, medio)}")
         return jsonify({"ok": True})
     except Exception as ex:
         return jsonify({"error": str(ex)}), 500

@@ -41,7 +41,7 @@ Pages.productos = async function() {
                   <tr>
                     <td><img src="${p.imagen||'/img/no-image.svg'}" style="width:44px;height:44px;object-fit:cover;border-radius:6px;border:1px solid var(--border)" onerror="this.src='/img/no-image.svg'"></td>
                     <td style="font-weight:600">${p.nombre}</td>
-                    <td class="font-mono" style="color:var(--amber)">${UI.money(p.precio,sym)}</td>
+                    <td class="font-mono" style="color:var(--amber)">${UI.money(p.precio_base ?? p.precio,sym)}</td>
                     <td class="text-muted text-sm">${p.descripcion||'—'}</td>
                     <td>
                       <div class="flex gap-8">
@@ -71,7 +71,7 @@ Pages.productos._formBody = async function(prod = null) {
           ${cats.map(c => `<option value="${c.id}" ${prod?.categoria_id==c.id?'selected':''}>${c.nombre}</option>`).join('')}
         </select>
       </div>
-      <div class="form-group"><label>Precio *</label><input class="form-control" id="pf-precio" type="number" step="0.01" value="${prod?.precio||''}"></div>
+      <div class="form-group"><label>Precio *</label><input class="form-control" id="pf-precio" type="number" step="0.01" value="${prod?.precio_base ?? prod?.precio ?? ''}"></div>
     </div>
     <div class="form-group"><label>Descripción</label><input class="form-control" id="pf-desc" value="${prod?.descripcion||''}"></div>
     <div class="form-group">
