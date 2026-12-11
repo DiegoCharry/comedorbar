@@ -780,7 +780,7 @@ textarea.form-control { resize:vertical; min-height:72px; }
 }
 
 /* ── Presentaciones: selector de venta (botones grandes) ─────────────────── */
-.pres-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(120px, 1fr)); gap:10px; }
+.pres-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(110px, 1fr)); gap:10px; }
 .pres-btn {
   display:flex; flex-direction:column; align-items:center; justify-content:center; gap:4px;
   min-height:84px; padding:10px 8px; border-radius:var(--radius-lg);

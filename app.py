@@ -1955,16 +1955,16 @@ def simular_precios():
         out = []
         por = _presentaciones_activas_por_producto()
         prods = rows_to_list(q("SELECT id,nombre,precio FROM productos WHERE activo=1 ORDER BY nombre"))
-        # primero los que tienen presentaciones de factor != 1 o recargo (los que cambian)
-        prods.sort(key=lambda p: (not any(_dec(x["factor"]) != 1 or x["recargo_pct"] for x in por.get(p["id"], [])),
-                                  p["id"] not in por, p["nombre"]))
-        for p in prods:
-            for x in por.get(p["id"], []):
-                if len(out) >= n: break
-                a = _calc_precio(p["precio"], x["factor"], x["recargo_pct"], x["precio_fijo"], actual)
-                b = _calc_precio(p["precio"], x["factor"], x["recargo_pct"], x["precio_fijo"], red)
-                out.append({"nombre": _nombre_con_presentacion(p["nombre"], x["nombre"]),
-                            "antes": a["precio"], "despues": b["precio"], "origen": b["origen_txt"]})
+        # primero las presentaciones a las que les afecta el redondeo (factor != 1 o con
+        # recargo, sin precio fijo); despues el resto, para completar la muestra
+        pares = [(p, x) for p in prods for x in por.get(p["id"], [])]
+        afecta = lambda x: x["precio_fijo"] is None and (_dec(x["factor"]) != 1 or bool(x["recargo_pct"]))
+        pares.sort(key=lambda px: (not afecta(px[1]), px[0]["nombre"], px[1]["orden"]))
+        for p, x in pares[:n]:
+            a = _calc_precio(p["precio"], x["factor"], x["recargo_pct"], x["precio_fijo"], actual)
+            b = _calc_precio(p["precio"], x["factor"], x["recargo_pct"], x["precio_fijo"], red)
+            out.append({"nombre": _nombre_con_presentacion(p["nombre"], x["nombre"]),
+                        "antes": a["precio"], "despues": b["precio"], "origen": b["origen_txt"]})
         return jsonify({"redondeo_actual": actual, "redondeo": red, "muestra": out})
     try:
         base = _precio_base_valido(d.get("precio_base", 0))
