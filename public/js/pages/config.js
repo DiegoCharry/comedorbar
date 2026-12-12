@@ -2,7 +2,7 @@
 Pages.config = async function() {
   const content = document.getElementById('content');
   const hdrAct  = document.getElementById('header-actions');
-  hdrAct.innerHTML = `<button class="btn btn-ghost btn-sm" onclick="Pages.config()">${UI.icons.reload}</button>`;
+  hdrAct.innerHTML = `<button class="btn btn-ghost btn-sm" onclick="Pages.config._recargar()">${UI.icons.reload}</button>`;
   content.innerHTML = `<div class="spinner" style="margin:40px auto;display:block"></div>`;
 
   try {
@@ -205,7 +205,7 @@ Pages.config = async function() {
             <div>
               <input type="file" id="import-excel" accept=".xlsx" style="display:none"
                 onchange="Pages.config._importarExcel(this)">
-              <button class="btn btn-ghost" onclick="document.getElementById('import-excel').click()">
+              <button class="btn btn-ghost" onclick="Pages.config._elegirExcel()">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                 Importar desde Excel
               </button>
@@ -362,6 +362,7 @@ Pages.config = async function() {
         </div>
       </div>
       </div>`;
+    Pages.config._base = Pages.config._valores();   // lo que vino del servidor
     Pages.config._checkVersion();
     Pages.config._cargarRespaldos();
     Pages.config._redondeoPrevia();
@@ -475,6 +476,7 @@ Pages.config._guardarLocal = async function() {
       mostrar_orden:  document.getElementById('cfg-mostrar-orden').checked ? '1' : '0',
     });
     UI.toast('Configuración guardada');
+    Pages.config._guardado('local');
     App.reloadConfig();
   } catch(e) { UI.toast(e.message, 'error'); }
 };
@@ -536,6 +538,7 @@ Pages.config._guardarSector = async function(sector) {
   try {
     await API.put('/api/config', body);
     UI.toast(`Impresora ${sector} guardada`);
+    Pages.config._guardado(sector);
   } catch(e) { UI.toast(e.message, 'error'); }
 };
 
@@ -550,7 +553,7 @@ Pages.config._verImpresoras = async function() {
     const res = await API.get('/api/bar/impresoras');
     const lista = (res.impresoras || []);
     UI.modal({
-      title: 'Impresoras disponibles', size: 'modal-sm',
+      title: 'Impresoras disponibles', size: 'modal-sm', cierre: 'fuera',
       body: lista.length
         ? `<ul style="list-style:none;display:flex;flex-direction:column;gap:6px">
             ${lista.map(p => `<li style="padding:8px 12px;background:var(--bg3);border-radius:6px;font-size:13px;cursor:pointer;border:1px solid var(--border)"
@@ -871,7 +874,7 @@ Pages.config._resultadoImport = function(res) {
     return UI.toast('Importados: ' + partes.join(', '), res.imagenes_faltantes || res.errores ? 'warn' : 'ok', 6000);
   }
   UI.modal({
-    title: 'Importación de productos', size: 'modal-lg',
+    title: 'Importación de productos', size: 'modal-lg', cierre: 'fuera',
     body: `<p style="margin-bottom:10px">${esc(partes.join(' · '))}</p>
       ${res.ids_ignorados ? `<p class="pres-aviso" style="font-size:13px;margin-bottom:10px">⚠ El Excel es de otra instalación: la columna ID se ignoró y los productos se identificaron por nombre.</p>` : ''}
       ${rech.length ? `<p style="font-weight:600;margin-bottom:6px">${rech.length} fila${rech.length === 1 ? '' : 's'} no se aplicaron (el resto sí):</p>
@@ -1157,6 +1160,56 @@ Pages.config._guardarRedondeo = async function() {
     await API.put('/api/config', { redondeo_precios: v });
     Pages.config._cfg.redondeo_precios = String(v);
     UI.toast(`Redondeo: múltiplo de $${v}`);
+    Pages.config._guardado('precios');
     Pages.config._redondeoPrevia();
   } catch (e) { UI.toast(e.message, 'error'); }
+};
+
+/* ── Cambios sin guardar ────────────────────────────────────
+   Los campos que se guardan con un botón Guardar (el resto se guarda solo al
+   tocarlo: interruptores de sector, formas de pago, logos). Al dibujar la página se
+   toma la foto de lo que vino del servidor; cada Guardar exitoso actualiza la de su
+   grupo. Salir a otra pantalla, ⟳ o importar el Excel vuelven a dibujar la página:
+   con cambios pendientes preguntan «¿Descartar los cambios?». */
+Pages.config._GRUPOS = {
+  local:   { nombre: 'Información del local', ids: ['cfg-nombre', 'cfg-tel', 'cfg-dir', 'cfg-moneda', 'cfg-pie', 'cfg-mostrar-nombre', 'cfg-mostrar-orden'] },
+  precios: { nombre: 'Redondeo de precios',   ids: ['cfg-redondeo'] },
+  cocina:  { nombre: 'Impresora de cocina',   ids: ['cfg-printer-ip', 'cfg-printer-nom'] },
+  barra:   { nombre: 'Impresora de barra',    ids: ['cfg-printer-ip-barra', 'cfg-printer-nom-barra'] },
+};
+Pages.config._valorGrupo = function(g) {
+  return Pages.config._GRUPOS[g].ids.map(id => {
+    const el = document.getElementById(id);
+    return !el ? '' : el.type === 'checkbox' ? (el.checked ? '1' : '0') : el.value;
+  }).join('\u0001');
+};
+Pages.config._valores = function() {
+  const v = {};
+  for (const g in Pages.config._GRUPOS) v[g] = Pages.config._valorGrupo(g);
+  return v;
+};
+Pages.config._guardado = function(g) {
+  if (Pages.config._base) Pages.config._base[g] = Pages.config._valorGrupo(g);
+};
+/* Nombres de los grupos con cambios sin guardar ([] si no hay o no está la página). */
+Pages.config._pendientes = function() {
+  const base = Pages.config._base;
+  if (!base || !document.getElementById('cfg-nombre')) return [];
+  return Object.keys(Pages.config._GRUPOS)
+    .filter(g => base[g] !== undefined && Pages.config._valorGrupo(g) !== base[g])
+    .map(g => Pages.config._GRUPOS[g].nombre);
+};
+/* Ejecuta accion() si no hay cambios pendientes o si eligen descartarlos; si eligen
+   seguir editando no pasa nada (la página y lo escrito quedan como estaban). */
+Pages.config._salir = function(accion) {
+  const p = Pages.config._pendientes();
+  if (!p.length) return accion();
+  const esc = UI.fmt.esc;
+  UI.descartar(accion,
+    `Hay cambios sin guardar en <b>${p.map(esc).join('</b>, <b>')}</b>. Si seguís, se pierden.`);
+};
+Pages.config._recargar = function() { Pages.config._salir(() => Pages.config()); };
+/* Importar vuelve a dibujar la página: se pregunta antes de elegir el archivo. */
+Pages.config._elegirExcel = function() {
+  Pages.config._salir(() => document.getElementById('import-excel')?.click());
 };

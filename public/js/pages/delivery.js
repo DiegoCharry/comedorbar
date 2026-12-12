@@ -356,7 +356,7 @@ Pages.delivery.addItem = async function(pedidoId) {
   const firstCat = cats[0]?.id;
 
   UI.modal({
-    title: 'Agregar Ítem', size: 'modal-md',
+    title: 'Agregar Ítem', size: 'modal-md', cierre: 'fuera',
     body: `
       <div id="dv-cat-tabs" class="cat-tabs" style="margin-bottom:12px"></div>
       <div id="dv-prod-grid" class="productos-grid" style="max-height:260px;overflow-y:auto"></div>

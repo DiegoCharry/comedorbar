@@ -556,7 +556,7 @@ Pages.caja._cerrar = async function() {
   if (raw === '') {
     Pages.caja._pend = { no_conte: true, observaciones: obs };
     UI.modal({
-      title: 'Falta el efectivo contado', size: 'modal-sm',
+      title: 'Falta el efectivo contado', size: 'modal-sm', cierre: 'fuera',
       body: `<p style="color:var(--text2);line-height:1.5">No cargaste el efectivo contado. Vacío <b>no</b> se toma como cero.</p>
              <p style="color:var(--text3);font-size:12px;line-height:1.5;margin-top:8px">Si cerrás igual, el cierre queda marcado
              como <b>Sin contar</b> (sin diferencia calculada).</p>`,
@@ -622,7 +622,7 @@ Pages.caja._mesasAbiertas = function(pend) {
   const total = pend.reduce((s, m) => s + parseFloat(m.importe || 0), 0);
   UI.closeAllModals();
   UI.modal({
-    title: 'No se puede cerrar la caja', size: 'modal-md',
+    title: 'No se puede cerrar la caja', size: 'modal-md', cierre: 'fuera',
     body: `<p style="color:var(--text2);margin-bottom:10px">Hay <strong>${pend.length} mesa${pend.length > 1 ? 's' : ''} con consumo sin cobrar</strong>
              (${UI.money(total, sym)}). Cobralas o anulalas con motivo; las mesas abiertas sin productos no cuentan.</p>
            <table style="width:100%;font-size:13px" id="cc-mesas-abiertas">
@@ -689,7 +689,7 @@ Pages.caja._confirmarDiferencia = function(r, conteoId) {
     : fila('+ Efectivo cobrado (mesas, delivery y barra)', UI.money(parseFloat(c.efectivo_esperado || 0) - parseFloat(c.fondo_inicial || 0), sym));
   UI.closeAllModals();
   UI.modal({
-    title: falt ? `Faltante de efectivo: ${monto}` : `Sobrante de efectivo: ${monto}`, size: 'modal-sm',
+    title: falt ? `Faltante de efectivo: ${monto}` : `Sobrante de efectivo: ${monto}`, size: 'modal-sm', cierre: 'fuera',
     body: `<p style="color:${falt ? 'var(--red)' : 'var(--amber)'};font-weight:600;margin-bottom:10px">
              ${falt ? `En la caja hay ${monto} MENOS de lo esperado.` : `En la caja hay ${monto} MÁS de lo esperado.`}</p>
            <table style="width:100%;font-size:13px">

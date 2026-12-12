@@ -202,8 +202,13 @@ const App = (() => {
   // Pantallas que el mozo no abre aunque llegue por cualquier camino: va a Mesas.
   const _NO_MESERO = ['bar', 'delivery'];
 
-  async function navigate(page) {
+  async function navigate(page, sinPreguntar) {
     if (_user && _user.rol === 'mesero' && _NO_MESERO.includes(page)) page = 'mesas';
+    // Configuración con cambios sin guardar: preguntar antes de dejarla (o redibujarla).
+    // «Seguir editando» no toca nada: sigue en Configuración con lo escrito.
+    if (!sinPreguntar && _page === 'config' && Pages.config?._pendientes?.().length) {
+      return Pages.config._salir(() => navigate(page, true));
+    }
     _page = page;
 
     // Sidebar activo
@@ -400,7 +405,7 @@ const App = (() => {
         _fondoPend = fondo;
         const j = String(e.data.jornada || '').split('-').reverse().join('/');
         UI.modal({
-          title: 'Jornada anterior sin cerrar', size: 'modal-sm',
+          title: 'Jornada anterior sin cerrar', size: 'modal-sm', cierre: 'fuera',
           body: `<p style="color:var(--amber);font-weight:600;margin-bottom:8px">⚠ La jornada del ${j} quedó sin cerrar.</p>
                  <p style="color:var(--text2);line-height:1.5">Lo recomendable es cerrarla primero (Caja). Si abrís el turno de hoy,
                  esa jornada queda <b>sin cierre</b> y sus ventas no entran en el turno de hoy.</p>`,
@@ -461,7 +466,7 @@ const MobileNav = {
       ] : []),
     ];
     UI.modal({
-      title: 'Ir a…', size: 'modal-sm',
+      title: 'Ir a…', size: 'modal-sm', cierre: 'fuera',
       body: `<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;padding-bottom:4px">
         ${items.map(i => `
           <button onclick="UI.closeAllModals();App.navigate('${i.page}')"

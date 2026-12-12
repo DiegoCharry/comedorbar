@@ -11,8 +11,18 @@ const UI = {
   },
 
   /* ── Modal ─────────────────────────────────────── */
+  /* cierre (cómo se cierra además de X / Cancelar / Guardar):
+       'form'    (por defecto) formulario: el clic en el fondo NO cierra; Esc cierra
+                 si no hubo cambios y, con cambios, pregunta «¿Descartar los cambios?».
+       'fuera'   selector de venta, confirmación, aviso o informativo: cierran con
+                 clic en el fondo y con Esc.
+       'cambios' «Agregar al pedido»: como 'fuera' mientras no se tocó nada; si se
+                 escribió una nota o se cambió la cantidad, el fondo no cierra y Esc
+                 pregunta.
+     Clic en el fondo = botón apretado Y soltado sobre el fondo: arrastrar para
+     seleccionar texto y soltar afuera no cierra ninguno. */
   _modals: [],
-  modal({ title, body, footer, size = 'modal-md', onClose } = {}) {
+  modal({ title, body, footer, size = 'modal-md', onClose, cierre = 'form' } = {}) {
     const overlay = document.createElement('div');
     overlay.className = 'modal-overlay';
 
@@ -29,9 +39,74 @@ const UI = {
 
     document.body.appendChild(overlay);
     overlay._onClose = onClose;
+    overlay._cierre = cierre;
     this._modals.push(overlay);
-    overlay.addEventListener('click', e => { if (e.target === overlay) this.closeModal(overlay); });
+    let bajoFondo = false, subioFondo = false;
+    overlay.addEventListener('pointerdown', e => { bajoFondo = e.target === overlay; subioFondo = false; });
+    overlay.addEventListener('pointerup',   e => { subioFondo = bajoFondo && e.target === overlay; });
+    overlay.addEventListener('click', e => {
+      const fondo = e.target === overlay && bajoFondo && subioFondo;
+      bajoFondo = subioFondo = false;
+      if (fondo) this._cerrarPor(overlay, 'fondo');
+    });
+    // Foto de los campos al primer gesto del usuario dentro de la ventana (antes de que
+    // cambie nada): lo que llega cargado después por código no cuenta como cambio.
+    const foto = () => { if (overlay._foto == null) overlay._foto = this._campos(overlay); };
+    overlay.addEventListener('pointerdown', foto, true);
+    overlay.addEventListener('keydown', foto, true);
+    overlay.addEventListener('beforeinput', foto, true);   // pegar, dictado, autocompletar
     return overlay;
+  },
+
+  /* Valores de los campos de la ventana, para saber si hubo cambios. */
+  _campos(ov) {
+    return [...ov.querySelectorAll('.modal input, .modal select, .modal textarea')].map(el =>
+      el.type === 'checkbox' || el.type === 'radio' ? (el.checked ? '1' : '0')
+      : el.type === 'file' ? `${el.files ? el.files.length : 0}:${el.value}`
+      : el.value).join('\u0001');
+  },
+  modalConCambios(ov) { return ov._foto != null && this._campos(ov) !== ov._foto; },
+
+  /* El fondo o Esc piden cerrar: decide según el tipo de ventana. */
+  _cerrarPor(ov, via) {
+    const tipo = ov._cierre || 'form';
+    if (tipo === 'fuera') return this.closeModal(ov);
+    const cambios = this.modalConCambios(ov);
+    if (via === 'fondo') {
+      if (tipo === 'cambios' && !cambios) return this.closeModal(ov);
+      return this._rebote(ov);                     // formulario o con cambios: no se cierra
+    }
+    if (!cambios) return this.closeModal(ov);      // Esc sin cambios
+    this.descartar(() => this.closeModal(ov));     // Esc con cambios
+  },
+  /* Aviso visual de que la ventana sigue abierta (clic en el fondo de un formulario). */
+  _rebote(ov) {
+    const m = ov.querySelector('.modal');
+    if (!m) return;
+    m.classList.remove('rebote'); void m.offsetWidth; m.classList.add('rebote');
+  },
+  /* «¿Descartar los cambios?»: Descartar ejecuta onDescartar; Seguir editando (o
+     Esc, o clic afuera) vuelve a lo que se estaba escribiendo sin tocar nada. */
+  descartar(onDescartar, detalle = '') {
+    const ov = this.modal({
+      title: '¿Descartar los cambios?', size: 'modal-sm', cierre: 'fuera',
+      body: `<p style="color:var(--text2);line-height:1.5">${detalle || 'Lo que escribiste no se guardó.'}</p>`,
+      footer: `<button class="btn btn-ghost" id="_desc_seguir">Seguir editando</button>
+               <button class="btn btn-danger" id="_desc_ok">Descartar</button>`
+    });
+    ov.querySelector('#_desc_seguir').onclick = () => this.closeModal(ov);
+    ov.querySelector('#_desc_ok').onclick = () => { this.closeModal(ov); onDescartar(); };
+    setTimeout(() => ov.querySelector('#_desc_seguir')?.focus(), 50);
+    return ov;
+  },
+  /* Esc: actúa sobre la ventana de arriba (las que se están cerrando no cuentan). */
+  _teclaEsc(e) {
+    if (e.key !== 'Escape' || e.repeat) return;
+    const vivos = this._modals.filter(m => !m.classList.contains('closing') && m.isConnected);
+    const top = vivos[vivos.length - 1];
+    if (!top) return;
+    e.preventDefault();
+    this._cerrarPor(top, 'esc');
   },
 
   closeModal(ref) {
@@ -50,7 +125,7 @@ const UI = {
   confirm(msg, action) {
     const ov = this.modal({
       title: 'Confirmar',
-      size: 'modal-sm',
+      size: 'modal-sm', cierre: 'fuera',
       body: `<p style="color:var(--text2)">${msg}</p>`,
       footer: `<button class="btn btn-ghost" onclick="UI.closeModal(this)">Cancelar</button>
                <button class="btn btn-danger" id="_confirm_btn">Confirmar</button>`
@@ -246,7 +321,7 @@ UI.fmt = {
       let listo = false;
       const fin = v => { if (listo) return; listo = true; resolve(v); };
       const ov = UI.modal({
-        title: this.esc(prod.nombre), size: 'modal-sm pres-modal',
+        title: this.esc(prod.nombre), size: 'modal-sm pres-modal', cierre: 'fuera',
         body: this.botonesHtml(prod, sym, 'elegir'),
         onClose: () => fin(undefined),
       });
@@ -325,3 +400,5 @@ UI.busca = {
     return `<div class="empty-state" style="grid-column:1/-1;padding:20px"><p>Nada con «${UI.fmt.esc(txt)}»</p></div>`;
   },
 };
+
+document.addEventListener('keydown', e => UI._teclaEsc(e));

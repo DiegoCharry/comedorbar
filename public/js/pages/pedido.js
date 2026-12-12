@@ -230,6 +230,7 @@ Pages.pedido.addItem = async function(ordenId, mesaId, prodId) {
   const conSelector = prod && UI.fmt.directa(prod) === undefined;
   const ov = UI.modal({
     title: conSelector ? UI.fmt.esc(prod.nombre) : 'Agregar al pedido', size: 'modal-sm',
+    cierre: 'cambios',   // como selector mientras no se toque; con nota o cantidad cambiada, no se pierde
     body: `
       ${conSelector ? `<div class="form-group"><label>Formato</label>${UI.fmt.botonesHtml(prod, sym, 'add')}</div>` : ''}
       <div class="form-group"><label>Cantidad</label>

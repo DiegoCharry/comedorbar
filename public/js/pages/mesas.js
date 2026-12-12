@@ -49,7 +49,7 @@ Pages.mesas = async function() {
 /* ── QR de acceso desde celulares/tablets del local ───────── */
 Pages.mesas._qrUrls = [];
 Pages.mesas.qrAcceso = async function() {
-  UI.modal({ title: 'Entrar desde un celular o tablet', size: 'modal-sm',
+  UI.modal({ title: 'Entrar desde un celular o tablet', size: 'modal-sm', cierre: 'fuera',
              body: `<div id="qr-acceso-cuerpo" style="text-align:center;padding:20px">${UI.spin()}
                <div id="qr-acceso-buscando" style="margin-top:10px;font-size:13px;color:var(--text2)">Buscando red…</div></div>` });
   const cuerpo = document.getElementById('qr-acceso-cuerpo');

@@ -840,3 +840,7 @@ textarea.form-control { resize:vertical; min-height:72px; }
 @media(max-width:768px) {
   .busca-input { font-size:16px; }   /* 16px: el celular no hace zoom al tocar el campo */
 }
+
+/* Formulario: el clic en el fondo no cierra; un rebote breve indica que sigue abierto */
+.modal.rebote { animation: modal-rebote .22s ease; }
+@keyframes modal-rebote { 0%,100% { transform: scale(1); } 40% { transform: scale(1.015); } }
