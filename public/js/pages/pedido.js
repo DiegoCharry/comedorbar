@@ -57,11 +57,11 @@ Pages.pedido = async function(mesaId, ordenId) {
       btn.style.setProperty('--cat-color', cat.color);
       btn.dataset.catId = cat.id;
       btn.addEventListener('click', () => {
-        document.querySelectorAll('.cat-tab').forEach(b => b.classList.remove('active'));
+        catTabs.querySelectorAll('.cat-tab').forEach(b => { b.classList.remove('active'); b.style.background = ''; });
         btn.classList.add('active');
+        btn.style.background = cat.color;
         activeCat = cat.id;
         renderProductos(cat.id);
-        if (btn.classList.contains('active')) btn.style.background = cat.color;
       });
       if (cat.id === activeCat) btn.style.background = cat.color;
       catTabs.appendChild(btn);
