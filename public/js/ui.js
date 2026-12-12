@@ -333,7 +333,7 @@ UI.fmt = {
 };
 
 /* ── Orden de productos y buscador de las pantallas de venta ──────────────────
-   - tag(p): insignia grande con productos.orden en la esquina superior derecha de la
+   - tag(p): insignia con productos.orden en la esquina superior izquierda de la
      tarjeta (si Configuración → mostrar_orden no es '0'; sin orden, nada). Va como hijo
      directo de la tarjeta (position:relative) y no captura toques: tocarla es tocar la
      tarjeta. El nombre se muestra limpio; comandas y tickets no la muestran.
