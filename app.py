@@ -232,7 +232,10 @@ def make_token(user):
     payload = json.dumps({"id": user["id"], "username": user["username"],
                           "nombre": user["nombre"], "rol": user["rol"],
                           "color": user.get("color") or "#e67e22",
-                          "exp": int(time.time()) + 43200})
+                          "exp": int(time.time()) + 43200,
+                          # único por sesión: dos logins en el mismo segundo no comparten
+                          # token (cerrar sesión en uno no saca al otro)
+                          "jti": os.urandom(8).hex()})
     b64     = base64.b64encode(payload.encode()).decode()
     sig     = hmac.new(SECRET.encode(), b64.encode(), hashlib.sha256).hexdigest()
     return f"{b64}.{sig}"
@@ -283,7 +286,7 @@ def auth_required(f):
         if not token:
             token = request.args.get("token","")
         user = verify_token(token)
-        if not user: return jsonify({"error":"No autenticado"}), 401
+        if not user or _token_revocado(token): return jsonify({"error":"No autenticado"}), 401
         g.user = user
         if request.endpoint not in _ENDPOINTS_SIN_CAMBIO_CLAVE:
             row = qone("SELECT password FROM usuarios WHERE id=?", (user["id"],))
@@ -568,6 +571,7 @@ def init_db():
     db.commit()
     _migrar_formatos(db)
     _migrar_orden_productos(db)
+    _migrar_tokens_revocados(db)
     db.close()
 
 # ─── FORMATOS POR CATEGORIA (porción / media / completa, media pinta / pinta…) ─
@@ -684,6 +688,30 @@ def _migrar_orden_productos(db):
         db.execute("ALTER TABLE productos ADD COLUMN orden INTEGER")
     db.execute("INSERT OR IGNORE INTO config (clave,valor) VALUES ('mostrar_orden','1')")
     db.commit()
+
+# ─── Sesiones cerradas ─────────────────────────────────────────────────────────
+# Los tokens son HMAC sin estado (12 h). Cerrar sesión borraba solo la cookie: el
+# token seguía sirviendo hasta vencer (por ejemplo, el guardado en el navegador o
+# uno copiado). Al cerrar sesión se anota la huella (sha256) de ESE token hasta su
+# vencimiento; auth_required la rechaza. Es por token, no por usuario: cerrar sesión
+# en un celular no saca al mismo usuario de otro dispositivo.
+def _migrar_tokens_revocados(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS tokens_revocados (
+        huella TEXT PRIMARY KEY,
+        exp    INTEGER NOT NULL
+    )""")
+    db.commit()
+
+def _huella_token(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+
+def _token_revocado(token):
+    return qone("SELECT 1 FROM tokens_revocados WHERE huella=?", (_huella_token(token),)) is not None
+
+def _token_de_request():
+    """El token como lo lee auth_required: cabecera, cookie o ?token=."""
+    token = request.headers.get("Authorization", "").replace("Bearer ", "")
+    return token or request.cookies.get("token", "") or request.args.get("token", "")
 
 class OrdenError(ValueError):
     """Orden de producto invalido: 400."""
@@ -1018,8 +1046,23 @@ def login():
 
 @app.post("/api/auth/logout")
 def logout():
+    token = _token_de_request()
+    user  = verify_token(token) if token else None
+    if user:
+        q("INSERT OR IGNORE INTO tokens_revocados (huella, exp) VALUES (?,?)",
+          (_huella_token(token), int(user.get("exp") or time.time() + 43200)))
+        q("DELETE FROM tokens_revocados WHERE exp < ?", (int(time.time()),))   # los vencidos ya no sirven igual
+        log_action("Cerró sesión", "", nombre=user.get("nombre", ""), color=user.get("color", ""))
     resp = jsonify({"ok":True})
     resp.delete_cookie("token")
+    return resp
+
+@app.after_request
+def _api_sin_cache(resp):
+    # Datos de la API nunca en la caché del navegador: tras cerrar sesión, «atrás»
+    # no puede mostrar respuestas del usuario anterior.
+    if request.path.startswith("/api/") and "Cache-Control" not in resp.headers:
+        resp.headers["Cache-Control"] = "no-store"
     return resp
 
 @app.get("/carta")

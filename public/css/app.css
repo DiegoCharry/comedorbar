@@ -844,3 +844,12 @@ textarea.form-control { resize:vertical; min-height:72px; }
 /* Formulario: el clic en el fondo no cierra; un rebote breve indica que sigue abierto */
 .modal.rebote { animation: modal-rebote .22s ease; }
 @keyframes modal-rebote { 0%,100% { transform: scale(1); } 40% { transform: scale(1.015); } }
+
+/* Menú «Ir a…» (celular/tablet): usuario actual y Cerrar sesión */
+.mnav-usuario { display:flex; align-items:center; gap:10px; padding:10px 12px; margin-bottom:12px;
+  background:var(--bg3); border:1px solid var(--border); border-radius:var(--radius-lg); }
+.mnav-usuario .avatar { width:36px; height:36px; border-radius:50%; color:#fff; font-weight:700; font-size:14px;
+  display:flex; align-items:center; justify-content:center; flex-shrink:0; }
+.mnav-usuario .uname { font-weight:700; font-size:14px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.mnav-usuario .urole { font-size:12px; color:var(--text3); }
+.mnav-salir { display:inline-flex; align-items:center; gap:6px; color:var(--red); border-color:var(--red); white-space:nowrap; }

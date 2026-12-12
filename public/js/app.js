@@ -5,6 +5,8 @@ const App = (() => {
   let _page         = 'mesas';
   let _config       = {};
   let _pollTimer    = null;
+  let _deliveryTimer = null;
+  let _saliendo     = false;
   let _cajaAbierta     = false;
   let _cajaVencido     = null;   // turno abierto de una jornada ya terminada (se sigue vendiendo)
   let _cajaCorte       = '08:00';
@@ -151,7 +153,7 @@ const App = (() => {
 
     // Usuario en sidebar
     document.getElementById('user-name').textContent   = _user.nombre;
-    document.getElementById('user-role').textContent   = { admin:'Administrador', caja:'Cajero', mesero:'Mesero', owner:'Owner' }[_user.rol] || _user.rol;
+    document.getElementById('user-role').textContent   = rolNombre(_user.rol);
     const _avatarEl = document.getElementById('user-avatar');
     _avatarEl.textContent = _user.nombre[0].toUpperCase();
     if (_user.color) _avatarEl.style.background = _user.color;
@@ -188,14 +190,52 @@ const App = (() => {
     ActivityLog.init();
   }
 
-  function logout() {
-    API.post('/api/auth/logout').catch(() => {});
+  /* Nombre visible del rol (sidebar y menú «Ir a…»). */
+  function rolNombre(rol) {
+    return { admin:'Administrador', caja:'Cajero', mesero:'Mesero', owner:'Owner' }[rol] || rol || '';
+  }
+
+  /* Cierre de sesión pedido por el usuario (sidebar o menú «Ir a…»): si hay un
+     formulario con cambios o Configuración con cambios sin guardar, pregunta antes. */
+  function cerrarSesion() {
+    const formSucio = UI._modals.some(m => !m.classList.contains('closing') && m.isConnected
+                                        && (m._cierre || 'form') !== 'fuera' && UI.modalConCambios(m));
+    const cfg = (_page === 'config' && Pages.config?._pendientes?.()) || [];
+    if (!formSucio && !cfg.length) return logout();
+    const esc = UI.fmt.esc;
+    const det = cfg.length
+      ? `Hay cambios sin guardar en <b>${cfg.map(esc).join('</b>, <b>')}</b>. Si cerrás sesión, se pierden.`
+      : 'Hay un formulario con cambios sin guardar. Si cerrás sesión, se pierden.';
+    UI.descartar(() => logout(), det);
+  }
+
+  /* Logout real (también al vencer la sesión: 401, o desde «Cambiar contraseña»):
+     el servidor invalida ESTE token y borra la cookie; acá se borra el usuario y el
+     token guardados y se recarga la página. La recarga descarta todo lo del usuario
+     anterior: pantallas dibujadas, cachés (productos, mesas, config), temporizadores
+     y refrescos, ventanas abiertas y los menús según su rol. location.replace no deja
+     una entrada en el historial: «atrás» no vuelve a la sesión cerrada. */
+  async function logout() {
+    if (_saliendo) return;
+    const tok = API.getToken();
+    if (!tok && !_user && !localStorage.getItem('cb_user')) { showLogin(); return; }   // ya estaba afuera
+    _saliendo = true;
+    stopPoll();
+    if (tok) {
+      try {
+        await Promise.race([
+          fetch('/api/auth/logout', { method: 'POST', credentials: 'include',
+                                      headers: { 'Authorization': 'Bearer ' + tok } }),
+          new Promise(r => setTimeout(r, 3000)),          // sin red: se sale igual
+        ]);
+      } catch {}
+    }
     API.setToken('');
     localStorage.removeItem('cb_token');
     localStorage.removeItem('cb_user');
+    try { sessionStorage.clear(); } catch {}
     _user = null;
-    stopPoll();
-    showLogin();
+    location.replace(location.pathname);
   }
 
   /* ── Navegación ────────────────────────────────── */
@@ -341,10 +381,10 @@ const App = (() => {
 
     // Alertas de delivery cada 60 segundos
     _checkDeliveryAlerts();
-    setInterval(_checkDeliveryAlerts, 60000);
+    _deliveryTimer = setInterval(_checkDeliveryAlerts, 60000);
   }
 
-  function stopPoll() { clearInterval(_pollTimer); }
+  function stopPoll() { clearInterval(_pollTimer); clearInterval(_deliveryTimer); }
 
   /* ── Getters ────────────────────────────────────── */
   function user()              { return _user; }
@@ -440,10 +480,16 @@ const App = (() => {
   // Jornada actual (YYYY-MM-DD) segun el servidor; si todavia no respondio, la fecha local.
   function jornada() { return _jornada || new Date().toLocaleDateString('sv'); }
 
-  return { init, logout, navigate, setActivePage, toggleTheme, user, config, reloadConfig, jornada, cajaAbierta, cajaSinApertura, cajaCierre, setCajaAbierta, cajaTurnoVencido, jornadaSinCerrar, conteosPendientes, page, checkCaja, abrirCaja, _confirmarApertura, shutdown, veDelivery };
+  return { init, logout, cerrarSesion, rolNombre, navigate, setActivePage, toggleTheme, user, config, reloadConfig, jornada, cajaAbierta, cajaSinApertura, cajaCierre, setCajaAbierta, cajaTurnoVencido, jornadaSinCerrar, conteosPendientes, page, checkCaja, abrirCaja, _confirmarApertura, shutdown, veDelivery };
 })();
 
 document.addEventListener('DOMContentLoaded', () => App.init());
+
+/* Página restaurada desde la caché de atrás/adelante del navegador (bfcache) sin
+   sesión guardada: recargar, para mostrar el login y no la pantalla anterior. */
+window.addEventListener('pageshow', e => {
+  if (e.persisted && !localStorage.getItem('cb_token')) location.reload();
+});
 
 /* ── Mobile Nav: menú "Más" ─────────────────────────────── */
 const MobileNav = {
@@ -465,9 +511,22 @@ const MobileNav = {
         { page:'config',    label:'Config',     icon:'⚙️' },
       ] : []),
     ];
+    const u = App.user() || {};
+    const esc = UI.fmt.esc;
     UI.modal({
       title: 'Ir a…', size: 'modal-sm', cierre: 'fuera',
-      body: `<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;padding-bottom:4px">
+      body: `<div class="mnav-usuario">
+        <div class="avatar" style="background:${esc(u.color || '#e67e22')}">${esc((u.nombre || '?')[0].toUpperCase())}</div>
+        <div style="flex:1;min-width:0">
+          <div class="uname" id="mnav-user-name">${esc(u.nombre || '')}</div>
+          <div class="urole" id="mnav-user-role">${esc(App.rolNombre(u.rol))}</div>
+        </div>
+        <button class="btn btn-ghost btn-sm mnav-salir" id="mnav-logout" onclick="UI.closeModal(this);App.cerrarSesion()">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4"/><polyline points="16,17 21,12 16,7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+          Cerrar sesión
+        </button>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;padding-bottom:4px">
         ${items.map(i => `
           <button onclick="UI.closeAllModals();App.navigate('${i.page}')"
             style="display:flex;flex-direction:column;align-items:center;gap:8px;padding:16px 8px;
