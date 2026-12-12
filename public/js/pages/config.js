@@ -58,8 +58,27 @@ Pages.config = async function() {
             <div class="form-group" style="grid-column:1/-1"><label>Pie de ticket</label>
               <input class="form-control" id="cfg-pie" value="${cfg.ticket_pie || ''}">
             </div>
+            <div class="form-group"><label>Alias para transferencias</label>
+              <input class="form-control" id="cfg-alias" maxlength="40" autocomplete="off" spellcheck="false" placeholder="ej: mi.local.mp"
+                value="${UI.fmt.esc(cfg.alias_transferencia || '')}" oninput="Pages.config._avisoAlias()">
+              <div class="pres-aviso" id="cfg-alias-aviso"></div>
+            </div>
+            <div class="form-group"><label>Titular <span style="font-weight:400;color:var(--text3)">(opcional)</span></label>
+              <input class="form-control" id="cfg-titular" maxlength="40" autocomplete="off" placeholder="ej: Juan Pérez"
+                value="${UI.fmt.esc(cfg.titular_transferencia || '')}">
+            </div>
           </div>
-          <div style="display:flex;align-items:center;gap:12px;margin-top:12px;padding:10px 12px;background:var(--bg3);border-radius:var(--radius);border:1px solid var(--border)">
+          <div style="display:flex;align-items:center;gap:12px;margin-top:4px;padding:10px 12px;background:var(--bg3);border-radius:var(--radius);border:1px solid var(--border)">
+            <label class="cfg-toggle" style="margin:0">
+              <input type="checkbox" id="cfg-mostrar-alias" ${cfg.mostrar_alias_pre_ticket === '1' ? 'checked' : ''}>
+              <span class="cfg-toggle-track"></span>
+            </label>
+            <div>
+              <div style="font-size:13px;font-weight:600;color:var(--text)">Mostrar el alias en el pre-ticket</div>
+              <div style="font-size:11px;color:var(--text3);margin-top:2px">Debajo del total: «Transferencias: alias» y el titular si lo cargás. No sale en el ticket final, delivery ni fichas</div>
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;gap:12px;margin-top:8px;padding:10px 12px;background:var(--bg3);border-radius:var(--radius);border:1px solid var(--border)">
             <label class="cfg-toggle" style="margin:0">
               <input type="checkbox" id="cfg-mostrar-nombre" ${cfg.mostrar_nombre !== '0' ? 'checked' : ''}>
               <span class="cfg-toggle-track"></span>
@@ -366,6 +385,7 @@ Pages.config = async function() {
     Pages.config._checkVersion();
     Pages.config._cargarRespaldos();
     Pages.config._redondeoPrevia();
+    Pages.config._avisoAlias();
 
   } catch(e) {
     content.innerHTML = `<div class="empty-state"><p class="text-red">${e.message}</p></div>`;
@@ -474,11 +494,29 @@ Pages.config._guardarLocal = async function() {
       ticket_pie:     document.getElementById('cfg-pie').value.trim(),
       mostrar_nombre: document.getElementById('cfg-mostrar-nombre').checked ? '1' : '0',
       mostrar_orden:  document.getElementById('cfg-mostrar-orden').checked ? '1' : '0',
+      alias_transferencia:      Pages.config._unaLinea(document.getElementById('cfg-alias').value),
+      titular_transferencia:    Pages.config._unaLinea(document.getElementById('cfg-titular').value),
+      mostrar_alias_pre_ticket: document.getElementById('cfg-mostrar-alias').checked ? '1' : '0',
     });
     UI.toast('Configuración guardada');
     Pages.config._guardado('local');
     App.reloadConfig();
   } catch(e) { UI.toast(e.message, 'error'); }
+};
+
+/* Alias para transferencias: una línea, espacios recortados (el servidor hace lo mismo
+   y corta en 40). Aviso sin bloquear si tiene espacios o símbolos poco habituales
+   (los alias de banco/billetera usan letras, números, puntos y guiones). */
+Pages.config._unaLinea = v => String(v || '').split(/\s+/).filter(Boolean).join(' ');
+Pages.config._avisoAlias = function() {
+  const el = document.getElementById('cfg-alias'), av = document.getElementById('cfg-alias-aviso');
+  if (!el || !av) return;
+  const v = el.value.trim();
+  const raros = [...new Set(v.replace(/\s/g, '').replace(/[A-Za-z0-9.\-]/g, ''))];
+  const avisos = [];
+  if (/\s/.test(v)) avisos.push('tiene espacios');
+  if (raros.length) avisos.push(`tiene símbolos poco habituales (${raros.join(' ')})`);
+  av.textContent = avisos.length ? `Revisá el alias: ${avisos.join(' y ')}. Se guarda igual.` : '';
 };
 
 /* ── Logos ──────────────────────────────────────────────── */
@@ -1232,7 +1270,7 @@ Pages.config._guardarRedondeo = async function() {
    grupo. Salir a otra pantalla, ⟳ o importar el Excel vuelven a dibujar la página:
    con cambios pendientes preguntan «¿Descartar los cambios?». */
 Pages.config._GRUPOS = {
-  local:   { nombre: 'Información del local', ids: ['cfg-nombre', 'cfg-tel', 'cfg-dir', 'cfg-moneda', 'cfg-pie', 'cfg-mostrar-nombre', 'cfg-mostrar-orden'] },
+  local:   { nombre: 'Información del local', ids: ['cfg-nombre', 'cfg-tel', 'cfg-dir', 'cfg-moneda', 'cfg-pie', 'cfg-alias', 'cfg-titular', 'cfg-mostrar-alias', 'cfg-mostrar-nombre', 'cfg-mostrar-orden'] },
   precios: { nombre: 'Redondeo de precios',   ids: ['cfg-redondeo'] },
   cocina:  { nombre: 'Impresora de cocina',   ids: ['cfg-printer-ip', 'cfg-printer-nom'] },
   barra:   { nombre: 'Impresora de barra',    ids: ['cfg-printer-ip-barra', 'cfg-printer-nom-barra'] },

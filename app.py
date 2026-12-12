@@ -4,6 +4,7 @@ Backend: Flask + SQLite
 """
 import os, sys, sqlite3, hashlib, secrets, time, shutil, socket, struct, subprocess
 from datetime import datetime, date
+import textwrap, html as _html
 from pathlib import Path
 from functools import wraps
 from flask import Flask, request, jsonify, send_from_directory, send_file, g, abort, Response
@@ -5463,8 +5464,32 @@ def set_config():
                 return jsonify({"error": msg}), 409
             corte_log = f"{actual} → {v}"
         d["jornada_corte"] = v
+    alias_logs = []
+    for clave, nombre in _ALIAS_CFG:
+        if clave in d:
+            v = "" if d[clave] is None else d[clave]
+            if not isinstance(v, str):
+                return jsonify({"error": f"Revisá {nombre}: tiene que ser texto"}), 400
+            v = _una_linea(v)
+            if len(v) > _ALIAS_MAX:
+                return jsonify({"error": f"Revisá {nombre}: hasta {_ALIAS_MAX} caracteres (tiene {len(v)})"}), 400
+            antes = ((qone("SELECT valor FROM config WHERE clave=?", (clave,)) or [""])[0]) or ""
+            d[clave] = v
+            if v != antes:
+                alias_logs.append((f"Cambió {nombre[3:] if nombre.startswith('el ') else nombre}",
+                                   f"«{antes or '(vacío)'}» → «{v or '(vacío)'}»"))
+    if "mostrar_alias_pre_ticket" in d:
+        v = str(d["mostrar_alias_pre_ticket"]).strip()
+        if v not in ("0", "1"):
+            return jsonify({"error": "mostrar_alias_pre_ticket tiene que ser 0 o 1"}), 400
+        antes = ((qone("SELECT valor FROM config WHERE clave='mostrar_alias_pre_ticket'") or ["0"])[0]) or "0"
+        d["mostrar_alias_pre_ticket"] = v
+        if v != antes:
+            alias_logs.append(("Cambió mostrar el alias en el pre-ticket", f"{'sí' if antes == '1' else 'no'} → {'sí' if v == '1' else 'no'}"))
     for k, v in d.items():
         q("INSERT OR REPLACE INTO config (clave,valor) VALUES (?,?)", (k, v))
+    for accion, detalle in alias_logs:
+        log_action(accion, detalle)
     if redondeo_log:
         log_action("Cambió el redondeo de precios", redondeo_log)
     if corte_log:
@@ -6307,6 +6332,26 @@ def _html_por_sector(v, fmt):
 def get_config_dict():
     return {r["clave"]: r["valor"] for r in q("SELECT clave,valor FROM config")}
 
+# ─── Alias para transferencias (solo en el PRE-ticket) ────────────────────────
+# Configuracion -> Informacion del local. Las claves no llevan clave/key/token/secret/
+# password (el filtro de claves sensibles de PUT /api/config las rechazaria).
+_ALIAS_CFG = (("alias_transferencia", "el alias para transferencias"),
+              ("titular_transferencia", "el titular de las transferencias"))
+_ALIAS_MAX = 40
+
+def _una_linea(v):
+    """Sin saltos de linea ni tabs, espacios recortados y simples."""
+    return " ".join(str(v).split())
+
+def _alias_pre_ticket(cfg):
+    """Lineas a imprimir debajo del total del pre-ticket: [] si el interruptor esta
+    apagado o no hay alias (el ticket queda como antes)."""
+    alias = _una_linea(cfg.get("alias_transferencia") or "")
+    if cfg.get("mostrar_alias_pre_ticket") != "1" or not alias:
+        return []
+    titular = _una_linea(cfg.get("titular_transferencia") or "")
+    return [("Transferencias: ", alias)] + ([("Titular: ", titular)] if titular else [])
+
 def cfg_nombre(cfg):
     """Devuelve el nombre del local si mostrar_nombre está activo, o cadena vacía."""
     if cfg.get("mostrar_nombre", "1") == "1":
@@ -6351,6 +6396,11 @@ def print_ticket(oid):
     logo_src = cfg.get("logo_ticket") or cfg.get("logo") or ""
     logo_tag = f'<img src="{logo_src}" style="max-height:60px;max-width:64mm;display:block;margin:0 auto 6px" alt="logo">' if logo_src else ""
 
+    alias_html = ""
+    if not orden.get("forma_pago"):          # misma condición que el pre-ticket ESC/POS
+        lineas = _alias_pre_ticket(cfg)
+        if lineas:
+            alias_html = "".join(f'<div class="c pago">{_html.escape(et)}<b>{_html.escape(va)}</b></div>' for et, va in lineas) + "\n<hr>\n"
     html = f"""<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8"><title>Ticket #{oid}</title>
 <style>
 *{{margin:0;padding:0;box-sizing:border-box}}
@@ -6387,7 +6437,7 @@ td.c{{text-align:center;white-space:nowrap;padding:3px 4px}}
 <tr class="tt"><td colspan="2">TOTAL</td><td class="r">{fmt(orden["total"])}</td></tr>
 </table>
 <hr>
-<div class="pago">Pago: <b>{orden.get("forma_pago","—")}</b></div>
+{alias_html}<div class="pago">Pago: <b>{orden.get("forma_pago","—")}</b></div>
 <hr>
 <div class="c pie">{cfg.get("ticket_pie","!Gracias por su visita!")}</div><br>
 <script>window.onload=()=>{{window.print()}}</script></body></html>"""
@@ -6556,6 +6606,17 @@ def imprimir_ticket_escpos(oid):
     e.text("==========================================\n")
     e.bold(True).size(1, 2).text(f"TOTAL  {fmt(orden['total'])}\n").size(1, 1).bold(False)
     e.text("==========================================\n")
+
+    # Alias para transferencias: solo en el pre-ticket (orden sin forma de pago), con el
+    # interruptor prendido y un alias cargado. Envuelve a LINE_W (80 mm): un alias de
+    # hasta 40 caracteres nunca se parte; ESCPOS.text limpia los caracteres raros.
+    if es_preticket:
+        lineas = _alias_pre_ticket(cfg)
+        for etiqueta, valor in lineas:
+            for parte in textwrap.wrap(etiqueta + valor, LINE_W, break_on_hyphens=False) or [""]:
+                e.bold(etiqueta.startswith("Transf")).text(parte + "\n").bold(False)
+        if lineas:
+            e.text("------------------------------------------\n")
 
     # Pago
     if not es_preticket:
