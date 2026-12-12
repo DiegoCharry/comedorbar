@@ -6396,12 +6396,16 @@ def print_ticket(oid):
     logo_src = cfg.get("logo_ticket") or cfg.get("logo") or ""
     logo_tag = f'<img src="{logo_src}" style="max-height:60px;max-width:64mm;display:block;margin:0 auto 6px" alt="logo">' if logo_src else ""
 
+    # Sin forma de pago es el PRE-ticket: así se titula y no lleva la línea «Pago:».
+    # Con forma de pago el HTML queda exactamente como antes.
+    tipo_txt  = "Ticket" if orden.get("forma_pago") else "Pre-ticket"
+    pago_html = f'<div class="pago">Pago: <b>{orden.get("forma_pago","—")}</b></div>\n<hr>\n' if orden.get("forma_pago") else ""
     alias_html = ""
     if not orden.get("forma_pago"):          # misma condición que el pre-ticket ESC/POS
         lineas = _alias_pre_ticket(cfg)
         if lineas:
             alias_html = "".join(f'<div class="c pago">{_html.escape(et)}<b>{_html.escape(va)}</b></div>' for et, va in lineas) + "\n<hr>\n"
-    html = f"""<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8"><title>Ticket #{oid}</title>
+    html = f"""<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8"><title>{tipo_txt} #{oid}</title>
 <style>
 *{{margin:0;padding:0;box-sizing:border-box}}
 html{{display:flex;justify-content:center;min-height:100%;background:#e8e8e8}}
@@ -6428,7 +6432,7 @@ td.c{{text-align:center;white-space:nowrap;padding:3px 4px}}
 {f'<div class="c sub">{cfg["direccion"]}</div>' if cfg.get("direccion") else ""}
 {f'<div class="c sub">Tel: {cfg["telefono"]}</div>' if cfg.get("telefono") else ""}
 <hr>
-<div class="c mesa">{mesa["nombre"]} &mdash; Ticket #{oid}</div>
+<div class="c mesa">{mesa["nombre"]} &mdash; {tipo_txt} #{oid}</div>
 <div class="c fecha">{fdt(orden.get("cerrada_at") or datetime.now().isoformat())}</div>
 <hr>
 <table>
@@ -6437,9 +6441,7 @@ td.c{{text-align:center;white-space:nowrap;padding:3px 4px}}
 <tr class="tt"><td colspan="2">TOTAL</td><td class="r">{fmt(orden["total"])}</td></tr>
 </table>
 <hr>
-{alias_html}<div class="pago">Pago: <b>{orden.get("forma_pago","—")}</b></div>
-<hr>
-<div class="c pie">{cfg.get("ticket_pie","!Gracias por su visita!")}</div><br>
+{alias_html}{pago_html}<div class="c pie">{cfg.get("ticket_pie","!Gracias por su visita!")}</div><br>
 <script>window.onload=()=>{{window.print()}}</script></body></html>"""
     return html, 200, {"Content-Type":"text/html;charset=utf-8"}
 
