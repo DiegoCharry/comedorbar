@@ -60,7 +60,8 @@ const ForzarPassword = (() => {
         const btn = $('#fp-guardar');
         btn.disabled = true;
         try {
-          await API.post('/api/auth/cambiar-password', { actual, nueva });
+          const r = await API.post('/api/auth/cambiar-password', { actual, nueva, repetir: confirmar });
+          if (r && r.token) API.setToken(r.token);   // las sesiones anteriores se cerraron
           UI.toast('Contraseña actualizada');
           terminar(true);
         } catch (e) {

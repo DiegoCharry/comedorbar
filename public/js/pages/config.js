@@ -1021,9 +1021,17 @@ Pages.config._userModal = function(u = null) {
       <div class="form-group"><label>Nombre</label>
         <input class="form-control" id="usr-nombre" value="${u?.nombre || ''}">
       </div>
-      <div class="form-group"><label>${u ? 'Nueva contraseña (dejar vacío para no cambiar)' : 'Contraseña *'}</label>
-        <input class="form-control" id="usr-pass" type="password" placeholder="${u ? '••••••••' : 'mínimo 4 caracteres'}">
+      <div class="form-group"><label>${u ? 'Nueva contraseña (vacío = no cambiar)' : 'Contraseña *'}</label>
+        ${UI.clave('usr-pass', { placeholder: `Mínimo ${UI.CLAVE_MIN} caracteres`, oninput: 'Pages.config._usrClaveCambia()' })}
       </div>
+      <div class="form-group" id="usr-pass2-box" style="${u ? 'display:none' : ''}"><label>Repetir contraseña *</label>
+        ${UI.clave('usr-pass2', { placeholder: 'La misma otra vez', oninput: 'Pages.config._usrClaveCambia()' })}
+        <div class="clave-aviso" id="usr-pass-aviso"></div>
+      </div>
+      ${u ? `<div class="form-group clave-confirma" id="usr-admin-box" style="display:none">
+        <label>${u.id === App.user()?.id ? 'Tu contraseña actual' : `Tu contraseña (${UI.fmt.esc(App.user()?.username || '')})`} *</label>
+        ${UI.clave('usr-admin', { placeholder: 'Para confirmar el cambio', autocomplete: 'current-password' })}
+      </div>` : ''}
       <div class="form-row">
         <div class="form-group"><label>Rol</label>
           <select class="form-control" id="usr-rol" data-original-rol="${u?.rol||'mesero'}"
@@ -1056,6 +1064,23 @@ Pages.config._userModal = function(u = null) {
   setTimeout(() => document.getElementById(u ? 'usr-nombre' : 'usr-username')?.focus(), 100);
 };
 
+/* Al escribir una contraseña nueva aparecen «Repetir» y (al editar) «Tu contraseña»;
+   debajo, el aviso de largo mínimo o de que no coinciden. */
+Pages.config._usrClaveCambia = function() {
+  const p1 = document.getElementById('usr-pass')?.value || '';
+  const p2 = document.getElementById('usr-pass2')?.value || '';
+  const box2 = document.getElementById('usr-pass2-box');
+  const adm  = document.getElementById('usr-admin-box');
+  const edit = !!adm;
+  if (edit) { box2.style.display = p1 ? '' : 'none'; adm.style.display = p1 ? '' : 'none'; }
+  const av = document.getElementById('usr-pass-aviso');
+  if (!av) return;
+  const msg = !p1 ? '' : p1.length < UI.CLAVE_MIN ? `Faltan ${UI.CLAVE_MIN - p1.length} caracteres (mínimo ${UI.CLAVE_MIN})`
+            : p2 && p2 !== p1 ? 'No coinciden' : p2 ? '✓ Coinciden' : '';
+  av.textContent = msg;
+  av.className = 'clave-aviso' + (msg.startsWith('✓') ? ' ok' : msg ? ' mal' : '');
+};
+
 Pages.config._nuevoUsuario = () => Pages.config._userModal(null);
 Pages.config._editUsuario  = function(id) {
   const u = Pages.config._users.find(u => u.id === id);
@@ -1069,20 +1094,29 @@ Pages.config._saveUser = async function(id) {
   const rol      = rolEl.disabled ? (rolEl.dataset.originalRol || rolEl.value) : rolEl.value;
   const activo   = id ? parseInt(document.getElementById('usr-activo')?.value ?? '1') : 1;
   const color    = document.getElementById('usr-color')?.value || '#e67e22';
+  const password2 = document.getElementById('usr-pass2')?.value || '';
+  const claveAdmin = document.getElementById('usr-admin')?.value || '';
   if (!nombre) return UI.toast('Nombre requerido', 'warn');
   if (!id && !password) return UI.toast('Contraseña requerida', 'warn');
+  if (password) {
+    if (password.length < UI.CLAVE_MIN) return UI.toast(`La contraseña debe tener al menos ${UI.CLAVE_MIN} caracteres`, 'warn');
+    if (password !== password2) return UI.toast('Las contraseñas no coinciden', 'warn');
+    if (id && !claveAdmin) return UI.toast('Escribí tu contraseña para confirmar el cambio', 'warn');
+  }
   try {
     if (id) {
       const body = { nombre, rol, activo, color };
-      if (password) body.password = password;
-      await API.put(`/api/auth/${id}`, body);
+      if (password) Object.assign(body, { password, password2, clave_admin: claveAdmin });
+      const r = await API.put(`/api/auth/${id}`, body);
+      // Cambió SU contraseña: las otras sesiones se cerraron; esta sigue con un token nuevo.
+      if (r && r.token) API.setToken(r.token);
     } else {
       const username = document.getElementById('usr-username').value.trim();
       if (!username) return UI.toast('Usuario requerido', 'warn');
-      await API.post('/api/auth', { username, nombre, password, rol, color });
+      await API.post('/api/auth', { username, nombre, password, password2, rol, color });
     }
     UI.closeAllModals();
-    UI.toast(id ? 'Usuario actualizado' : 'Usuario creado');
+    UI.toast(id ? (password ? 'Usuario actualizado (contraseña cambiada)' : 'Usuario actualizado') : 'Usuario creado');
     const users = await API.get('/api/auth');
     Pages.config._users = users;
     const tbody = document.getElementById('users-tbody');
@@ -1091,6 +1125,8 @@ Pages.config._saveUser = async function(id) {
 };
 
 Pages.config._delUsuario = function(id, username) {
+  const u = (Pages.config._users || []).find(x => x.id === id);
+  if (u && u.rol === 'admin') return Pages.config._delAdmin(id, username);
   UI.confirm(`¿Eliminar el usuario "${username}"?`, async () => {
     try {
       await API.del(`/api/auth/${id}`);
@@ -1101,6 +1137,30 @@ Pages.config._delUsuario = function(id, username) {
       if (tbody) tbody.innerHTML = Pages.config._renderUsers(users);
     } catch(e) { UI.toast(e.message, 'error'); }
   });
+};
+
+/* Eliminar un administrador: pide la contraseña de quien elimina (la valida el servidor). */
+Pages.config._delAdmin = function(id, username) {
+  const ov = UI.modal({
+    title: `Eliminar al administrador "${UI.fmt.esc(username)}"`, size: 'modal-sm',
+    body: `<p style="color:var(--text2);line-height:1.5;margin-bottom:12px">Para eliminar un administrador escribí tu contraseña.</p>
+           <div class="form-group"><label>Tu contraseña</label>${UI.clave('del-admin-clave', { autocomplete: 'current-password' })}</div>`,
+    footer: `<button class="btn btn-ghost" onclick="UI.closeModal(this)">Cancelar</button>
+             <button class="btn btn-danger" id="del-admin-ok">Eliminar</button>`
+  });
+  setTimeout(() => document.getElementById('del-admin-clave')?.focus(), 80);
+  ov.querySelector('#del-admin-ok').onclick = async () => {
+    const password = document.getElementById('del-admin-clave').value;
+    if (!password) return UI.toast('Escribí tu contraseña', 'warn');
+    try {
+      await API.del(`/api/auth/${id}`, { password });
+      UI.closeModal(ov); UI.toast('Usuario eliminado');
+      const users = await API.get('/api/auth');
+      Pages.config._users = users;
+      const tbody = document.getElementById('users-tbody');
+      if (tbody) tbody.innerHTML = Pages.config._renderUsers(users);
+    } catch (e) { UI.toast(e.message, 'error'); }
+  };
 };
 
 /* ── Carta QR ───────────────────────────────────────────── */

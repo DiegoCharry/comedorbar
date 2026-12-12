@@ -78,8 +78,11 @@ def _load_secret() -> str:
     secret_file.parent.mkdir(parents=True, exist_ok=True)
     new_secret = secrets.token_hex(32)
     secret_file.write_text(new_secret)
+    global _SECRET_NUEVO
+    _SECRET_NUEVO = True
     return new_secret
 
+_SECRET_NUEVO = False     # True si este arranque tuvo que generar instance/secret.key
 SECRET    = _load_secret()
 _PORT     = int(os.environ.get("CB_PORT", 3000))  # accesible desde endpoints
 
@@ -235,10 +238,24 @@ def make_token(user):
                           "exp": int(time.time()) + 43200,
                           # único por sesión: dos logins en el mismo segundo no comparten
                           # token (cerrar sesión en uno no saca al otro)
-                          "jti": os.urandom(8).hex()})
+                          "jti": os.urandom(8).hex(),
+                          # emisión (con fracción): las sesiones anteriores a un cambio
+                          # de contraseña se rechazan (ver _emitido y sesiones_desde)
+                          "iat": round(time.time(), 3)})
     b64     = base64.b64encode(payload.encode()).decode()
     sig     = hmac.new(SECRET.encode(), b64.encode(), hashlib.sha256).hexdigest()
     return f"{b64}.{sig}"
+
+_TOKEN_VIDA = 43200        # 12 h, igual que exp en make_token
+
+def _emitido(payload):
+    """Hora de emisión del token. Los emitidos antes de 1.0.13 no traen iat: como
+    make_token siempre puso exp = int(time.time()) + 12 h, la emisión es exp - 12 h
+    (el segundo exacto, redondeado hacia abajo)."""
+    iat = payload.get("iat")
+    if isinstance(iat, (int, float)) and not isinstance(iat, bool):
+        return float(iat)
+    return float(payload.get("exp", 0)) - _TOKEN_VIDA
 
 def verify_token(token):
     try:
@@ -289,8 +306,11 @@ def auth_required(f):
         if not user or _token_revocado(token): return jsonify({"error":"No autenticado"}), 401
         g.user = user
         _purgar_tokens_vencidos()
+        row = qone("SELECT password, sesiones_desde FROM usuarios WHERE id=?", (user["id"],))
+        # Se cambió la contraseña después de emitido este token: sesión cerrada.
+        if row and row["sesiones_desde"] and _emitido(user) < float(row["sesiones_desde"]):
+            return jsonify({"error":"No autenticado"}), 401
         if request.endpoint not in _ENDPOINTS_SIN_CAMBIO_CLAVE:
-            row = qone("SELECT password FROM usuarios WHERE id=?", (user["id"],))
             if row and _tiene_clave_por_defecto(row["password"]):
                 return jsonify({"error": "Debés cambiar la contraseña por defecto antes de continuar",
                                 "must_change_password": True}), 403
@@ -573,6 +593,7 @@ def init_db():
     _migrar_formatos(db)
     _migrar_orden_productos(db)
     _migrar_tokens_revocados(db)
+    _migrar_sesiones_desde(db)
     db.close()
 
 # ─── FORMATOS POR CATEGORIA (porción / media / completa, media pinta / pinta…) ─
@@ -696,6 +717,14 @@ def _migrar_orden_productos(db):
 # uno copiado). Al cerrar sesión se anota la huella (sha256) de ESE token hasta su
 # vencimiento; auth_required la rechaza. Es por token, no por usuario: cerrar sesión
 # en un celular no saca al mismo usuario de otro dispositivo.
+def _migrar_sesiones_desde(db):
+    """usuarios.sesiones_desde: hora (epoch, con fracción) del último cambio de
+    contraseña; los tokens emitidos antes se rechazan. NULL = nunca se cambió."""
+    cols = [r[1] for r in db.execute("PRAGMA table_info(usuarios)").fetchall()]
+    if "sesiones_desde" not in cols:
+        db.execute("ALTER TABLE usuarios ADD COLUMN sesiones_desde REAL")
+    db.commit()
+
 def _migrar_tokens_revocados(db):
     db.execute("""CREATE TABLE IF NOT EXISTS tokens_revocados (
         huella TEXT PRIMARY KEY,
@@ -1296,6 +1325,71 @@ def shutdown():
 @auth_required
 def me(): return jsonify(g.user)
 
+# ─── Contraseñas: reglas y verificación de quien hace el cambio ──────────────
+# Largo mínimo 6: alcanza un PIN de 6 dígitos (cómodo en el celular del local) y es
+# el mismo mínimo que ya pedía «Cambiar contraseña».
+CLAVE_MIN = 6
+CLAVE_MAX = 128
+
+def _error_clave_nueva(nueva, repetir, username):
+    """Mensaje de error si la contraseña nueva no sirve; None si está bien."""
+    if not isinstance(nueva, str) or not nueva:
+        return "Falta la contraseña nueva"
+    if len(nueva) < CLAVE_MIN:
+        return f"La contraseña debe tener al menos {CLAVE_MIN} caracteres"
+    if len(nueva) > CLAVE_MAX:
+        return f"La contraseña puede tener hasta {CLAVE_MAX} caracteres"
+    if repetir != nueva:
+        return "Las contraseñas no coinciden"
+    if nueva in _DEFAULT_PWS:
+        return "La contraseña no puede ser una de las contraseñas por defecto"
+    if username and nueva == username:
+        return "La contraseña no puede ser igual al nombre de usuario"
+    return None
+
+# Límite simple de intentos fallidos de la contraseña propia (cambiar la de otro, la
+# propia o eliminar un admin): 5 fallos en 10 minutos bloquean 5 minutos a ese usuario.
+# En memoria: un reinicio lo limpia, que para un local alcanza.
+_INTENTOS_MAX, _INTENTOS_VENTANA, _INTENTOS_BLOQUEO = 5, 600, 300
+_intentos_clave = {}          # user_id -> {"fallos": [timestamps], "hasta": ts}
+_intentos_lock = __import__("threading").Lock()
+
+def _verificar_clave_propia(clave):
+    """Comprueba la contraseña del usuario que hace el pedido (g.user).
+    Devuelve None si es correcta, o (respuesta_json, status) si no lo es o está bloqueado."""
+    uid, ahora = g.user["id"], time.time()
+    with _intentos_lock:
+        st = _intentos_clave.setdefault(uid, {"fallos": [], "hasta": 0})
+        if st["hasta"] > ahora:
+            mins = max(1, int((st["hasta"] - ahora + 59) // 60))
+            return jsonify({"error": f"Demasiados intentos con contraseña incorrecta. Probá de nuevo en {mins} min."}), 429
+    me = row_to_dict(qone("SELECT password FROM usuarios WHERE id=? AND eliminado=0", (uid,)))
+    if me and isinstance(clave, str) and clave and check_pw(clave, me["password"]):
+        with _intentos_lock:
+            _intentos_clave.pop(uid, None)
+        return None
+    with _intentos_lock:
+        st["fallos"] = [t for t in st["fallos"] if ahora - t < _INTENTOS_VENTANA] + [ahora]
+        bloqueado = len(st["fallos"]) >= _INTENTOS_MAX
+        if bloqueado:
+            st["hasta"], st["fallos"] = ahora + _INTENTOS_BLOQUEO, []
+    if bloqueado:
+        log_action("Bloqueo por intentos de contraseña", f"{_INTENTOS_MAX} intentos fallidos: bloqueado {_INTENTOS_BLOQUEO // 60} min")
+        return jsonify({"error": f"Demasiados intentos con contraseña incorrecta. Probá de nuevo en {_INTENTOS_BLOQUEO // 60} min."}), 429
+    return jsonify({"error": "Tu contraseña es incorrecta"}), 403
+
+def _cerrar_sesiones(uid, ahora=None):
+    """Marca la hora del cambio: los tokens de uid emitidos antes dejan de servir."""
+    ahora = round(time.time(), 3) if ahora is None else ahora
+    q("UPDATE usuarios SET sesiones_desde=? WHERE id=?", (ahora, uid))
+    return ahora
+
+def _token_renovado(uid):
+    """Token nuevo para el usuario que acaba de cambiar SU contraseña: sigue adentro
+    en este dispositivo (los otros quedan afuera)."""
+    u = row_to_dict(qone("SELECT id,username,nombre,rol,color FROM usuarios WHERE id=?", (uid,)))
+    return make_token(u)
+
 @app.post("/api/auth/cambiar-password")
 @auth_required
 def cambiar_password():
@@ -1306,19 +1400,23 @@ def cambiar_password():
     nueva  = d.get("nueva", "")
     user = row_to_dict(qone("SELECT id,username,password FROM usuarios WHERE id=? AND eliminado=0", (g.user["id"],)))
     if not user: return jsonify({"error":"Usuario no encontrado"}), 404
-    if not check_pw(actual, user["password"]):
-        return jsonify({"error":"La contraseña actual es incorrecta"}), 400
-    if len(nueva) < 6:
-        return jsonify({"error":"La nueva contraseña debe tener al menos 6 caracteres"}), 400
+    mal = _verificar_clave_propia(actual)
+    if mal:
+        resp, st = mal
+        if st == 403: return jsonify({"error":"La contraseña actual es incorrecta"}), 400
+        return resp, st
+    # «repetir» es opcional acá (la pantalla de clave por defecto ya pide confirmar)
+    err = _error_clave_nueva(nueva, d.get("repetir", nueva), user["username"])
+    if err: return jsonify({"error": err}), 400
     if nueva == actual:
         return jsonify({"error":"La nueva contraseña debe ser distinta de la actual"}), 400
-    if nueva in _DEFAULT_PWS:
-        return jsonify({"error":"La nueva contraseña no puede ser una de las contraseñas por defecto"}), 400
-    if nueva == user["username"]:
-        return jsonify({"error":"La nueva contraseña no puede ser igual al nombre de usuario"}), 400
     q("UPDATE usuarios SET password=? WHERE id=?", (hash_pw(nueva), user["id"]))
     log_action("Cambió su contraseña")
-    return jsonify({"ok":True})
+    _cerrar_sesiones(user["id"])
+    tok = _token_renovado(user["id"])
+    resp = jsonify({"ok": True, "token": tok, "sesiones_cerradas": True})
+    resp.set_cookie("token", tok, max_age=_TOKEN_VIDA, httponly=True)
+    return resp
 
 @app.get("/api/auth")
 @auth_required
@@ -1333,16 +1431,22 @@ def create_user():
     d = request.json or {}
     username = d.get("username","").strip()
     if not username: return jsonify({"error":"Usuario requerido"}), 400
+    err = _error_clave_nueva(d.get("password"), d.get("password2"), username)
+    if err: return jsonify({"error": err}), 400
+    if d.get("rol") == "owner" and g.user["rol"] != "owner":
+        return jsonify({"error":"Solo un owner puede asignar el rol owner"}), 403
     # Si existía pero fue eliminado, reutilizar la fila
     old = row_to_dict(qone("SELECT id FROM usuarios WHERE username=? AND eliminado=1", (username,)))
     color = d.get("color") or "#e67e22"
     if old:
         q("UPDATE usuarios SET password=?,nombre=?,rol=?,activo=1,eliminado=0,color=? WHERE id=?",
           (hash_pw(d["password"]), d["nombre"], d["rol"], color, old["id"]))
+        log_action("Creó usuario", f"{username} ({d['rol']})")
         return jsonify({"id": old["id"]})
     try:
         uid = insert("INSERT INTO usuarios (username,password,nombre,rol,color) VALUES (?,?,?,?,?)",
                      (username, hash_pw(d["password"]), d["nombre"], d["rol"], color))
+        log_action("Creó usuario", f"{username} ({d['rol']})")
         return jsonify({"id":uid})
     except Exception:
         return jsonify({"error":"El nombre de usuario ya está en uso"}), 400
@@ -1359,11 +1463,44 @@ def update_user(uid):
     d = request.json or {}
     if d.get("rol") == "owner" and g.user["rol"] != "owner":
         return jsonify({"error":"Solo un owner puede asignar el rol owner"}), 403
-    if d.get("password"):
+    # Campos que no vienen: quedan como estaban (antes un rol ausente quedaba NULL).
+    nuevo_rol    = d.get("rol") or target["rol"]
+    nuevo_nombre = d.get("nombre") or target["nombre"]
+    try:
+        nuevo_activo = 1 if int(d.get("activo", target.get("activo", 1))) else 0
+    except (TypeError, ValueError):
+        return jsonify({"error":"Estado inválido"}), 400
+    # Último administrador / owner activo: no se puede desactivar ni cambiar de rol
+    # (tampoco a uno mismo). Mismo control que al eliminar.
+    if target["activo"] and target["rol"] in ("admin", "owner") and (not nuevo_activo or nuevo_rol != target["rol"]):
+        quedan = qone("SELECT COUNT(*) FROM usuarios WHERE rol=? AND activo=1 AND eliminado=0", (target["rol"],))[0]
+        if quedan <= 1:
+            que = "administrador" if target["rol"] == "admin" else "owner"
+            return jsonify({"error": f"No se puede desactivar ni cambiar de rol al único {que} activo"}), 400
+    cambia_clave = bool(d.get("password"))
+    token_nuevo = None
+    if cambia_clave:
+        # Se valida TODO antes de tocar nada: si algo falla no se guarda ningún cambio.
+        err = _error_clave_nueva(d.get("password"), d.get("password2"), target["username"])
+        if err: return jsonify({"error": err}), 400
+        mal = _verificar_clave_propia(d.get("clave_admin"))
+        if mal: return mal
         q("UPDATE usuarios SET password=? WHERE id=?", (hash_pw(d["password"]), uid))
+        # Sus sesiones abiertas se cierran; si es la propia, sigue en este dispositivo.
+        _cerrar_sesiones(uid)
+        # Solo quién y a quién: nunca la contraseña ni su hash.
+        log_action("Cambió la contraseña de un usuario",
+                   ("su propia contraseña" if uid == g.user["id"] else f"de {target['username']} ({target['nombre']})")
+                   + "; sus otras sesiones se cerraron")
+        if uid == g.user["id"]:
+            token_nuevo = _token_renovado(uid)
     color = d.get("color") or target.get("color") or "#e67e22"
     q("UPDATE usuarios SET nombre=?,rol=?,activo=?,color=? WHERE id=?",
-      (d.get("nombre"), d.get("rol"), d.get("activo",1), color, uid))
+      (nuevo_nombre, nuevo_rol, nuevo_activo, color, uid))
+    if token_nuevo:
+        resp = jsonify({"ok": True, "token": token_nuevo})
+        resp.set_cookie("token", token_nuevo, max_age=_TOKEN_VIDA, httponly=True)
+        return resp
     return jsonify({"ok":True})
 
 @app.delete("/api/auth/<int:uid>")
@@ -1376,9 +1513,8 @@ def delete_user(uid):
         return jsonify({"error":"No se puede eliminar un usuario owner"}), 403
     if target["rol"] == "admin":
         d = request.json or {}
-        me = row_to_dict(qone("SELECT password FROM usuarios WHERE id=?", (g.user["id"],)))
-        if not check_pw(d.get("password",""), me["password"]):
-            return jsonify({"error":"Contraseña incorrecta"}), 403
+        mal = _verificar_clave_propia(d.get("password", ""))
+        if mal: return mal
         count = qone("SELECT COUNT(*) FROM usuarios WHERE rol='admin' AND activo=1 AND eliminado=0")[0]
         if count <= 1:
             return jsonify({"error":"No se puede eliminar el único administrador activo"}), 400
@@ -6454,6 +6590,127 @@ def _redirigir_salida_si_oculto():
     except Exception:
         pass                     # si algo falla, se sigue con la salida original
 
+# ─── Restablecer contraseña (solo desde la PC del servidor) ───────────────────
+# `python app.py --restablecer-password`, en una consola ABIERTA COMO ADMINISTRADOR
+# de Windows en la carpeta de la instalación. Usa la base de esa carpeta (BASE_DIR)
+# y no abre ninguna ruta web. No hay ningún .bat ni acceso directo a propósito.
+def _es_admin_windows():
+    """True si este proceso corre con permisos de administrador (elevado).
+    Fuera de Windows: root. Ante cualquier error: False (no se arriesga)."""
+    try:
+        if os.name == "nt":
+            import ctypes
+            return bool(ctypes.windll.shell32.IsUserAnAdmin())
+        return os.geteuid() == 0
+    except Exception:
+        return False
+
+def _descartar_secret_nuevo():
+    """Si ESTE proceso generó instance/secret.key al importar app.py y al final no
+    hizo nada, lo borra: abortar o cancelar no deja archivos nuevos."""
+    if _SECRET_NUEVO and not os.environ.get("CB_SECRET"):
+        try:
+            (BASE_DIR / "instance" / "secret.key").unlink()
+        except Exception:
+            pass
+
+def _cli_restablecer_password(entrada=None, clave=None, salida=print):
+    """Diálogo de consola. entrada/clave: funciones para leer (input/getpass;
+    reemplazables en pruebas). Devuelve 0 si restableció, 1 si se canceló, 2 sin permisos de administrador."""
+    import getpass as _gp
+    entrada = entrada or input
+    clave = clave or _gp.getpass
+    def preguntar(txt):
+        try:
+            return entrada(txt).strip()
+        except (EOFError, KeyboardInterrupt):
+            return None
+    def si(txt):
+        r = preguntar(txt + " (s/n): ")
+        return bool(r) and r.lower() in ("s", "si", "sí")
+
+    salida("")
+    salida("=" * 52)
+    salida("  Comedor & Bar  -  Restablecer contraseña")
+    salida("=" * 52)
+    # Lo primero: sin permisos de administrador no se abre la base.
+    if not _es_admin_windows():
+        salida("  Hace falta ejecutarlo con permisos de ADMINISTRADOR de Windows.")
+        salida("  Abrí «Símbolo del sistema» con clic derecho > «Ejecutar como administrador»,")
+        salida("  andá a la carpeta del sistema y corré:  .venv\\Scripts\\python.exe app.py --restablecer-password")
+        salida("  No se modificó nada.")
+        _descartar_secret_nuevo()
+        return 2
+    salida(f"  Base: {DB_PATH}")
+    if not DB_PATH.exists():
+        salida("  No se encontró la base de esta instalación. No se hizo nada.")
+        _descartar_secret_nuevo()
+        return 1
+    if _SECRET_NUEVO:
+        salida("  ATENCIÓN: faltaba instance\\secret.key y se generó uno nuevo. Las demás")
+        salida("  contraseñas de esta base dejarán de funcionar (solo la que restablezcas).")
+        if not si("  ¿Seguir igual?"):
+            salida("  Cancelado. No se modificó nada.")
+            _descartar_secret_nuevo()
+            return 1
+    init_db()
+    with app.app_context():
+        usuarios = rows_to_list(q("SELECT id,username,nombre,rol,activo FROM usuarios WHERE eliminado=0 ORDER BY id"))
+        roles = {"admin": "Administrador", "caja": "Cajero", "mesero": "Mesero", "owner": "Owner"}
+        salida("")
+        salida("  Usuarios:")
+        for i, u in enumerate(usuarios, 1):
+            salida(f"   {i:>2}) {u['username']:<14} {u['nombre']:<20} {roles.get(u['rol'], u['rol']):<14}"
+                   f"{'' if u['activo'] else 'INACTIVO'}")
+        salida("")
+        elegido = None
+        for _ in range(3):
+            r = preguntar("  Usuario a restablecer (nombre de usuario o número): ")
+            if r is None or r == "":
+                salida("  Cancelado. No se modificó nada.")
+                return 1
+            elegido = next((u for i, u in enumerate(usuarios, 1) if r == str(i) or r == u["username"]), None)
+            if elegido: break
+            salida(f"  No existe el usuario «{r}».")
+        if not elegido:
+            salida("  Cancelado. No se modificó nada.")
+            return 1
+        nueva = None
+        for _ in range(3):
+            try:
+                p1 = clave(f"  Contraseña nueva (mínimo {CLAVE_MIN} caracteres, no se ve al escribir): ")
+                p2 = clave("  Repetir la contraseña nueva: ")
+            except (EOFError, KeyboardInterrupt):
+                salida("  Cancelado. No se modificó nada.")
+                return 1
+            err = _error_clave_nueva(p1, p2, elegido["username"])
+            if not err:
+                nueva = p1
+                break
+            salida(f"  {err}.")
+        if not nueva:
+            salida("  Cancelado. No se modificó nada.")
+            return 1
+        rol_txt = roles.get(elegido["rol"], elegido["rol"])
+        if not si(f"  ¿Restablecer la contraseña de {elegido['username']} ({elegido['nombre']}, {rol_txt})?"):
+            salida("  Cancelado. No se modificó nada.")
+            return 1
+        reactivar = False
+        if not elegido["activo"]:
+            reactivar = si(f"  {elegido['username']} está INACTIVO. ¿Reactivarlo?")
+        q("UPDATE usuarios SET password=? WHERE id=?", (hash_pw(nueva), elegido["id"]))
+        if reactivar:
+            q("UPDATE usuarios SET activo=1 WHERE id=?", (elegido["id"],))
+        _cerrar_sesiones(elegido["id"])
+        log_action("Restableció la contraseña (desde la PC del servidor)",
+                   f"de {elegido['username']} ({elegido['nombre']})" + (" y lo reactivó" if reactivar else "")
+                   + "; sus sesiones abiertas se cerraron",
+                   nombre="PC del servidor", color="#607d8b")
+    salida("")
+    salida(f"  Listo: {elegido['username']} ya puede entrar con la contraseña nueva."
+           + (" Quedó activo." if reactivar else ""))
+    return 0
+
 # ─── Arrancar ─────────────────────────────────────────────────────────────────
 def _puerto_en_uso(port: int) -> bool:
     try:
@@ -6463,6 +6720,10 @@ def _puerto_en_uso(port: int) -> bool:
         return False
 
 if __name__ == "__main__":
+    # Modo consola, sin servidor y solo como administrador (ver _cli_restablecer_password)
+    if sys.argv[1:] == ["--restablecer-password"]:
+        sys.exit(_cli_restablecer_password())
+
     port = int(os.environ.get("CB_PORT", 3000))
 
     # UNA SOLA INSTANCIA: si ya hay un servidor escuchando en el puerto, salir.

@@ -853,3 +853,14 @@ textarea.form-control { resize:vertical; min-height:72px; }
 .mnav-usuario .uname { font-weight:700; font-size:14px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .mnav-usuario .urole { font-size:12px; color:var(--text3); }
 .mnav-salir { display:inline-flex; align-items:center; gap:6px; color:var(--red); border-color:var(--red); white-space:nowrap; }
+
+/* Contraseña con mostrar/ocultar */
+.clave-wrap { position:relative; }
+.clave-wrap .form-control { padding-right:42px; }
+.clave-ojo { position:absolute; right:4px; top:50%; transform:translateY(-50%); width:34px; height:34px;
+  display:flex; align-items:center; justify-content:center; background:none; border:none; color:var(--text3); cursor:pointer; border-radius:6px; }
+.clave-ojo:hover { color:var(--text1); }
+.clave-aviso { font-size:12px; margin-top:5px; min-height:16px; color:var(--text3); }
+.clave-aviso.mal { color:var(--amber); }
+.clave-aviso.ok { color:var(--green); }
+.clave-confirma { background:var(--bg3); border:1px solid var(--border); border-radius:var(--radius); padding:10px 12px; }
