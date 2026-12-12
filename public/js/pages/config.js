@@ -76,7 +76,7 @@ Pages.config = async function() {
             </label>
             <div>
               <div style="font-size:13px;font-weight:600;color:var(--text)">Mostrar el orden en las grillas de venta</div>
-              <div style="font-size:11px;color:var(--text3);margin-top:2px">Número chico junto al nombre (ubicación en la estantería). No sale en comandas ni tickets</div>
+              <div style="font-size:11px;color:var(--text3);margin-top:2px">Insignia con el número en la esquina de la tarjeta (ubicación en la estantería). No sale en comandas ni tickets</div>
             </div>
           </div>
           <button class="btn btn-primary mt-8" onclick="Pages.config._guardarLocal()">Guardar</button>
