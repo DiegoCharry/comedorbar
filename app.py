@@ -288,6 +288,7 @@ def auth_required(f):
         user = verify_token(token)
         if not user or _token_revocado(token): return jsonify({"error":"No autenticado"}), 401
         g.user = user
+        _purgar_tokens_vencidos()
         if request.endpoint not in _ENDPOINTS_SIN_CAMBIO_CLAVE:
             row = qone("SELECT password FROM usuarios WHERE id=?", (user["id"],))
             if row and _tiene_clave_por_defecto(row["password"]):
@@ -700,7 +701,25 @@ def _migrar_tokens_revocados(db):
         huella TEXT PRIMARY KEY,
         exp    INTEGER NOT NULL
     )""")
+    # Limpieza al arrancar: un token vencido ya es rechazado por verify_token,
+    # su registro no sirve para nada.
+    db.execute("DELETE FROM tokens_revocados WHERE exp < ?", (int(time.time()),))
     db.commit()
+
+# Limpieza diaria: la hace el primer pedido autenticado cuando pasaron 24 h desde la
+# última (sin hilo aparte: si nadie usa el sistema tampoco se agregan registros).
+# También se limpia al arrancar (init_db) y en cada cierre de sesión.
+_PURGA_TOKENS_CADA = 86400
+_ultima_purga_tokens = time.time()           # init_db acaba de limpiar al arrancar
+
+def _purgar_tokens_vencidos(forzar=False):
+    global _ultima_purga_tokens
+    ahora = time.time()
+    if not forzar and ahora - _ultima_purga_tokens < _PURGA_TOKENS_CADA:
+        return False
+    _ultima_purga_tokens = ahora
+    q("DELETE FROM tokens_revocados WHERE exp < ?", (int(ahora),))
+    return True
 
 def _huella_token(token):
     return hashlib.sha256(token.encode()).hexdigest()
@@ -1051,7 +1070,7 @@ def logout():
     if user:
         q("INSERT OR IGNORE INTO tokens_revocados (huella, exp) VALUES (?,?)",
           (_huella_token(token), int(user.get("exp") or time.time() + 43200)))
-        q("DELETE FROM tokens_revocados WHERE exp < ?", (int(time.time()),))   # los vencidos ya no sirven igual
+        _purgar_tokens_vencidos(forzar=True)   # los vencidos ya no sirven igual
         log_action("Cerró sesión", "", nombre=user.get("nombre", ""), color=user.get("color", ""))
     resp = jsonify({"ok":True})
     resp.delete_cookie("token")
