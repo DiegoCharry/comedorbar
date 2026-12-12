@@ -111,10 +111,11 @@ Pages.bar._render = function() {
 Pages.bar._busq = '';
 Pages.bar._btnHtml = function(p, sym) {
   return `
-      <div class="bar-btn" id="bar-btn-${p.id}" onclick="Pages.bar._imprimir(${p.id})">
-        ${p.imagen ? `<img class="bar-btn-img" src="${p.imagen}" alt="${p.nombre}" loading="lazy" onerror="this.style.display='none'">` : ''}
+      <div class="bar-btn${p.imagen ? '' : ' sin-img'}" id="bar-btn-${p.id}" onclick="Pages.bar._imprimir(${p.id})">
+        ${p.imagen ? `<img class="bar-btn-img" src="${p.imagen}" alt="${p.nombre}" loading="lazy" onerror="this.style.display='none';this.parentNode.classList.add('sin-img')">` : ''}
+        ${UI.busca.tag(p)}
         <span class="bar-btn-cat" style="background:${p.categoria_color||'#555'}">${p.categoria_nombre||''}</span>
-        <span class="bar-btn-name">${UI.busca.tag(p)}${p.nombre}</span>
+        <span class="bar-btn-name">${p.nombre}</span>
         ${p.descripcion ? `<span class="bar-btn-desc">${p.descripcion}</span>` : ''}
         <span class="bar-btn-price">${sym}${parseInt(p.precio).toLocaleString('es-AR')}${UI.fmt.lista(p).length > 1 ? ` <span class="pres-cant">· ${UI.fmt.lista(p).length} formatos</span>` : ''}</span>
       </div>`;

@@ -193,9 +193,10 @@ Pages.delivery.nuevo = async function() {
       : catProds.map(p => `
           <button class="prod-btn" onclick="Pages.delivery._nuevoAddProd(${p.id})">
             ${p.imagen ? `<img class="prod-img" src="${p.imagen}" loading="lazy">` : '<div class="prod-img-placeholder">🍽️</div>'}
+            ${UI.busca.tag(p)}
             <div class="prod-info">
               ${r ? UI.busca.catTag(p) : ''}
-              <div class="prod-name">${UI.busca.tag(p)}${p.nombre}</div>
+              <div class="prod-name">${p.nombre}</div>
               <div class="prod-price">${UI.fmt.etiquetaPrecio(p, sym)}</div>
             </div>
           </button>`).join('');
@@ -407,9 +408,10 @@ Pages.delivery.addItem = async function(pedidoId) {
       : catProds.map(p => `
         <button class="prod-btn" data-pid="${p.id}" onclick="Pages.delivery._selectProd(${p.id})">
           ${p.imagen ? `<img class="prod-img" src="${p.imagen}" loading="lazy">` : '<div class="prod-img-placeholder">🍽️</div>'}
+          ${UI.busca.tag(p)}
           <div class="prod-info">
             ${r ? UI.busca.catTag(p) : ''}
-            <div class="prod-name">${UI.busca.tag(p)}${p.nombre}</div>
+            <div class="prod-name">${p.nombre}</div>
             <div class="prod-price">${UI.fmt.etiquetaPrecio(p, sym)}</div>
           </div>
         </button>`).join('');

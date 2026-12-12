@@ -87,9 +87,10 @@ Pages.pedido = async function(mesaId, ordenId) {
             ${p.imagen
               ? `<img class="prod-img" src="${p.imagen}" alt="${p.nombre}" loading="lazy">`
               : `<div class="prod-img-placeholder">🍽️</div>`}
+            ${UI.busca.tag(p)}
             <div class="prod-info">
               ${r ? UI.busca.catTag(p) : ''}
-              <div class="prod-name">${UI.busca.tag(p)}${p.nombre}</div>
+              <div class="prod-name">${p.nombre}</div>
               <div class="prod-price">${UI.fmt.etiquetaPrecio(p, sym)}</div>
             </div>
           </button>`).join('');

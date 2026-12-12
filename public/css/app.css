@@ -808,11 +808,28 @@ textarea.form-control { resize:vertical; min-height:72px; }
 .pres-aviso  { font-size:11px; color:var(--amber); margin-top:2px; }
 
 /* ── Orden de productos: etiqueta y buscador compacto ─────────── */
-.ord-tag {
-  display:inline-block; min-width:18px; padding:0 5px; margin-right:5px; border-radius:6px;
-  background:var(--bg3); border:1px solid var(--border2); color:var(--text2);
-  font-size:10.5px; font-weight:700; font-family:var(--font-mono, monospace); line-height:16px;
-  text-align:center; vertical-align:1px;
+/* Insignia del Orden: esquina superior derecha de la tarjeta, sobre la imagen (o el
+   placeholder). Fondo de acento + número oscuro (contraste ~10:1 en tema oscuro y claro);
+   píldora con ancho mínimo = alto, aguanta 1 a 3 dígitos sin partirse. No captura toques. */
+.prod-btn, .bar-btn { position:relative; }
+.ord-badge {
+  position:absolute; top:6px; right:6px; z-index:2; pointer-events:none;
+  box-sizing:border-box; min-width:34px; height:34px; padding:0 8px; border-radius:17px;
+  display:inline-flex; align-items:center; justify-content:center; white-space:nowrap;
+  background:var(--amber2); color:#111318; font-family:var(--mono, monospace);
+  font-size:20px; font-weight:800; line-height:1; letter-spacing:-.5px;
+  box-shadow:0 0 0 2px rgba(17,19,24,.55), 0 2px 6px rgba(0,0,0,.35);
+}
+/* Barra sin foto: el contenido arranca debajo de la insignia (no tapa categoría ni nombre). */
+.bar-btn.sin-img:has(.ord-badge) { padding-top:46px; }
+/* 1024x768 / 1366x768 y celular: un poco más chica, siempre bastante más grande que antes. */
+@media (max-width:1400px) {
+  .ord-badge { min-width:30px; height:30px; border-radius:15px; padding:0 7px; font-size:17px; top:5px; right:5px; }
+  .bar-btn.sin-img:has(.ord-badge) { padding-top:40px; }
+}
+@media (max-width:768px) {
+  .ord-badge { min-width:28px; height:28px; border-radius:14px; padding:0 6px; font-size:16px; top:4px; right:4px; }
+  .bar-btn.sin-img:has(.ord-badge) { padding-top:36px; }
 }
 /* La lupa queda siempre en su lugar; al abrirse, el campo FLOTA sobre las pestañas (no
    agrega renglones ni corre nada, en 1024x768 ni en el celular). */

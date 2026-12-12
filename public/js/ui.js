@@ -333,8 +333,10 @@ UI.fmt = {
 };
 
 /* ── Orden de productos y buscador de las pantallas de venta ──────────────────
-   - tag(p): etiqueta chica con productos.orden junto al nombre (si Configuración →
-     mostrar_orden no es '0'). El nombre no cambia; comandas y tickets no la muestran.
+   - tag(p): insignia grande con productos.orden en la esquina superior derecha de la
+     tarjeta (si Configuración → mostrar_orden no es '0'; sin orden, nada). Va como hijo
+     directo de la tarjeta (position:relative) y no captura toques: tocarla es tocar la
+     tarjeta. El nombre se muestra limpio; comandas y tickets no la muestran.
    - Buscador: una lupa compacta que se abre en un campo (no ocupa una fila nueva y no
      toma el foco solo: el teclado se abre solo si tocan la lupa).
        · número -> productos con ese Orden en la(s) categoría(s) activa(s) y, después,
@@ -348,7 +350,7 @@ UI.busca = {
   norm(s) { return String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim(); },
   mostrarOrden() { return (App.config().mostrar_orden ?? '1') !== '0'; },
   tag(p) {
-    return p && p.orden != null && this.mostrarOrden() ? `<span class="ord-tag" title="Orden ${p.orden}">${p.orden}</span>` : '';
+    return p && p.orden != null && this.mostrarOrden() ? `<span class="ord-badge" aria-label="Orden ${p.orden}">${p.orden}</span>` : '';
   },
   catTag(p) {
     return `<span class="busca-cat" style="color:${p.categoria_color || 'var(--text3)'}">${UI.fmt.esc(p.categoria_nombre || '')}</span>`;
