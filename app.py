@@ -2335,38 +2335,146 @@ def set_producto_formatos(pid):
 @auth_required
 @role(*_ROLES_ADMIN)
 def subir_precio_categoria(cid):
-    """Suba (o baja) masiva por categoria: {pct, confirmar}. Cambia SOLO productos.precio
-    (precio_base) de los productos activos de la categoria; nunca toca precios fijos ni
-    recargos. El nuevo precio base se redondea al multiplo de redondeo_precios (half-up).
-    Sin confirmar: solo vista previa. Con confirmar: guarda y registra cada cambio."""
+    """PRECIOS MASIVOS por categoria (ventana «Editar precios»). Cambia SOLO productos.precio
+    (precio_base); nunca precios fijos ni recargos (los automaticos de los formatos salen
+    del precio base al vender, asi que se recalculan solos).
+    Cuerpo: {pct, sentido: 'subir'|'bajar', redondeo: 10|20|50|100|500|0, ids, esperados,
+    confirmar}. pct positivo; sin 'sentido' se acepta el pct con signo (contrato viejo).
+    redondeo 0 = sin redondeo (peso entero); omitido = el de Configuracion.
+    - Sin confirmar: vista previa de TODOS los productos activos de la categoria.
+    - Con confirmar: ids (de esa categoria y activos) y esperados {id: precio visto}. El
+      servidor recalcula con los precios ACTUALES dentro de BEGIN IMMEDIATE; si alguno
+      cambio desde la vista previa -> 409 sin aplicar. Todo o nada, con el log adentro."""
     cat = row_to_dict(qone("SELECT * FROM categorias WHERE id=?", (cid,)))
     if not cat: return jsonify({"error": "Categoría no encontrada"}), 404
-    d = request.get_json(silent=True) or {}
+    d = request.get_json(silent=True)
+    if not isinstance(d, dict): d = {}
     try:
-        pct = _fr(d.get("pct"))
-        assert pct != 0 and -90 <= pct <= 500
-    except Exception:
-        return jsonify({"error": "Porcentaje inválido: entre -90 y 500, distinto de 0"}), 400
-    red = _redondeo_actual()
-    por = _formatos_activos_por_producto()
-    filas = []
-    for p in rows_to_list(q("SELECT id,nombre,precio FROM productos WHERE categoria_id=? AND activo=1 ORDER BY nombre", (cid,))):
-        nuevo = _num(_redondear(_fr(p["precio"] or 0) * (100 + pct) / 100, red))
-        fijos = [x["nombre"] for x in por.get(p["id"], []) if x["precio_fijo"] is not None]
-        filas.append({"id": p["id"], "nombre": p["nombre"], "antes": p["precio"], "despues": nuevo, "fijos_sin_cambio": fijos})
+        pct, sentido = _pm_porcentaje(d)
+        red = _pm_redondeo(d)
+    except PrecioError as ex:
+        return jsonify({"error": str(ex)}), 400
+    red_txt = f"redondeo ${red}" if red else "sin redondeo"
+    pct_txt = f"{'+' if pct > 0 else '-'}{_num(abs(pct))}%"
     if not d.get("confirmar"):
-        return jsonify({"categoria": cat["nombre"], "pct": _num(pct), "redondeo": red, "productos": filas})
+        filas = _pm_filas(get_db(), cid, pct, red)
+        get_db().commit()
+        return jsonify({"categoria": cat["nombre"], "pct": _num(pct), "sentido": sentido, "redondeo": red,
+                        "redondeo_config": _redondeo_actual(), "productos": filas})
+    # ── Aplicar ──────────────────────────────────────────────────────────────────
+    ids, esperados = d.get("ids"), d.get("esperados")
+    try:
+        assert isinstance(ids, list) and ids and all(isinstance(x, int) and not isinstance(x, bool) for x in ids)
+        assert len(set(ids)) == len(ids)
+    except AssertionError:
+        return jsonify({"error": "Elegí al menos un producto (ids: lista de números sin repetir)"}), 400
+    if not isinstance(esperados, dict) or any(str(i) not in esperados for i in ids):
+        return jsonify({"error": "Faltan los precios de la vista previa: volvé a abrir la ventana"}), 400
+    sym = get_config_dict().get("moneda", "$")       # antes de la transacción (q() hace commit)
+    usuario = g.user.get("nombre", "") if hasattr(g, "user") else ""
+    color = g.user.get("color", "") if hasattr(g, "user") else ""
+    def plata(x):
+        s = f"{abs(float(x)):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+        return f"{'-' if float(x) < 0 else ''}{sym}{s}"
     db = get_db()
-    for f in filas:
-        db.execute("UPDATE productos SET precio=? WHERE id=?", (f["despues"], f["id"]))
-    db.commit()
-    cambiados = [f for f in filas if float(f["antes"] or 0) != float(f["despues"])]
-    if cambiados:
-        det = "; ".join(f"{f['nombre']} {_fmt_plata(f['antes'] or 0)} → {_fmt_plata(f['despues'])}" for f in cambiados)
-        log_action("Cambió precio base (suba por categoría)",
-                   f"{cat['nombre']} {'+' if pct > 0 else ''}{_num(pct)}% (redondeo {red}): "
-                   + (det if len(det) <= 3000 else det[:3000] + "…"))
-    return jsonify({"ok": True, "cambiados": len(cambiados), "productos": filas})
+    db.commit()                                       # nada pendiente antes de BEGIN
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        filas = {f["id"]: f for f in _pm_filas(db, cid, pct, red)}
+        malos = [i for i in ids if i not in filas]
+        if malos:
+            db.rollback()
+            nom = {r["id"]: r["nombre"] for r in db.execute(
+                f"SELECT id,nombre FROM productos WHERE id IN ({','.join('?' * len(malos))})", malos)}
+            return jsonify({"error": "Hay productos que no son de " + cat["nombre"] + " o están inactivos: "
+                                     + ", ".join(nom.get(i, f"#{i}") for i in malos) + ". No se aplicó nada.",
+                            "ids_rechazados": malos}), 400
+        cambiaron = []
+        for i in ids:
+            try: visto = float(esperados[str(i)])
+            except (TypeError, ValueError): visto = None
+            if visto is None or visto != float(filas[i]["antes"]):
+                cambiaron.append({"id": i, "nombre": filas[i]["nombre"], "visto": esperados[str(i)], "actual": filas[i]["antes"]})
+        if cambiaron:
+            db.rollback()
+            return jsonify({"error": "Cambió el precio de " + ", ".join(c["nombre"] for c in cambiaron)
+                                     + " desde la vista previa. No se aplicó nada: revisá los precios nuevos y volvé a aplicar.",
+                            "cambiaron": cambiaron}), 409
+        ceros = [filas[i]["nombre"] for i in ids if filas[i]["despues"] <= 0]
+        if ceros:
+            db.rollback()
+            return jsonify({"error": "Quedarían en $0 o menos: " + ", ".join(ceros) + ". No se aplicó nada."}), 400
+        log = "INSERT INTO activity_log (usuario_nombre,usuario_color,accion,detalle) VALUES (?,?,?,?)"
+        cambiados = 0
+        for i in ids:
+            f = filas[i]
+            db.execute("UPDATE productos SET precio=? WHERE id=? AND categoria_id=? AND activo=1", (f["despues"], i, cid))
+            if float(f["antes"]) != float(f["despues"]):
+                cambiados += 1
+                db.execute(log, (usuario, color or "", "Cambió precio base (precios masivos)",
+                                 f"{cat['nombre']} — {f['nombre']}: {plata(f['antes'])} → {plata(f['despues'])} ({pct_txt}, {red_txt})"))
+        db.execute(log, (usuario, color or "", "Precios masivos por categoría",
+                         f"{cat['nombre']}: {'aumentar' if pct > 0 else 'bajar'} {_num(abs(pct))}% ({red_txt}) — "
+                         f"{len(ids)} producto{'s' if len(ids) != 1 else ''} seleccionado{'s' if len(ids) != 1 else ''}, "
+                         f"{cambiados} con precio nuevo — usuario {usuario}"))
+        db.commit()
+    except sqlite3.Error as ex:
+        db.rollback()
+        return jsonify({"error": f"No se aplicó ningún cambio (error de la base: {ex})"}), 500
+    return jsonify({"ok": True, "aplicados": len(ids), "cambiados": cambiados,
+                    "productos": [filas[i] for i in ids]})
+
+_PM_MAX_SUBIR, _PM_MAX_BAJAR = 500, 90
+
+def _pm_porcentaje(d):
+    """-> (pct con signo como Fraction, sentido). PrecioError si no vale."""
+    sentido = d.get("sentido")
+    try:
+        assert not isinstance(d.get("pct"), bool)
+        pct = _fr(d.get("pct"))
+    except Exception:
+        raise PrecioError("Porcentaje inválido")
+    if sentido is None:                               # contrato viejo: pct con signo
+        if pct == 0 or not (-_PM_MAX_BAJAR <= pct <= _PM_MAX_SUBIR):
+            raise PrecioError(f"Porcentaje inválido: entre -{_PM_MAX_BAJAR} y {_PM_MAX_SUBIR}, distinto de 0")
+        return pct, ("subir" if pct > 0 else "bajar")
+    if sentido not in ("subir", "bajar"):
+        raise PrecioError("Sentido inválido: subir o bajar")
+    tope = _PM_MAX_SUBIR if sentido == "subir" else _PM_MAX_BAJAR
+    if not (0 < pct <= tope):
+        raise PrecioError(f"Porcentaje inválido: mayor que 0 y hasta {tope} % para {'aumentar' if sentido == 'subir' else 'bajar'}")
+    return (pct if sentido == "subir" else -pct), sentido
+
+def _pm_redondeo(d):
+    if d.get("redondeo") in (None, ""):
+        return _redondeo_actual()
+    v = d.get("redondeo")
+    try:
+        assert not isinstance(v, bool) and str(v).strip().isdigit()
+        v = int(str(v).strip())
+        assert v == 0 or v in REDONDEOS_PERMITIDOS
+    except AssertionError:
+        raise PrecioError("Redondeo inválido: " + ", ".join(map(str, REDONDEOS_PERMITIDOS)) + " o 0 (sin redondeo)")
+    return v
+
+def _pm_nuevo(precio, pct, red):
+    """Precio base nuevo: base x (100+pct)/100, half-up exacto al multiplo (0 = peso entero)."""
+    return _num(_redondear(_fr(precio or 0) * (100 + pct) / 100, red or 1))
+
+def _pm_filas(db, cid, pct, red):
+    """Productos ACTIVOS de la categoria con su precio nuevo. Lee con db.execute (sin el
+    commit de q()) para poder usarse dentro de la transaccion del aplicar."""
+    fijos = {}
+    for r in db.execute(_SQL_FORMATOS_PRODUCTO.format(cond=_COND_FORMATO_VENDIBLE + " AND p.categoria_id=? AND pf.precio_fijo IS NOT NULL"), (cid,)):
+        fijos.setdefault(r["producto_id"], []).append(r["nombre"])
+    out = []
+    for p in db.execute("SELECT id,nombre,precio,orden FROM productos WHERE categoria_id=? AND activo=1 "
+                        "ORDER BY orden IS NULL, orden, nombre COLLATE NOCASE", (cid,)):
+        antes = _num(_fr(p["precio"] or 0))
+        nuevo = _pm_nuevo(p["precio"], pct, red)
+        out.append({"id": p["id"], "nombre": p["nombre"], "orden": p["orden"], "antes": antes, "despues": nuevo,
+                    "diferencia": _num(_fr(nuevo) - _fr(antes)), "fijos": fijos.get(p["id"], [])})
+    return out
 
 @app.post("/api/precios/simular")
 @auth_required

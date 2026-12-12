@@ -6,7 +6,6 @@ Pages.productos = async function() {
   hdrAct.innerHTML = `
     <button class="btn btn-ghost btn-sm" onclick="Pages.productos()">${UI.icons.reload}</button>
     <button class="btn btn-ghost btn-sm" onclick="Pages.productos.nuevaCat()">+ Categoría</button>
-    <button class="btn btn-ghost btn-sm" onclick="Pages.productos.subaCategoria()">Suba por categoría %</button>
     <button class="btn btn-primary btn-sm" onclick="Pages.productos.nuevo()">${UI.icons.plus} Producto</button>
   `;
   content.innerHTML = `<div class="spinner" style="margin:40px auto;display:block"></div>`;
@@ -33,6 +32,7 @@ Pages.productos = async function() {
               ${cat.usa_formatos ? '<span class="badge badge-amber" title="Vender en formatos">Formatos</span>' : ''}
             </div>
             <div class="flex gap-8">
+              ${['admin', 'owner'].includes(App.user()?.rol) ? `<button class="btn btn-ghost btn-sm" onclick="Pages.productos.preciosMasivos(${cat.id})" title="Precios masivos de la categoría">Editar precios</button>` : ''}
               <button class="btn btn-ghost btn-sm" onclick="Pages.productos.editCat(${cat.id})">${UI.icons.edit}</button>
             </div>
           </div>
@@ -511,57 +511,177 @@ Pages.productos._saveCat = async function(confirmar = false) {
   }
 };
 
-/* ── Suba masiva por categoría: SOLO el precio base ─────────────────────────── */
-Pages.productos.subaCategoria = async function() {
-  const cats = await API.get('/api/productos/categorias');
-  UI.modal({
-    title: 'Suba de precios por categoría', size: 'modal-md',
+/* ── Precios masivos por categoría: SOLO el precio base ─────────────────────────
+   Ventana propia (botón «Editar precios» de cada categoría, solo admin/owner).
+   Los precios nuevos los calcula SIEMPRE el servidor (vista previa al cambiar
+   porcentaje, sentido o redondeo); las casillas solo filtran de este lado. Al aplicar
+   se mandan los ids y los precios vistos: si alguno cambió, el servidor no aplica. */
+Pages.productos._pm = null;
+Pages.productos.preciosMasivos = function(cid) {
+  if (!['admin', 'owner'].includes(App.user()?.rol)) return;
+  const cat = (Pages.productos._cats || []).find(c => c.id === cid);
+  if (!cat) return;
+  const esc = UI.fmt.esc;
+  const redCfg = parseInt(App.config().redondeo_precios) || 10;
+  const ov = UI.modal({
+    title: `Precios masivos – ${esc(cat.nombre)}`, size: 'modal-lg pm-modal', cierre: 'form',
     body: `
-      <p class="text-sm text-muted" style="margin-bottom:10px">Cambia solo el <b>precio base</b> de los productos activos de la categoría
-        (redondeado según Configuración). Los precios fijos y los recargos no cambian.</p>
-      <div class="form-row">
-        <div class="form-group"><label>Categoría</label>
-          <select class="form-control" id="sc-cat">${cats.map(c => `<option value="${c.id}">${UI.fmt.esc(c.nombre)}</option>`).join('')}</select></div>
-        <div class="form-group"><label>Porcentaje (ej: 10 o -5)</label>
-          <input class="form-control" id="sc-pct" type="number" step="0.1" placeholder="10"></div>
+      <p class="pm-nota">Cambia solo el <b>precio base</b> de los productos activos tildados. Los precios fijos y los recargos de los formatos no cambian; los formatos automáticos se recalculan solos.</p>
+      <div class="pm-ctrl">
+        <div class="pm-sentido" role="radiogroup" aria-label="Sentido">
+          <label><input type="radio" name="pm-sentido" value="subir" checked><span>Aumentar</span></label>
+          <label><input type="radio" name="pm-sentido" value="bajar"><span>Bajar</span></label>
+        </div>
+        <label class="pm-pct"><input class="form-control" id="pm-pct" type="number" min="0" step="0.1" inputmode="decimal" placeholder="10" autocomplete="off"><span>%</span></label>
+        <label class="pm-red"><span>Redondeo</span>
+          <select class="form-control" id="pm-red">
+            ${[10, 20, 50, 100, 500].map(v => `<option value="${v}" ${v === redCfg ? 'selected' : ''}>$${v}${v === redCfg ? ' (Configuración)' : ''}</option>`).join('')}
+            <option value="0">Sin redondeo (peso entero)</option>
+          </select></label>
       </div>
-      <button class="btn btn-ghost btn-sm" onclick="Pages.productos._subaPrevia()">Ver vista previa</button>
-      <div id="sc-previa" style="margin-top:12px;max-height:320px;overflow:auto"></div>`,
-    footer: `<button class="btn btn-ghost" onclick="UI.closeModal(this)">Cancelar</button>
-             <button class="btn btn-primary" id="sc-ok" disabled onclick="Pages.productos._subaConfirmar()">Aplicar</button>`
+      <div class="pm-msg" id="pm-msg"></div>
+      <div class="pm-aviso" id="pm-fijos" hidden></div>
+      <div class="pm-selbar">
+        <button type="button" class="btn btn-ghost btn-sm" id="pm-todos">Seleccionar todos</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="pm-ninguno">Ninguno</button>
+        <span class="pm-cont" id="pm-cont"></span>
+      </div>
+      <div class="pm-tabla" id="pm-tabla"><div class="spinner" style="margin:30px auto;display:block"></div></div>`,
+    footer: `<span class="pm-motivo" id="pm-motivo"></span>
+             <button class="btn btn-ghost" onclick="UI.closeModal(this)">Cancelar</button>
+             <button class="btn btn-primary" id="pm-ok" disabled>Aplicar</button>`,
+    onClose: () => { if (Pages.productos._pm?.ov === ov) Pages.productos._pm = null; },
   });
-  document.getElementById('sc-cat').onchange = document.getElementById('sc-pct').oninput = () => {
-    document.getElementById('sc-ok').disabled = true; document.getElementById('sc-previa').innerHTML = '';
-  };
+  const st = Pages.productos._pm = { ov, cid, cat, filas: null, sel: new Set(), iniciado: false, seq: 0, pend: false, timer: null, error: '' };
+  const $ = id => ov.querySelector('#' + id);
+  const pedir = () => { clearTimeout(st.timer); st.pend = true; Pages.productos._pmPintar(); st.timer = setTimeout(() => Pages.productos._pmPrevia(), 250); };
+  $('pm-pct').addEventListener('input', pedir);
+  $('pm-red').addEventListener('change', pedir);
+  ov.querySelectorAll('input[name="pm-sentido"]').forEach(r => r.addEventListener('change', pedir));
+  $('pm-todos').onclick = () => { (st.filas || []).forEach(f => st.sel.add(f.id)); Pages.productos._pmPintar(true); };
+  $('pm-ninguno').onclick = () => { st.sel.clear(); Pages.productos._pmPintar(true); };
+  $('pm-tabla').addEventListener('change', e => {
+    const cb = e.target.closest('input[data-pid]');
+    if (!cb) return;
+    const id = +cb.dataset.pid;
+    cb.checked ? st.sel.add(id) : st.sel.delete(id);
+    cb.closest('tr').classList.toggle('off', !cb.checked);
+    Pages.productos._pmPintar();
+  });
+  $('pm-ok').onclick = () => Pages.productos._pmConfirmar();
+  Pages.productos._pmPrevia();
+  setTimeout(() => $('pm-pct')?.focus(), 80);
 };
 
-Pages.productos._subaDatos = () => ({ cid: document.getElementById('sc-cat').value, pct: parseFloat(document.getElementById('sc-pct').value) });
+Pages.productos._pmDatos = function() {
+  const st = Pages.productos._pm, ov = st.ov;
+  const raw = ov.querySelector('#pm-pct').value.trim();
+  const sentido = ov.querySelector('input[name="pm-sentido"]:checked').value;
+  const pct = raw === '' ? null : Number(raw);
+  const tope = sentido === 'subir' ? 500 : 90;
+  let error = '';
+  if (raw !== '' && (!Number.isFinite(pct) || pct <= 0)) error = 'El porcentaje tiene que ser un número mayor que 0.';
+  else if (pct > tope) error = `Para ${sentido === 'subir' ? 'aumentar' : 'bajar'} el máximo es ${tope} %.`;
+  return { pct, sentido, redondeo: parseInt(ov.querySelector('#pm-red').value), valido: raw !== '' && !error, error, vacio: raw === '' };
+};
 
-Pages.productos._subaPrevia = async function() {
-  const { cid, pct } = Pages.productos._subaDatos();
-  if (!pct) return UI.toast('Indicá el porcentaje', 'warn');
-  const sym = App.config().moneda || '$';
+/* Vista previa: con porcentaje válido calcula los nuevos; sin porcentaje (o inválido)
+   pide 0,1 % solo para traer la lista y los precios actuales. */
+Pages.productos._pmPrevia = async function() {
+  const st = Pages.productos._pm;
+  if (!st) return;
+  const dt = Pages.productos._pmDatos();
+  const seq = ++st.seq;
+  st.pend = true; Pages.productos._pmPintar();
   try {
-    const r = await API.post(`/api/productos/categorias/${cid}/subir-precio`, { pct });
-    document.getElementById('sc-previa').innerHTML = r.productos.length === 0 ? '<p class="text-muted">Sin productos activos</p>' : `
-      <table class="pres-edit"><thead><tr><th>Producto</th><th>Base antes</th><th>Base después</th><th>Fijos (no cambian)</th></tr></thead><tbody>
-      ${r.productos.map(p => `<tr><td>${UI.fmt.esc(p.nombre)}</td><td class="font-mono">${UI.money(p.antes, sym)}</td>
-        <td class="font-mono" style="color:var(--amber)">${UI.money(p.despues, sym)}</td>
-        <td class="pres-origen">${p.fijos_sin_cambio.map(UI.fmt.esc).join(', ') || '—'}</td></tr>`).join('')}
-      </tbody></table>
-      <p class="pres-origen" style="margin-top:6px">${r.categoria}: ${r.pct > 0 ? '+' : ''}${r.pct}% · redondeo a ${r.redondeo}</p>`;
-    document.getElementById('sc-ok').disabled = !r.productos.length;
-  } catch (e) { UI.toast(e.message, 'error'); }
+    const r = await API.post(`/api/productos/categorias/${st.cid}/subir-precio`,
+      { pct: dt.valido ? dt.pct : 0.1, sentido: dt.valido ? dt.sentido : 'subir', redondeo: dt.redondeo });
+    if (seq !== st.seq || Pages.productos._pm !== st) return;      // llegó tarde: hay otra en camino
+    st.filas = r.productos; st.calc = dt.valido ? { pct: dt.pct, sentido: dt.sentido, redondeo: dt.redondeo } : null;
+    if (!st.iniciado) { r.productos.forEach(f => st.sel.add(f.id)); st.iniciado = true; }
+    const ids = new Set(r.productos.map(f => f.id));
+    [...st.sel].forEach(id => { if (!ids.has(id)) st.sel.delete(id); });
+    st.error = ''; st.pend = false;
+  } catch (e) {
+    if (seq !== st.seq) return;
+    st.error = e.message; st.pend = false;
+  }
+  Pages.productos._pmPintar(true);
 };
 
-Pages.productos._subaConfirmar = function() {
-  const { cid, pct } = Pages.productos._subaDatos();
-  const cat = document.getElementById('sc-cat').selectedOptions[0]?.textContent;
-  UI.confirm(`¿Aplicar ${pct > 0 ? '+' : ''}${pct}% al precio base de <b>${UI.fmt.esc(cat)}</b>? Queda en el registro.`, async () => {
+Pages.productos._pmPintar = function(tabla = false) {
+  const st = Pages.productos._pm;
+  if (!st) return;
+  const ov = st.ov, $ = id => ov.querySelector('#' + id), esc = UI.fmt.esc;
+  const sym = App.config().moneda || '$';
+  const dt = Pages.productos._pmDatos();
+  const filas = st.filas || [];
+  const conCalc = !!st.calc && dt.valido && !st.pend
+    && st.calc.pct === dt.pct && st.calc.sentido === dt.sentido && st.calc.redondeo === dt.redondeo;
+  if (tabla && st.filas) {
+    $('pm-tabla').innerHTML = !filas.length ? '<p class="text-muted" style="padding:16px">Esta categoría no tiene productos activos.</p>' : `
+      <table><thead><tr><th class="pm-c"></th><th class="pm-o" title="Orden">Ord.</th><th>Producto</th>
+        <th class="pm-n">Actual</th><th class="pm-n">Nuevo</th><th class="pm-n pm-dif">Diferencia</th></tr></thead><tbody>
+      ${filas.map(f => `<tr class="${st.sel.has(f.id) ? '' : 'off'}" data-row="${f.id}">
+        <td class="pm-c"><input type="checkbox" data-pid="${f.id}" ${st.sel.has(f.id) ? 'checked' : ''} aria-label="${esc(f.nombre)}"></td>
+        <td class="pm-o">${f.orden ?? ''}</td>
+        <td class="pm-nom">${esc(f.nombre)}${f.fijos.length ? ` <span class="pm-fijo" title="Precio fijo (no cambia): ${esc(f.fijos.join(', '))}">fijo</span>` : ''}</td>
+        <td class="pm-n">${UI.money(f.antes, sym)}</td>
+        <td class="pm-n pm-nuevo" data-nuevo="${f.id}"></td>
+        <td class="pm-n pm-dif" data-dif="${f.id}"></td></tr>`).join('')}
+      </tbody></table>`;
+  }
+  // columnas que dependen del cálculo (no se redibuja la tabla: el scroll queda donde estaba)
+  const fmtDif = n => `${n > 0 ? '+' : n < 0 ? '−' : ''}${UI.money(Math.abs(n), sym)}`;
+  filas.forEach(f => {
+    const nu = ov.querySelector(`[data-nuevo="${f.id}"]`), di = ov.querySelector(`[data-dif="${f.id}"]`);
+    if (!nu) return;
+    const malo = conCalc && st.sel.has(f.id) && f.despues <= 0;
+    nu.innerHTML = conCalc ? `<b class="${malo ? 'text-red' : ''}">${UI.money(f.despues, sym)}</b><span class="pm-dif-m">${fmtDif(f.diferencia)}</span>` : '<span class="text-muted">—</span>';
+    di.innerHTML = conCalc ? `<span class="${f.diferencia < 0 ? 'pm-baja' : 'pm-sube'}">${fmtDif(f.diferencia)}</span>` : '';
+  });
+  const sel = filas.filter(f => st.sel.has(f.id));
+  $('pm-cont').textContent = filas.length ? `${sel.length} de ${filas.length} seleccionado${filas.length === 1 ? '' : 's'}` : '';
+  const fijosSel = sel.filter(f => f.fijos.length).length, fijosCat = filas.filter(f => f.fijos.length).length;
+  const av = $('pm-fijos');
+  av.hidden = !fijosCat;
+  if (fijosCat) av.innerHTML = `${fijosSel === 1 ? '1 producto seleccionado tiene' : `${fijosSel} productos seleccionados tienen`} precio fijo en algún formato`
+      + (fijosSel !== fijosCat ? ` (${fijosCat} en la categoría)` : '') + ': esos precios fijos <b>no cambian</b>.';
+  $('pm-msg').textContent = st.error || dt.error;
+  $('pm-msg').classList.toggle('text-red', !!(st.error || dt.error));
+  const ceros = conCalc ? sel.filter(f => f.despues <= 0) : [];
+  const motivo = !filas.length ? '' : !sel.length ? 'Elegí al menos un producto.' : dt.vacio ? 'Escribí el porcentaje.'
+    : !dt.valido ? '' : st.pend || !conCalc ? 'Calculando…'
+    : ceros.length ? `${ceros.length === 1 ? 'Un producto quedaría' : `${ceros.length} productos quedarían`} en $0 o menos: destildalo${ceros.length === 1 ? '' : 's'} o cambiá el porcentaje.` : '';
+  $('pm-motivo').textContent = motivo;
+  const ok = $('pm-ok');
+  ok.disabled = !(conCalc && sel.length && !ceros.length && !st.error);
+  ok.textContent = sel.length ? `Aplicar a ${sel.length} producto${sel.length === 1 ? '' : 's'}` : 'Aplicar';
+};
+
+Pages.productos._pmConfirmar = function() {
+  const st = Pages.productos._pm;
+  if (!st || !st.calc) return;
+  const sym = App.config().moneda || '$', esc = UI.fmt.esc;
+  const sel = st.filas.filter(f => st.sel.has(f.id));
+  const { pct, sentido, redondeo } = st.calc;
+  const tot = k => sel.reduce((a, f) => a + Number(f[k]), 0);
+  const fijos = sel.filter(f => f.fijos.length).length;
+  UI.confirm(`<b>${sentido === 'subir' ? 'Aumentar' : 'Bajar'} ${pct} %</b> el precio base de <b>${sel.length} producto${sel.length === 1 ? '' : 's'}</b> de <b>${esc(st.cat.nombre)}</b>
+      (${redondeo ? `redondeo a $${redondeo}` : 'sin redondeo, a peso entero'}).<br><br>
+      Suma de precios base: ${UI.money(tot('antes'), sym)} → <b>${UI.money(tot('despues'), sym)}</b>.
+      ${fijos ? `<br>${fijos} con precio fijo en algún formato: ese precio no cambia.` : ''}<br><br>Queda en el registro.`, async () => {
     try {
-      const r = await API.post(`/api/productos/categorias/${cid}/subir-precio`, { pct, confirmar: true });
-      UI.closeAllModals(); UI.toast(`Precio base actualizado en ${r.cambiados} producto${r.cambiados === 1 ? '' : 's'}`);
+      const r = await API.post(`/api/productos/categorias/${st.cid}/subir-precio`, {
+        pct, sentido, redondeo, confirmar: true,
+        ids: sel.map(f => f.id), esperados: Object.fromEntries(sel.map(f => [f.id, f.antes])),
+      });
+      UI.closeModal(st.ov);
+      UI.toast(`Precio base actualizado en ${r.cambiados} producto${r.cambiados === 1 ? '' : 's'}`);
       Pages.productos();
-    } catch (e) { UI.toast(e.message, 'error'); }
+    } catch (e) {
+      UI.toast(e.message, 'error', 6000);
+      if (e.status === 409 || e.status === 400) Pages.productos._pmPrevia();   // precios actuales, la selección queda
+    }
   });
 };
