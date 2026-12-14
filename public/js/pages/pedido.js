@@ -20,14 +20,15 @@ Pages.pedido = async function(mesaId, ordenId) {
     document.getElementById('page-title').textContent = mesa.nombre || `Mesa ${mesa.numero}`;
 
     const ref = orden?.referencia || '';
+    Pages.pedido._ref = ref;
     hdrAct.innerHTML = `
       <button class="btn btn-ghost btn-sm" onclick="App.navigate('mesas')">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 18 9 12 15 6"/></svg> Volver
       </button>
       ${orden ? `
-        <button class="btn btn-ghost btn-sm" onclick="Pages.mesas.editarReferencia(${orden.id},'${ref.replace(/'/g,"\\'")}')">
+        <button class="btn btn-ghost btn-sm" onclick="Pages.mesas.editarReferencia(${orden.id})">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
-          <span id="pedido-ref-label">${ref || 'Sin referencia'}</span>
+          <span id="pedido-ref-label">${ref ? UI.fmt.esc(ref) : 'Sin referencia'}</span>
         </button>
         <button class="btn btn-ghost btn-sm" onclick="Pages.pedido.imprimirPreTicket(${orden.id})">${UI.icons.print} Pre-Ticket</button>
         <button class="btn btn-primary btn-sm" onclick="Pages.pedido.cobrar(${orden.id})">${UI.icons.cash} Cobrar</button>

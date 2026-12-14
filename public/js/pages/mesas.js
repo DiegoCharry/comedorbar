@@ -138,7 +138,7 @@ Pages.mesas._renderCard = function(m, sym, adminMode, reserva) {
   }
 
   const reservaInfo = tieneReserva ? `
-    <div class="mesa-ref" style="color:var(--blue)">${reserva.nombre}</div>
+    <div class="mesa-ref" style="color:var(--blue)">${UI.fmt.esc(reserva.nombre)}</div>
     <div class="mesa-mozo" style="color:var(--blue)">${reserva.hora.slice(0,5)} · ${reserva.pax} pax</div>` : '';
 
   return `
@@ -149,7 +149,7 @@ Pages.mesas._renderCard = function(m, sym, adminMode, reserva) {
       <div class="mesa-zona">${m.zona} · ${m.capacidad} pax</div>
       ${m.orden_id
         ? (ref
-            ? `<div class="mesa-ref">${ref}</div>`
+            ? `<div class="mesa-ref">${UI.fmt.esc(ref)}</div>`
             : `<div class="mesa-estado">Ocupada</div>`)
         : (tieneReserva
             ? reservaInfo
@@ -325,7 +325,7 @@ Pages.mesas.abrirMesa = function(mesaId, ordenId) {
       title: `Abrir Mesa ${mesaNum}`, size: 'modal-sm',
       body: `<div class="form-group">
                <label>Nombre / referencia <span class="text-muted">(opcional)</span></label>
-               <input class="form-control" id="open-ref" placeholder="ej: Diego, Cumpleaños..." value="${refDefault}">
+               <input class="form-control" id="open-ref" placeholder="ej: Diego, Cumpleaños..." value="${UI.fmt.esc(refDefault)}">
              </div>`,
       footer: `<button class="btn btn-ghost" onclick="UI.closeModal(this)">Cancelar</button>
                <button class="btn btn-primary" onclick="Pages.mesas._confirmarAbrir(${mesaId})">Abrir mesa</button>`
@@ -352,11 +352,14 @@ Pages.mesas._confirmarAbrir = async function(mesaId) {
 };
 
 /* ── Editar referencia ──────────────────────────────────── */
+// El nombre se escribe escapado (puede traer < > " ' &). Sin refActual se toma el
+// vigente del pedido abierto (Pages.pedido._ref), que se actualiza al guardar.
 Pages.mesas.editarReferencia = function(ordenId, refActual) {
+  if (refActual === undefined) refActual = Pages.pedido?._ref || '';
   UI.modal({
     title: 'Nombre / referencia', size: 'modal-sm',
     body: `<div class="form-group">
-             <input class="form-control" id="edit-ref" value="${refActual}" placeholder="ej: Diego, Cumpleaños...">
+             <input class="form-control" id="edit-ref" value="${UI.fmt.esc(refActual)}" placeholder="ej: Diego, Cumpleaños...">
            </div>`,
     footer: `<button class="btn btn-ghost" onclick="UI.closeModal(this)">Cancelar</button>
              <button class="btn btn-primary" onclick="Pages.mesas._guardarReferencia(${ordenId})">Guardar</button>`
@@ -371,6 +374,7 @@ Pages.mesas._guardarReferencia = async function(ordenId) {
     UI.closeAllModals();
     const el = document.getElementById('pedido-ref-label');
     if (el) el.textContent = ref || 'Sin referencia';
+    if (Pages.pedido) Pages.pedido._ref = ref;
     UI.toast('Referencia actualizada');
   } catch(e) { UI.toast(e.message, 'error'); }
 };
