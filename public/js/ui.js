@@ -279,6 +279,9 @@ function printWindow(url) {
    - varios: selector de botones grandes con el de referencia marcado. */
 UI.fmt = {
   esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c])); },
+  /* Texto como argumento de JS dentro de un atributo onclick="…": literal JSON (comillas,
+     barras, saltos) y después escapado para el atributo. Uso: onclick="f(${UI.fmt.jsArg(x)})". */
+  jsArg(s) { return UI.fmt.esc(JSON.stringify(String(s ?? ''))); },
   lista(prod) { return (prod && prod.formatos) || []; },
   /* Formato que se usa sin preguntar (0 o 1), o undefined si hay que elegir. */
   directa(prod) {
@@ -354,7 +357,7 @@ UI.busca = {
     return p && p.orden != null && this.mostrarOrden() ? `<span class="ord-badge" aria-label="Orden ${p.orden}">${p.orden}</span>` : '';
   },
   catTag(p) {
-    return `<span class="busca-cat" style="color:${p.categoria_color || 'var(--text3)'}">${UI.fmt.esc(p.categoria_nombre || '')}</span>`;
+    return `<span class="busca-cat" style="color:${UI.fmt.esc(p.categoria_color || 'var(--text3)')}">${UI.fmt.esc(p.categoria_nombre || '')}</span>`;
   },
   /* Registra la pantalla (key) y su callback(texto). reset: arranca cerrado y vacío. */
   on(key, cb, reset = true) { this._cb[key] = cb; if (reset) this._abierto[key] = false; },

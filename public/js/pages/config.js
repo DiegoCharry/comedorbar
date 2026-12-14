@@ -44,19 +44,19 @@ Pages.config = async function() {
         ${_secHdr('local', 'Información del local')}
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
             <div class="form-group"><label>Nombre del local</label>
-              <input class="form-control" id="cfg-nombre" value="${cfg.nombre_local || ''}">
+              <input class="form-control" id="cfg-nombre" value="${UI.fmt.esc(cfg.nombre_local || '')}">
             </div>
             <div class="form-group"><label>Teléfono</label>
-              <input class="form-control" id="cfg-tel" value="${cfg.telefono || ''}">
+              <input class="form-control" id="cfg-tel" value="${UI.fmt.esc(cfg.telefono || '')}">
             </div>
             <div class="form-group"><label>Dirección</label>
-              <input class="form-control" id="cfg-dir" value="${cfg.direccion || ''}">
+              <input class="form-control" id="cfg-dir" value="${UI.fmt.esc(cfg.direccion || '')}">
             </div>
             <div class="form-group"><label>Moneda (símbolo)</label>
-              <input class="form-control" id="cfg-moneda" value="${cfg.moneda || '$'}">
+              <input class="form-control" id="cfg-moneda" value="${UI.fmt.esc(cfg.moneda || '$')}">
             </div>
             <div class="form-group" style="grid-column:1/-1"><label>Pie de ticket</label>
-              <input class="form-control" id="cfg-pie" value="${cfg.ticket_pie || ''}">
+              <input class="form-control" id="cfg-pie" value="${UI.fmt.esc(cfg.ticket_pie || '')}">
             </div>
             <div class="form-group"><label>Alias para transferencias</label>
               <input class="form-control" id="cfg-alias" maxlength="40" autocomplete="off" spellcheck="false" placeholder="ej: mi.local.mp"
@@ -127,7 +127,7 @@ Pages.config = async function() {
             <div>
               <p style="font-size:12px;font-weight:600;color:var(--text2);text-transform:uppercase;letter-spacing:.5px;margin-bottom:10px">Logo del sistema</p>
               <div style="display:flex;align-items:center;gap:12px">
-                <img id="prev-logo" src="${cfg.logo || '/img/no-image.svg'}"
+                <img id="prev-logo" src="${UI.fmt.esc(cfg.logo || '/img/no-image.svg')}"
                   style="width:72px;height:72px;object-fit:contain;border-radius:8px;border:1px solid var(--border);background:var(--bg3)"
                   onerror="this.src='/img/no-image.svg'">
                 <div>
@@ -140,7 +140,7 @@ Pages.config = async function() {
             <div>
               <p style="font-size:12px;font-weight:600;color:var(--text2);text-transform:uppercase;letter-spacing:.5px;margin-bottom:10px">Logo del ticket</p>
               <div style="display:flex;align-items:center;gap:12px">
-                <img id="prev-logo-ticket" src="${cfg.logo_ticket || '/img/no-image.svg'}"
+                <img id="prev-logo-ticket" src="${UI.fmt.esc(cfg.logo_ticket || '/img/no-image.svg')}"
                   style="width:72px;height:72px;object-fit:contain;border-radius:8px;border:1px solid var(--border);background:var(--bg3)"
                   onerror="this.src='/img/no-image.svg'">
                 <div>
@@ -193,10 +193,10 @@ Pages.config = async function() {
                 </label>
               </div>
               <div class="form-group"><label>IP DE RED (VACÍO = USB)</label>
-                <input class="form-control" id="cfg-printer-ip" value="${cfg.printer_ip || ''}" placeholder="192.168.1.100">
+                <input class="form-control" id="cfg-printer-ip" value="${UI.fmt.esc(cfg.printer_ip || '')}" placeholder="192.168.1.100">
               </div>
               <div class="form-group"><label>NOMBRE IMPRESORA WINDOWS</label>
-                <input class="form-control" id="cfg-printer-nom" value="${cfg.printer_nombre || ''}" placeholder="POS-80C">
+                <input class="form-control" id="cfg-printer-nom" value="${UI.fmt.esc(cfg.printer_nombre || '')}" placeholder="POS-80C">
               </div>
               <div style="display:flex;gap:8px;flex-wrap:wrap">
                 <button class="btn btn-ghost btn-sm" onclick="Pages.config._testImpresora('cocina')">Imprimir prueba</button>
@@ -224,10 +224,10 @@ Pages.config = async function() {
                 </label>
               </div>
               <div class="form-group"><label>IP DE RED (VACÍO = MISMA QUE COCINA)</label>
-                <input class="form-control" id="cfg-printer-ip-barra" value="${cfg.printer_ip_barra || ''}" placeholder="192.168.1.101">
+                <input class="form-control" id="cfg-printer-ip-barra" value="${UI.fmt.esc(cfg.printer_ip_barra || '')}" placeholder="192.168.1.101">
               </div>
               <div class="form-group"><label>NOMBRE IMPRESORA WINDOWS (VACÍO = MISMA QUE COCINA)</label>
-                <input class="form-control" id="cfg-printer-nom-barra" value="${cfg.printer_nombre_barra || ''}" placeholder="POS-80C">
+                <input class="form-control" id="cfg-printer-nom-barra" value="${UI.fmt.esc(cfg.printer_nombre_barra || '')}" placeholder="POS-80C">
               </div>
               <div style="display:flex;gap:8px;flex-wrap:wrap">
                 <button class="btn btn-ghost btn-sm" onclick="Pages.config._testImpresora('barra')">Imprimir prueba</button>
@@ -419,7 +419,7 @@ Pages.config = async function() {
     Pages.config._avisoAlias();
 
   } catch(e) {
-    content.innerHTML = `<div class="empty-state"><p class="text-red">${e.message}</p></div>`;
+    content.innerHTML = `<div class="empty-state"><p class="text-red">${UI.fmt.esc(e.message)}</p></div>`;
   }
 };
 
@@ -446,11 +446,11 @@ Pages.config._renderCats = function(cats) {
     : '<span class="badge badge-amber">Cocina</span>';
   return cats.map(c => `
     <tr>
-      <td style="font-weight:600">${c.nombre}</td>
+      <td style="font-weight:600">${UI.fmt.esc(c.nombre)}</td>
       <td style="text-align:center">
         <div style="display:inline-flex;align-items:center;gap:8px">
-          <span style="width:14px;height:14px;border-radius:50%;background:${c.color};display:inline-block;flex-shrink:0"></span>
-          <span class="text-muted text-sm font-mono">${c.color}</span>
+          <span style="width:14px;height:14px;border-radius:50%;background:${UI.fmt.esc(c.color)};display:inline-block;flex-shrink:0"></span>
+          <span class="text-muted text-sm font-mono">${UI.fmt.esc(c.color)}</span>
         </div>
       </td>
       <td class="text-muted" style="text-align:center">${c.orden}</td>
@@ -458,7 +458,7 @@ Pages.config._renderCats = function(cats) {
       <td>
         <div class="flex gap-8">
           <button class="btn btn-ghost btn-sm" onclick="Pages.config._editCat(${c.id})">${UI.icons.edit}</button>
-          <button class="btn btn-ghost btn-sm" style="color:var(--red)" onclick="Pages.config._delCat(${c.id},'${c.nombre.replace(/'/g,"\\'")}')">
+          <button class="btn btn-ghost btn-sm" style="color:var(--red)" onclick="Pages.config._delCat(${c.id},${UI.fmt.jsArg(c.nombre)})">
             ${UI.icons.trash}
           </button>
         </div>
@@ -470,13 +470,13 @@ Pages.config._renderZonas = function(zonas) {
   if (!zonas.length) return '<tr><td colspan="2" style="text-align:center;color:var(--text3);padding:20px">Sin zonas definidas</td></tr>';
   return zonas.map(z => `
     <tr>
-      <td style="font-weight:500">${z}</td>
+      <td style="font-weight:500">${UI.fmt.esc(z)}</td>
       <td>
         <div class="flex gap-8">
-          <button class="btn btn-ghost btn-sm" onclick="Pages.config._editarZona('${z.replace(/'/g,"\\'")}')">
+          <button class="btn btn-ghost btn-sm" onclick="Pages.config._editarZona(${UI.fmt.jsArg(z)})">
             ${UI.icons.edit}
           </button>
-          <button class="btn btn-ghost btn-sm" style="color:var(--red)" onclick="Pages.config._eliminarZona('${z.replace(/'/g,"\\'")}')">
+          <button class="btn btn-ghost btn-sm" style="color:var(--red)" onclick="Pages.config._eliminarZona(${UI.fmt.jsArg(z)})">
             ${UI.icons.trash}
           </button>
         </div>
@@ -496,17 +496,17 @@ Pages.config._renderUsers = function(users) {
     <tr>
       <td class="font-mono text-sm">
         <div style="display:flex;align-items:center;gap:7px">
-          <span style="width:22px;height:22px;border-radius:50%;background:${u.color||'#e67e22'};flex-shrink:0;display:inline-flex;align-items:center;justify-content:center;font-size:10px;font-weight:700;color:#fff">${(u.nombre||u.username||'?')[0].toUpperCase()}</span>
-          ${u.username}
+          <span style="width:22px;height:22px;border-radius:50%;background:${UI.fmt.esc(u.color||'#e67e22')};flex-shrink:0;display:inline-flex;align-items:center;justify-content:center;font-size:10px;font-weight:700;color:#fff">${UI.fmt.esc((u.nombre||u.username||'?')[0].toUpperCase())}</span>
+          ${UI.fmt.esc(u.username)}
         </div>
       </td>
-      <td style="font-weight:500">${u.nombre}</td>
+      <td style="font-weight:500">${UI.fmt.esc(u.nombre)}</td>
       <td>${rolBadge(u.rol)}</td>
       <td>${u.activo ? '<span class="badge badge-green">Activo</span>' : '<span class="badge badge-red">Inactivo</span>'}</td>
       <td>
         <div class="flex gap-8">
           ${(u.rol !== 'owner' || App.user()?.rol === 'owner') ? `<button class="btn btn-ghost btn-sm" onclick="Pages.config._editUsuario(${u.id})">${UI.icons.edit}</button>` : ''}
-          ${u.rol !== 'owner' ? `<button class="btn btn-ghost btn-sm" style="color:var(--red)" onclick="Pages.config._delUsuario(${u.id},'${u.username.replace(/'/g,"\\'")}')">
+          ${u.rol !== 'owner' ? `<button class="btn btn-ghost btn-sm" style="color:var(--red)" onclick="Pages.config._delUsuario(${u.id},${UI.fmt.jsArg(u.username)})">
             ${UI.icons.trash}
           </button>` : ''}
         </div>
@@ -637,9 +637,9 @@ Pages.config._verImpresoras = async function() {
       body: lista.length
         ? `<ul style="list-style:none;display:flex;flex-direction:column;gap:6px">
             ${lista.map(p => `<li style="padding:8px 12px;background:var(--bg3);border-radius:6px;font-size:13px;cursor:pointer;border:1px solid var(--border)"
-              onclick="document.getElementById('cfg-printer-nom').value='${p.replace(/'/g,"\\'")}';UI.closeAllModals();UI.toast('Impresora seleccionada')">${p}</li>`).join('')}
+              onclick="document.getElementById('cfg-printer-nom').value=${UI.fmt.jsArg(p)};UI.closeAllModals();UI.toast('Impresora seleccionada')">${UI.fmt.esc(p)}</li>`).join('')}
            </ul>`
-        : '<p style="color:var(--text3);font-size:13px">No se encontraron impresoras Windows.' + (res.error ? `<br><small>${res.error}</small>` : '') + '</p>',
+        : '<p style="color:var(--text3);font-size:13px">No se encontraron impresoras Windows.' + (res.error ? `<br><small>${UI.fmt.esc(res.error)}</small>` : '') + '</p>',
       footer: `<button class="btn btn-ghost" onclick="UI.closeAllModals()">Cerrar</button>`
     });
   } catch(e) { UI.toast(e.message, 'error'); }
@@ -695,7 +695,7 @@ Pages.config._checkUpdate = async function() {
         </div>`;
     }
   } catch(e) {
-    box.innerHTML = `<div style="color:var(--red);font-size:13px">⚠️ ${e.message}</div>`;
+    box.innerHTML = `<div style="color:var(--red);font-size:13px">⚠️ ${UI.fmt.esc(e.message)}</div>`;
   } finally {
     btn.disabled = false;
   }
@@ -746,7 +746,7 @@ Pages.config._applyUpdate = async function() {
         Pages.config._pollRestart(info.version_remota, 'update-status', avisoResp);
 
       } catch(e) {
-        box.innerHTML = `<div style="color:var(--red);font-size:13px">⚠️ ${e.message}</div>`;
+        box.innerHTML = `<div style="color:var(--red);font-size:13px">⚠️ ${UI.fmt.esc(e.message)}</div>`;
       }
     }
   );
@@ -969,14 +969,14 @@ Pages.config._catModal = function(cat = null) {
     title: cat ? 'Editar Categoría' : 'Nueva Categoría', size: 'modal-sm',
     body: `
       <div class="form-group"><label>Nombre</label>
-        <input class="form-control" id="cat-nombre" value="${cat?.nombre || ''}" placeholder="Bebidas Frías">
+        <input class="form-control" id="cat-nombre" value="${UI.fmt.esc(cat?.nombre || '')}" placeholder="Bebidas Frías">
       </div>
       <div class="form-row">
         <div class="form-group"><label>Orden</label>
           <input class="form-control" id="cat-orden" type="number" value="${cat?.orden ?? 0}">
         </div>
         <div class="form-group"><label>Color</label>
-          <input class="form-control" id="cat-color" type="color" value="${cat?.color || '#1a3a5c'}" style="height:40px;padding:4px">
+          <input class="form-control" id="cat-color" type="color" value="${UI.fmt.esc(cat?.color || '#1a3a5c')}" style="height:40px;padding:4px">
         </div>
       </div>
       <div class="form-group"><label>Sector de comanda</label>
@@ -1018,7 +1018,7 @@ Pages.config._saveCat = async function(id) {
 };
 
 Pages.config._delCat = function(id, nombre) {
-  UI.confirm(`¿Eliminar la categoría "${nombre}"? Sus productos pasarán a "Sin Categoría".`, async () => {
+  UI.confirm(`¿Eliminar la categoría "${UI.fmt.esc(nombre)}"? Sus productos pasarán a "Sin Categoría".`, async () => {
     try {
       await API.del(`/api/productos/categorias/${id}`);
       UI.toast('Categoría eliminada');
@@ -1047,10 +1047,10 @@ Pages.config._editarZona = function(nombre) {
   UI.modal({
     title: 'Renombrar Zona', size: 'modal-sm',
     body: `<div class="form-group"><label>Nuevo nombre</label>
-             <input class="form-control" id="zona-nombre" value="${nombre}">
+             <input class="form-control" id="zona-nombre" value="${UI.fmt.esc(nombre)}">
            </div>`,
     footer: `<button class="btn btn-ghost" onclick="UI.closeModal(this)">Cancelar</button>
-             <button class="btn btn-primary" onclick="Pages.config._guardarZona('${nombre.replace(/'/g,"\\'")}')">Renombrar</button>`
+             <button class="btn btn-primary" onclick="Pages.config._guardarZona(${UI.fmt.jsArg(nombre)})">Renombrar</button>`
   });
   setTimeout(() => { const el = document.getElementById('zona-nombre'); el?.focus(); el?.select(); }, 100);
 };
@@ -1071,7 +1071,7 @@ Pages.config._guardarZona = async function(viejo) {
 };
 
 Pages.config._eliminarZona = function(nombre) {
-  UI.confirm(`¿Eliminar la zona "${nombre}"? Las mesas de esa zona quedarán sin zona.`, async () => {
+  UI.confirm(`¿Eliminar la zona "${UI.fmt.esc(nombre)}"? Las mesas de esa zona quedarán sin zona.`, async () => {
     try {
       await API.del(`/api/zonas/${encodeURIComponent(nombre)}`);
       UI.toast('Zona eliminada');
@@ -1093,13 +1093,13 @@ Pages.config._userModal = function(u = null) {
       title="${c}"></span>`
   ).join('');
   UI.modal({
-    title: u ? `Editar ${u.username}` : 'Nuevo Usuario', size: 'modal-sm',
+    title: u ? `Editar ${UI.fmt.esc(u.username)}` : 'Nuevo Usuario', size: 'modal-sm',
     body: `
       <div class="form-group"><label>Usuario</label>
-        <input class="form-control" id="usr-username" value="${u?.username || ''}" ${u ? 'readonly style="opacity:.6"' : ''}>
+        <input class="form-control" id="usr-username" value="${UI.fmt.esc(u?.username || '')}" ${u ? 'readonly style="opacity:.6"' : ''}>
       </div>
       <div class="form-group"><label>Nombre</label>
-        <input class="form-control" id="usr-nombre" value="${u?.nombre || ''}">
+        <input class="form-control" id="usr-nombre" value="${UI.fmt.esc(u?.nombre || '')}">
       </div>
       <div class="form-group"><label>${u ? 'Nueva contraseña (vacío = no cambiar)' : 'Contraseña *'}</label>
         ${UI.clave('usr-pass', { placeholder: `Mínimo ${UI.CLAVE_MIN} caracteres`, oninput: 'Pages.config._usrClaveCambia()' })}
@@ -1132,7 +1132,7 @@ Pages.config._userModal = function(u = null) {
       <div class="form-group">
         <label>Color de avatar</label>
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-          <input type="color" id="usr-color" value="${u?.color||'#e67e22'}"
+          <input type="color" id="usr-color" value="${UI.fmt.esc(u?.color||'#e67e22')}"
             style="width:32px;height:32px;border:2px solid var(--border);border-radius:50%;padding:2px;cursor:pointer;background:none;flex-shrink:0"
             oninput="this.parentNode.querySelectorAll('.usr-swatch').forEach(s=>s.style.outline='none')">
           <div style="display:flex;gap:6px;flex-wrap:wrap">${swatchHtml}</div>
@@ -1207,7 +1207,7 @@ Pages.config._saveUser = async function(id) {
 Pages.config._delUsuario = function(id, username) {
   const u = (Pages.config._users || []).find(x => x.id === id);
   if (u && u.rol === 'admin') return Pages.config._delAdmin(id, username);
-  UI.confirm(`¿Eliminar el usuario "${username}"?`, async () => {
+  UI.confirm(`¿Eliminar el usuario "${UI.fmt.esc(username)}"?`, async () => {
     try {
       await API.del(`/api/auth/${id}`);
       UI.toast('Usuario eliminado');
@@ -1264,8 +1264,8 @@ Pages.config._imprimirQr = function() {
     svg{width:220px;height:220px;display:block;margin:0 auto 14px}
     small{font-size:11px;color:#888;word-break:break-all}
     @media print{button{display:none}}</style></head><body>
-    <h2>${nombre}</h2><p>Escaneá para ver nuestra carta</p>
-    ${qr}<small>${url}</small><br><br>
+    <h2>${UI.fmt.esc(nombre)}</h2><p>Escaneá para ver nuestra carta</p>
+    ${qr}<small>${UI.fmt.esc(url)}</small><br><br>
     <button onclick="window.print()">🖨️ Imprimir</button></body></html>`);
   win.document.close();
 };
