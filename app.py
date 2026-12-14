@@ -5712,6 +5712,74 @@ def get_config():
         cfg = {k: v for k, v in cfg.items() if k in _CONFIG_PANTALLAS}
     return jsonify(cfg)
 
+# ─── PUT /api/config: lista cerrada ───────────────────────────────────────────
+# Solo se guardan estas claves, y sus valores tienen que ser texto (medios_pago acepta
+# además una lista de textos). Clave desconocida o tipo inválido -> 400 con el nombre de la
+# clave y NO se guarda nada del pedido. Quedan afuera: logo y logo_ticket (se cambian
+# subiendo la imagen), verificacion_key y cualquier clave sensible (ver _clave_sensible).
+# Un valor que llega IGUAL al guardado se acepta sin validar (la pantalla manda la sección
+# entera y una base vieja puede tener, p. ej., una dirección más larga que el tope nuevo):
+# solo se valida lo que cambia.
+_CFG_TEXTO = {   # clave: (mínimo, máximo, cómo se nombra en el mensaje)
+    "nombre_local":         (1, 80,  "el nombre del local"),
+    "direccion":            (0, 120, "la dirección"),
+    "telefono":             (0, 40,  "el teléfono"),
+    "moneda":               (1, 5,   "el símbolo de moneda"),
+    "ticket_pie":           (0, 200, "el pie del ticket"),
+    "printer_nombre":       (0, 128, "el nombre de la impresora de cocina"),
+    "printer_nombre_barra": (0, 128, "el nombre de la impresora de barra"),
+}
+_CFG_IP = {"printer_ip": "la IP de la impresora de cocina", "printer_ip_barra": "la IP de la impresora de barra"}
+_CFG_SI_NO = ("mostrar_nombre", "mostrar_orden", "mostrar_alias_pre_ticket", "cocina_activa", "barra_activa",
+              "comanda_cliente_cocina", "comanda_cliente_barra")
+_CFG_PROPIAS = ("alias_transferencia", "titular_transferencia", "medios_pago", "impresora_tabla",
+                "redondeo_precios", "jornada_corte")          # validadas más abajo, como antes
+_CONFIG_PUT = frozenset(_CFG_TEXTO) | frozenset(_CFG_IP) | frozenset(_CFG_SI_NO) | frozenset(_CFG_PROPIAS)
+_RE_CFG_IP = _re_red.compile(r"[A-Za-z0-9.\-]{1,64}")
+_CFG_NO_PUT = {"logo": "el logo se cambia subiendo la imagen",
+               "logo_ticket": "el logo del ticket se cambia subiendo la imagen"}
+
+def _tipo_json(v):
+    return {bool: "verdadero/falso", int: "un número", float: "un número", list: "una lista",
+            dict: "un objeto", type(None): "vacío (null)"}.get(type(v), type(v).__name__)
+
+def _validar_config_put(d, guardado):
+    """Devuelve (error, cambios): error = (mensaje, clave) o None; cambios = solo lo que cambia,
+    ya normalizado. No toca la base."""
+    for k in d:
+        if k not in _CONFIG_PUT:
+            nom = str(k)[:60]
+            extra = _CFG_NO_PUT.get(k, "no es una opción de Configuración")
+            return (f"No se puede guardar «{nom}»: {extra}. No se guardó ningún cambio.", nom), None
+    for k, v in d.items():
+        if isinstance(v, str) or (k == "medios_pago" and isinstance(v, list) and all(isinstance(x, str) for x in v)):
+            continue
+        return (f"«{k}» tiene que ser texto (llegó {_tipo_json(v)}). No se guardó ningún cambio.", k), None
+    cambios = {}
+    for k, v in d.items():
+        if isinstance(v, str) and k in guardado and str(guardado[k] if guardado[k] is not None else "").strip() == v.strip():
+            continue                                    # sin cambios: se deja como está, sin validar
+        if k in _CFG_TEXTO:
+            mn, mx, nom = _CFG_TEXTO[k]
+            v = v.strip()
+            if any(ord(c) < 32 or ord(c) == 127 for c in v):
+                return (f"Revisá {nom}: tiene que ser una sola línea, sin saltos ni tabulaciones. No se guardó ningún cambio.", k), None
+            if len(v) < mn:
+                return (f"Revisá {nom}: no puede quedar vacío. No se guardó ningún cambio.", k), None
+            if len(v) > mx:
+                return (f"Revisá {nom}: hasta {mx} caracteres (tiene {len(v)}). No se guardó ningún cambio.", k), None
+        elif k in _CFG_IP:
+            v = v.strip()
+            if v and not _RE_CFG_IP.fullmatch(v):
+                return (f"Revisá {_CFG_IP[k]}: usá una IP (por ejemplo 192.168.1.100) o un nombre de equipo "
+                        f"(letras, números, punto y guion; hasta 64). No se guardó ningún cambio.", k), None
+        elif k in _CFG_SI_NO:
+            v = v.strip()
+            if v not in ("0", "1"):
+                return (f"«{k}» tiene que ser 0 o 1. No se guardó ningún cambio.", k), None
+        cambios[k] = v
+    return None, cambios
+
 @app.put("/api/config")
 @auth_required
 def set_config():
@@ -5730,6 +5798,9 @@ def set_config():
         return jsonify({"error": f"No se puede guardar {', '.join(rechazadas)} desde Configuración: las claves con "
                                  f"token, secret, password o key no se guardan por este medio. No se guardó ningún cambio.",
                         "claves_rechazadas": rechazadas}), 400
+    err, d = _validar_config_put(d, get_config_dict())
+    if err:
+        return jsonify({"error": err[0], "clave": err[1]}), 400
     redondeo_log = None
     for k, sector in (("comanda_cliente_cocina", "cocina"), ("comanda_cliente_barra", "barra")):
         if k in d:

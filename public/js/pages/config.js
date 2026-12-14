@@ -1297,7 +1297,7 @@ Pages.config._redondeoPrevia = async function() {
 Pages.config._guardarRedondeo = async function() {
   const v = +document.getElementById('cfg-redondeo').value;
   try {
-    await API.put('/api/config', { redondeo_precios: v });
+    await API.put('/api/config', { redondeo_precios: String(v) });   // el servidor solo acepta texto
     Pages.config._cfg.redondeo_precios = String(v);
     UI.toast(`Redondeo: múltiplo de $${v}`);
     Pages.config._guardado('precios');
