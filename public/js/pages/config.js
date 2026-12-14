@@ -161,7 +161,7 @@ Pages.config = async function() {
       <!-- ── Sectores de Comanda ───────────────────────── -->
       <div class="card mb-16">
         ${_secHdr('sectores', 'Sectores de Comanda')}
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px">
+          <div id="cfg-sectores-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px">
             <div style="background:var(--bg3);border:1px solid var(--border);border-radius:var(--radius);padding:16px">
               <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px">
                 <label class="cfg-toggle">
@@ -170,6 +170,16 @@ Pages.config = async function() {
                   <span class="cfg-toggle-track"></span>
                 </label>
                 <span style="font-size:15px;font-weight:700">Cocina</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:12px;margin:-4px 0 14px;padding:10px 12px;background:var(--bg2);border-radius:var(--radius);border:1px solid var(--border)">
+                <label class="cfg-toggle" style="margin:0;flex-shrink:0">
+                  <input type="checkbox" id="cfg-cliente-cocina" ${cfg.comanda_cliente_cocina === '1' ? 'checked' : ''}>
+                  <span class="cfg-toggle-track"></span>
+                </label>
+                <label for="cfg-cliente-cocina" style="cursor:pointer;min-width:0">
+                  <div style="font-size:13px;font-weight:600;color:var(--text)">Imprimir el nombre del cliente en la comanda de cocina</div>
+                  <div style="font-size:11px;color:var(--text3);margin-top:2px">«Cliente: nombre» debajo de la mesa, si la mesa tiene nombre. Se guarda con Guardar. No cambia delivery ni fichas</div>
+                </label>
               </div>
               <div class="form-group"><label>IP DE RED (VACÍO = USB)</label>
                 <input class="form-control" id="cfg-printer-ip" value="${cfg.printer_ip || ''}" placeholder="192.168.1.100">
@@ -191,6 +201,16 @@ Pages.config = async function() {
                   <span class="cfg-toggle-track"></span>
                 </label>
                 <span style="font-size:15px;font-weight:700">Barra</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:12px;margin:-4px 0 14px;padding:10px 12px;background:var(--bg2);border-radius:var(--radius);border:1px solid var(--border)">
+                <label class="cfg-toggle" style="margin:0;flex-shrink:0">
+                  <input type="checkbox" id="cfg-cliente-barra" ${cfg.comanda_cliente_barra === '1' ? 'checked' : ''}>
+                  <span class="cfg-toggle-track"></span>
+                </label>
+                <label for="cfg-cliente-barra" style="cursor:pointer;min-width:0">
+                  <div style="font-size:13px;font-weight:600;color:var(--text)">Imprimir el nombre del cliente en la comanda de barra</div>
+                  <div style="font-size:11px;color:var(--text3);margin-top:2px">«Cliente: nombre» debajo de la mesa, si la mesa tiene nombre. Se guarda con Guardar. No cambia delivery ni fichas</div>
+                </label>
               </div>
               <div class="form-group"><label>IP DE RED (VACÍO = MISMA QUE COCINA)</label>
                 <input class="form-control" id="cfg-printer-ip-barra" value="${cfg.printer_ip_barra || ''}" placeholder="192.168.1.101">
@@ -570,9 +590,11 @@ Pages.config._toggleSector = async function(sector, activa) {
 Pages.config._guardarSector = async function(sector) {
   const body = sector === 'cocina'
     ? { printer_ip: document.getElementById('cfg-printer-ip').value.trim(),
-        printer_nombre: document.getElementById('cfg-printer-nom').value.trim() }
+        printer_nombre: document.getElementById('cfg-printer-nom').value.trim(),
+        comanda_cliente_cocina: document.getElementById('cfg-cliente-cocina').checked ? '1' : '0' }
     : { printer_ip_barra: document.getElementById('cfg-printer-ip-barra').value.trim(),
-        printer_nombre_barra: document.getElementById('cfg-printer-nom-barra').value.trim() };
+        printer_nombre_barra: document.getElementById('cfg-printer-nom-barra').value.trim(),
+        comanda_cliente_barra: document.getElementById('cfg-cliente-barra').checked ? '1' : '0' };
   try {
     await API.put('/api/config', body);
     UI.toast(`Impresora ${sector} guardada`);
@@ -1272,8 +1294,8 @@ Pages.config._guardarRedondeo = async function() {
 Pages.config._GRUPOS = {
   local:   { nombre: 'Información del local', ids: ['cfg-nombre', 'cfg-tel', 'cfg-dir', 'cfg-moneda', 'cfg-pie', 'cfg-alias', 'cfg-titular', 'cfg-mostrar-alias', 'cfg-mostrar-nombre', 'cfg-mostrar-orden'] },
   precios: { nombre: 'Redondeo de precios',   ids: ['cfg-redondeo'] },
-  cocina:  { nombre: 'Impresora de cocina',   ids: ['cfg-printer-ip', 'cfg-printer-nom'] },
-  barra:   { nombre: 'Impresora de barra',    ids: ['cfg-printer-ip-barra', 'cfg-printer-nom-barra'] },
+  cocina:  { nombre: 'Impresora de cocina',   ids: ['cfg-printer-ip', 'cfg-printer-nom', 'cfg-cliente-cocina'] },
+  barra:   { nombre: 'Impresora de barra',    ids: ['cfg-printer-ip-barra', 'cfg-printer-nom-barra', 'cfg-cliente-barra'] },
 };
 Pages.config._valorGrupo = function(g) {
   return Pages.config._GRUPOS[g].ids.map(id => {

@@ -1646,6 +1646,13 @@ def _caja_cerrada_para_mesa(oid=None):
             return False
     return _estado_caja()["cierre"] is not None
 
+_REF_MAX = 60
+
+def _ref_cliente(v):
+    """Nombre/referencia de la mesa como se guarda: texto en una linea, sin espacios de
+    mas, hasta _REF_MAX caracteres."""
+    return " ".join(str(v if v is not None else "").split())[:_REF_MAX]
+
 @app.post("/api/ordenes/abrir/<int:mesa_id>")
 @auth_required
 def abrir_mesa(mesa_id):
@@ -1653,7 +1660,7 @@ def abrir_mesa(mesa_id):
     ya = qone("SELECT id FROM ordenes WHERE mesa_id=? AND estado='abierta'", (mesa_id,))
     if ya: return jsonify({"error":"Mesa ya abierta","orden_id":ya["id"]}), 400
     d    = request.json or {}
-    ref  = d.get("referencia", "")
+    ref  = _ref_cliente(d.get("referencia", ""))
     oid  = insert("INSERT INTO ordenes (mesa_id,mesero_id,referencia,abierta_at) VALUES (?,?,?,?)",
                   (mesa_id, g.user["id"], ref, _ahora().strftime("%Y-%m-%d %H:%M:%S")))
     mesa = row_to_dict(qone("SELECT nombre FROM mesas WHERE id=?", (mesa_id,)))
@@ -1664,7 +1671,7 @@ def abrir_mesa(mesa_id):
 @app.put("/api/ordenes/<int:oid>/referencia")
 @auth_required
 def set_referencia(oid):
-    ref = (request.json or {}).get("referencia", "")
+    ref = _ref_cliente((request.json or {}).get("referencia", ""))
     q("UPDATE ordenes SET referencia=? WHERE id=?", (ref, oid))
     return jsonify({"ok": True})
 
@@ -5415,6 +5422,18 @@ def set_config():
                                  f"token, secret, password o key no se guardan por este medio. No se guardó ningún cambio.",
                         "claves_rechazadas": rechazadas}), 400
     redondeo_log = None
+    for k, sector in (("comanda_cliente_cocina", "cocina"), ("comanda_cliente_barra", "barra")):
+        if k in d:
+            v = d[k]
+            if isinstance(v, bool) or str(v).strip() not in ("0", "1"):
+                return jsonify({"error": f"{k} tiene que ser 0 o 1"}), 400
+            d[k] = str(v).strip()
+    for k, sector in (("comanda_cliente_cocina", "cocina"), ("comanda_cliente_barra", "barra")):
+        if k in d:
+            antes = ((qone("SELECT valor FROM config WHERE clave=?", (k,)) or ["0"])[0]) or "0"
+            if antes != d[k]:
+                log_action(f"Cambió imprimir el nombre del cliente en la comanda de {sector}",
+                           f"{'sí' if antes == '1' else 'no'} → {'sí' if d[k] == '1' else 'no'}")
     if "mostrar_orden" in d:
         v = d["mostrar_orden"]
         if isinstance(v, bool) or str(v).strip() not in ("0", "1"):
@@ -6458,6 +6477,24 @@ td.c{{text-align:center;white-space:nowrap;padding:3px 4px}}
 <script>window.onload=()=>{{window.print()}}</script></body></html>"""
     return html, 200, {"Content-Type":"text/html;charset=utf-8"}
 
+_COMANDA_W = 32          # columnas de la comanda (ancho de los separadores "====")
+
+def _lineas_cliente_comanda(cfg, sector, referencia, ancho=_COMANDA_W, max_lineas=2):
+    """Lineas «Cliente: <nombre>» para la comanda de mesa del sector ('cocina'/'barra'):
+    [] si el interruptor comanda_cliente_<sector> no esta en "1" o la mesa no tiene
+    nombre. Envuelve a `ancho` columnas y corta en `max_lineas`, terminando en "..."
+    (cp850 no tiene «…»). ESCPOS.text limpia despues los caracteres raros."""
+    if cfg.get(f"comanda_cliente_{sector}") != "1":
+        return []
+    nombre = " ".join(str(referencia or "").split())
+    if not nombre:
+        return []
+    lineas = textwrap.wrap("Cliente: " + nombre, ancho, break_on_hyphens=False) or []
+    if len(lineas) > max_lineas:
+        lineas = lineas[:max_lineas]
+        lineas[-1] = lineas[-1][:ancho - 3].rstrip() + "..."
+    return lineas
+
 @app.post("/api/ordenes/<int:oid>/imprimir-comanda")
 @auth_required
 def imprimir_comanda_escpos(oid):
@@ -6496,6 +6533,10 @@ def imprimir_comanda_escpos(oid):
         e.bold(True).size(1, 1).text(f"★  {label}  ★\n").bold(False)
         e.bold(True).size(2, 2).text(mesa_nombre + "\n").size(1, 1).bold(False)
         e.text(f"#{oid}   {hora}\n")
+        # Nombre del cliente (interruptor por sector, apagado por defecto): sin nombre o
+        # apagado no se agrega nada y la comanda queda byte por byte como antes.
+        for linea in _lineas_cliente_comanda(cfg, label.lower(), orden.get("referencia")):
+            e.bold(True).text(linea + "\n").bold(False)
         e.text("================================\n")
         e.align(0)
         for it in sector_items:
@@ -6657,6 +6698,9 @@ def imprimir_ticket_escpos(oid):
     return jsonify({"ok": True})
 
 
+_CSS_CLI_COMANDA = (".cli{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;"
+                    "overflow-wrap:anywhere;margin-top:2px}")
+
 @app.get("/print/comanda/<int:oid>")
 @auth_required
 def print_comanda(oid):
@@ -6668,6 +6712,17 @@ def print_comanda(oid):
             "SELECT * FROM orden_items WHERE orden_id=? ORDER BY created_at"
     items = rows_to_list(q(sql, (oid,)))
     hora  = datetime.now().strftime("%H:%M")
+    # Misma condicion que la ESC/POS: nombre de la mesa e interruptor prendido en el
+    # sector de alguno de los items de esta comanda (sector de la categoria, como alla).
+    cfg   = get_config_dict()
+    cli_html = ""
+    if orden.get("referencia") and items:
+        sectores = {r["sector"] for r in q("""SELECT DISTINCT COALESCE(c.sector,'cocina') AS sector FROM orden_items oi
+                       LEFT JOIN productos p ON p.id=oi.producto_id LEFT JOIN categorias c ON c.id=p.categoria_id
+                       WHERE oi.id IN (%s)""" % ",".join("?" * len(items)), tuple(it["id"] for it in items))}
+        if any(cfg.get(f"comanda_cliente_{s}") == "1" for s in sectores):
+            nombre = " ".join(str(orden["referencia"]).split())
+            cli_html = f'<div class="c b cli">Cliente: {_html.escape(nombre)}</div>'
 
     rows_html = "".join(
         f'<div class="item"><span class="ctd">{it["cantidad"]}x</span> {it["nombre_snapshot"]}'
@@ -6678,10 +6733,10 @@ def print_comanda(oid):
     html = f"""<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8"><title>Comanda</title>
 <style>*{{margin:0;padding:0;box-sizing:border-box}}body{{font-family:'Courier New',monospace;font-size:13px;width:80mm;padding:4mm;color:#000;background:#fff}}
 .c{{text-align:center}}.b{{font-weight:bold}}.xl{{font-size:22px}}hr{{border:none;border-top:2px solid #000;margin:5px 0}}
-.item{{margin:3px 0}}.nota{{font-size:11px;margin-left:12px}}.ctd{{font-size:18px;font-weight:bold}}</style></head><body>
+.item{{margin:3px 0}}.nota{{font-size:11px;margin-left:12px}}.ctd{{font-size:18px;font-weight:bold}}{_CSS_CLI_COMANDA if cli_html else ""}</style></head><body>
 <div class="c b">─── COMANDA ───</div>
 <div class="c xl b">{mesa["nombre"]}</div>
-<div class="c b">{hora} — #{oid}</div><hr>{rows_html}<hr>
+<div class="c b">{hora} — #{oid}</div>{cli_html}<hr>{rows_html}<hr>
 <script>window.onload=()=>{{window.print()}}</script></body></html>"""
     return html, 200, {"Content-Type":"text/html;charset=utf-8"}
 

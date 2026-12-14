@@ -325,7 +325,7 @@ Pages.mesas.abrirMesa = function(mesaId, ordenId) {
       title: `Abrir Mesa ${mesaNum}`, size: 'modal-sm',
       body: `<div class="form-group">
                <label>Nombre / referencia <span class="text-muted">(opcional)</span></label>
-               <input class="form-control" id="open-ref" placeholder="ej: Diego, Cumpleaños..." value="${UI.fmt.esc(refDefault)}">
+               <input class="form-control" id="open-ref" maxlength="60" placeholder="ej: Diego, Cumpleaños..." value="${UI.fmt.esc(refDefault)}">
              </div>`,
       footer: `<button class="btn btn-ghost" onclick="UI.closeModal(this)">Cancelar</button>
                <button class="btn btn-primary" onclick="Pages.mesas._confirmarAbrir(${mesaId})">Abrir mesa</button>`
@@ -359,7 +359,7 @@ Pages.mesas.editarReferencia = function(ordenId, refActual) {
   UI.modal({
     title: 'Nombre / referencia', size: 'modal-sm',
     body: `<div class="form-group">
-             <input class="form-control" id="edit-ref" value="${UI.fmt.esc(refActual)}" placeholder="ej: Diego, Cumpleaños...">
+             <input class="form-control" id="edit-ref" maxlength="60" value="${UI.fmt.esc(refActual)}" placeholder="ej: Diego, Cumpleaños...">
            </div>`,
     footer: `<button class="btn btn-ghost" onclick="UI.closeModal(this)">Cancelar</button>
              <button class="btn btn-primary" onclick="Pages.mesas._guardarReferencia(${ordenId})">Guardar</button>`
