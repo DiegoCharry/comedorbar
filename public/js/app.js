@@ -47,6 +47,11 @@ const App = (() => {
     const stored = localStorage.getItem('cb_user');
     if (stored && API.getToken()) {
       _user = JSON.parse(stored);
+      // Cambio obligatorio pendiente: la pantalla va antes de cargar nada más.
+      try {
+        const yo = await API.get('/api/auth/me');
+        if (yo && yo.debe_cambiar_clave && !(await ForzarPassword.pedir())) return;
+      } catch {}
       await loadConfig();
       await checkCaja('inicio');
       showApp();
@@ -64,7 +69,8 @@ const App = (() => {
       try {
         const data = await API.post('/api/auth/login', { username, password });
         API.setToken(data.token);
-        if (data.must_change_password && !(await ForzarPassword.pedir())) return;
+        if (data.must_change_password &&
+            !(await ForzarPassword.pedir({ motivo: data.motivo_cambio_clave, actual: password }))) return;
         _user = data.user;
         localStorage.setItem('cb_user', JSON.stringify(_user));
         await loadConfig();

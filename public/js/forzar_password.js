@@ -1,32 +1,45 @@
-/* forzar_password.js — cambio obligatorio de contraseña por defecto
+/* forzar_password.js — cambio obligatorio de contraseña
  *
- * Se abre cuando el login devuelve must_change_password, o cuando api.js
- * recibe un 403 con ese flag (p. ej. al recargar con un token guardado).
+ * El servidor marca usuarios.debe_cambiar_clave cuando un admin crea el usuario o
+ * restablece su clave, o cuando alguien entra con una clave de fábrica. Se abre:
+ *   - al entrar, si el login devuelve must_change_password (con la clave recién
+ *     escrita: no se la vuelve a pedir);
+ *   - al recargar con una sesión guardada, si /api/auth/me trae debe_cambiar_clave;
+ *   - si cualquier pedido recibe el 403 con must_change_password.
  * El modal no se puede cerrar: solo cambiando la contraseña o cerrando sesión.
  */
 const ForzarPassword = (() => {
   let _pendiente = null;   // promesa en curso: evita abrir el modal dos veces
 
+  const _TEXTOS = {
+    fabrica:  'Entraste con la contraseña de fábrica. Por seguridad, elegí una contraseña nueva antes de seguir.',
+    temporal: 'Un administrador te asignó una contraseña temporal. Elegí una contraseña nueva, solo tuya, antes de seguir.',
+    generico: 'Tenés que elegir una contraseña nueva antes de seguir.',
+  };
+
   // Devuelve una promesa que resuelve true al cambiar la contraseña,
   // o false si el usuario elige cerrar sesión.
-  function pedir() {
+  // op.motivo: 'fabrica' | 'temporal' (texto del aviso); op.actual: la clave con la que
+  // acaba de entrar (no se vuelve a pedir).
+  function pedir(op = {}) {
     if (_pendiente) return _pendiente;
+    const conActual = typeof op.actual === 'string' && op.actual !== '';
     _pendiente = new Promise(resolve => {
       let ov = UI.modal({
-        title: 'Cambiar contraseña',
+        title: 'Elegí tu contraseña',
         size: 'modal-sm',
         body: `
-          <p class="text-muted mb-16">Estás usando una contraseña por defecto. Por seguridad, tenés que cambiarla antes de continuar.</p>
-          <div class="form-group">
-            <label>Contraseña actual</label>
+          <p class="text-muted mb-16" id="fp-motivo">${_TEXTOS[op.motivo] || _TEXTOS.generico}</p>
+          <div class="form-group"${conActual ? ' style="display:none"' : ''}>
+            <label for="fp-actual">Contraseña actual</label>
             <input class="form-control" id="fp-actual" type="password" autocomplete="current-password">
           </div>
           <div class="form-group">
-            <label>Nueva contraseña</label>
+            <label for="fp-nueva">Nueva contraseña</label>
             <input class="form-control" id="fp-nueva" type="password" autocomplete="new-password" placeholder="Mínimo 6 caracteres">
           </div>
           <div class="form-group">
-            <label>Confirmar nueva contraseña</label>
+            <label for="fp-confirmar">Confirmar nueva contraseña</label>
             <input class="form-control" id="fp-confirmar" type="password" autocomplete="new-password">
           </div>
           <div id="fp-error" class="text-red text-sm mb-8" style="display:none"></div>`,
@@ -45,6 +58,7 @@ const ForzarPassword = (() => {
 
       const $ = sel => ov.querySelector(sel);
       const errEl = $('#fp-error');
+      if (conActual) $('#fp-actual').value = op.actual;
       const terminar = ok => { ov.remove(); _pendiente = null; resolve(ok); };
 
       async function guardar() {
@@ -75,7 +89,7 @@ const ForzarPassword = (() => {
       ov.querySelectorAll('input').forEach(i =>
         i.addEventListener('keydown', e => { if (e.key === 'Enter') guardar(); }));
       $('#fp-salir').onclick = () => { terminar(false); App?.logout?.(); };
-      $('#fp-actual').focus();
+      (conActual ? $('#fp-nueva') : $('#fp-actual')).focus();
     });
     return _pendiente;
   }

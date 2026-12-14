@@ -275,15 +275,20 @@ def check_pw(pw, hsh):
     return hash_pw(pw) == hsh
 
 # Contraseñas que siembra init_db() y que figuran en el README (repo público).
-# Una cuenta que todavía use cualquiera de ellas debe cambiarla antes de operar.
+# Quien entre con una de ellas queda con usuarios.debe_cambiar_clave = 1 (se detecta
+# UNA vez, en el login, comparando el texto: nunca hashes por pedido).
 _DEFAULT_PWS = ("admin123", "caja123", "mozo123")
 
-def _tiene_clave_por_defecto(hsh):
-    return any(check_pw(pw, hsh) for pw in _DEFAULT_PWS)
-
-# Endpoints accesibles aunque el usuario tenga una clave por defecto
-# (nombres de función, comparados contra request.endpoint).
+# Cambio obligatorio de contraseña (usuarios.debe_cambiar_clave = 1): lo pone un admin/owner
+# al crear el usuario o restablecer su clave (pantalla o --restablecer-password) y el login
+# con una clave de fábrica; lo saca el propio usuario al cambiar su clave. Mientras esté en 1,
+# solo se puede usar lo de abajo (nombres de función, comparados contra request.endpoint):
+# ver quién es, cambiar la clave y salir.
 _ENDPOINTS_SIN_CAMBIO_CLAVE = ("me", "logout", "cambiar_password")
+_MSG_DEBE_CAMBIAR = "Tenés que elegir una contraseña nueva antes de seguir"
+
+def _marcar_cambio_clave(uid, valor):
+    q("UPDATE usuarios SET debe_cambiar_clave=? WHERE id=?", (1 if valor else 0, uid))
 
 # SECRET viejo, hardcodeado, usado antes de que cada instalación generara el
 # suyo propio en instance/secret.key. Se mantiene solo para poder migrar en
@@ -307,14 +312,13 @@ def auth_required(f):
         if not user or _token_revocado(token): return jsonify({"error":"No autenticado"}), 401
         g.user = user
         _purgar_tokens_vencidos()
-        row = qone("SELECT password, sesiones_desde FROM usuarios WHERE id=?", (user["id"],))
+        row = qone("SELECT sesiones_desde, debe_cambiar_clave FROM usuarios WHERE id=?", (user["id"],))
         # Se cambió la contraseña después de emitido este token: sesión cerrada.
         if row and row["sesiones_desde"] and _emitido(user) < float(row["sesiones_desde"]):
             return jsonify({"error":"No autenticado"}), 401
-        if request.endpoint not in _ENDPOINTS_SIN_CAMBIO_CLAVE:
-            if row and _tiene_clave_por_defecto(row["password"]):
-                return jsonify({"error": "Debés cambiar la contraseña por defecto antes de continuar",
-                                "must_change_password": True}), 403
+        g.debe_cambiar_clave = bool(row and row["debe_cambiar_clave"])
+        if g.debe_cambiar_clave and request.endpoint not in _ENDPOINTS_SIN_CAMBIO_CLAVE:
+            return jsonify({"error": _MSG_DEBE_CAMBIAR, "must_change_password": True}), 403
         return f(*a, **kw)
     return wrapper
 
@@ -598,6 +602,7 @@ def init_db():
     _migrar_orden_productos(db)
     _migrar_tokens_revocados(db)
     _migrar_sesiones_desde(db)
+    _migrar_debe_cambiar_clave(db)
     db.close()
 
 # ─── FORMATOS POR CATEGORIA (porción / media / completa, media pinta / pinta…) ─
@@ -727,6 +732,14 @@ def _migrar_sesiones_desde(db):
     cols = [r[1] for r in db.execute("PRAGMA table_info(usuarios)").fetchall()]
     if "sesiones_desde" not in cols:
         db.execute("ALTER TABLE usuarios ADD COLUMN sesiones_desde REAL")
+    db.commit()
+
+def _migrar_debe_cambiar_clave(db):
+    """usuarios.debe_cambiar_clave: 1 = tiene que elegir una contraseña nueva al entrar.
+    Al actualizar arranca en 0 para TODOS (no se obliga a nadie de golpe)."""
+    cols = [r[1] for r in db.execute("PRAGMA table_info(usuarios)").fetchall()]
+    if "debe_cambiar_clave" not in cols:
+        db.execute("ALTER TABLE usuarios ADD COLUMN debe_cambiar_clave INTEGER NOT NULL DEFAULT 0")
     db.commit()
 
 def _migrar_tokens_revocados(db):
@@ -1090,9 +1103,15 @@ def login():
         print(f"[auth] usuario '{user['username']}' (id={user['id']}) migrado de SECRET legacy a SECRET de instalación")
     token = make_token(user)
     log_action("Inicio de sesión", "", nombre=user["nombre"])
+    fabrica = password in _DEFAULT_PWS
+    if fabrica and not user.get("debe_cambiar_clave"):
+        _marcar_cambio_clave(user["id"], 1)
+        log_action("Entró con la contraseña de fábrica: tiene que cambiarla", "", nombre=user["nombre"])
+    debe = bool(fabrica or user.get("debe_cambiar_clave"))
     resp  = jsonify({"ok":True, "token":token,
                      "user":{"id":user["id"],"username":user["username"],"nombre":user["nombre"],"rol":user["rol"],"color":user.get("color") or "#e67e22"},
-                     "must_change_password": password in _DEFAULT_PWS})
+                     "must_change_password": debe,
+                     "motivo_cambio_clave": ("fabrica" if fabrica else "temporal") if debe else None})
     resp.set_cookie("token", token, max_age=43200, httponly=True)
     return resp
 
@@ -1359,7 +1378,10 @@ def shutdown():
 
 @app.get("/api/auth/me")
 @auth_required
-def me(): return jsonify(g.user)
+def me():
+    # debe_cambiar_clave: la interfaz lo mira al recargar con una sesión guardada, para
+    # mostrar la pantalla de cambio obligatorio antes de cargar el resto.
+    return jsonify({**g.user, "debe_cambiar_clave": bool(getattr(g, "debe_cambiar_clave", False))})
 
 # ─── Contraseñas: reglas y verificación de quien hace el cambio ──────────────
 # Largo mínimo 6: alcanza un PIN de 6 dígitos (cómodo en el celular del local) y es
@@ -1446,7 +1468,7 @@ def cambiar_password():
     if err: return jsonify({"error": err}), 400
     if nueva == actual:
         return jsonify({"error":"La nueva contraseña debe ser distinta de la actual"}), 400
-    q("UPDATE usuarios SET password=? WHERE id=?", (hash_pw(nueva), user["id"]))
+    q("UPDATE usuarios SET password=?, debe_cambiar_clave=0 WHERE id=?", (hash_pw(nueva), user["id"]))
     log_action("Cambió su contraseña")
     _cerrar_sesiones(user["id"])
     tok = _token_renovado(user["id"])
@@ -1475,14 +1497,14 @@ def create_user():
     old = row_to_dict(qone("SELECT id FROM usuarios WHERE username=? AND eliminado=1", (username,)))
     color = d.get("color") or "#e67e22"
     if old:
-        q("UPDATE usuarios SET password=?,nombre=?,rol=?,activo=1,eliminado=0,color=? WHERE id=?",
+        q("UPDATE usuarios SET password=?,nombre=?,rol=?,activo=1,eliminado=0,color=?,debe_cambiar_clave=1 WHERE id=?",
           (hash_pw(d["password"]), d["nombre"], d["rol"], color, old["id"]))
-        log_action("Creó usuario", f"{username} ({d['rol']})")
+        log_action("Creó usuario", f"{username} ({d['rol']}); al entrar tiene que elegir su contraseña")
         return jsonify({"id": old["id"]})
     try:
-        uid = insert("INSERT INTO usuarios (username,password,nombre,rol,color) VALUES (?,?,?,?,?)",
+        uid = insert("INSERT INTO usuarios (username,password,nombre,rol,color,debe_cambiar_clave) VALUES (?,?,?,?,?,1)",
                      (username, hash_pw(d["password"]), d["nombre"], d["rol"], color))
-        log_action("Creó usuario", f"{username} ({d['rol']})")
+        log_action("Creó usuario", f"{username} ({d['rol']}); al entrar tiene que elegir su contraseña")
         return jsonify({"id":uid})
     except Exception:
         return jsonify({"error":"El nombre de usuario ya está en uso"}), 400
@@ -1521,12 +1543,15 @@ def update_user(uid):
         if err: return jsonify({"error": err}), 400
         mal = _verificar_clave_propia(d.get("clave_admin"))
         if mal: return mal
-        q("UPDATE usuarios SET password=? WHERE id=?", (hash_pw(d["password"]), uid))
+        propia = uid == g.user["id"]
+        # La de otro: es temporal (la eligió el admin) y la tiene que cambiar al entrar.
+        # La propia: no (y si tenía la marca, se va).
+        q("UPDATE usuarios SET password=?, debe_cambiar_clave=? WHERE id=?", (hash_pw(d["password"]), 0 if propia else 1, uid))
         # Sus sesiones abiertas se cierran; si es la propia, sigue en este dispositivo.
         _cerrar_sesiones(uid)
         # Solo quién y a quién: nunca la contraseña ni su hash.
         log_action("Cambió la contraseña de un usuario",
-                   ("su propia contraseña" if uid == g.user["id"] else f"de {target['username']} ({target['nombre']})")
+                   ("su propia contraseña" if propia else f"de {target['username']} ({target['nombre']}); al entrar tiene que elegir una nueva")
                    + "; sus otras sesiones se cerraron")
         if uid == g.user["id"]:
             token_nuevo = _token_renovado(uid)
@@ -7004,16 +7029,17 @@ def _cli_restablecer_password(entrada=None, clave=None, salida=print):
         reactivar = False
         if not elegido["activo"]:
             reactivar = si(f"  {elegido['username']} está INACTIVO. ¿Reactivarlo?")
-        q("UPDATE usuarios SET password=? WHERE id=?", (hash_pw(nueva), elegido["id"]))
+        q("UPDATE usuarios SET password=?, debe_cambiar_clave=1 WHERE id=?", (hash_pw(nueva), elegido["id"]))
         if reactivar:
             q("UPDATE usuarios SET activo=1 WHERE id=?", (elegido["id"],))
         _cerrar_sesiones(elegido["id"])
         log_action("Restableció la contraseña (desde la PC del servidor)",
                    f"de {elegido['username']} ({elegido['nombre']})" + (" y lo reactivó" if reactivar else "")
-                   + "; sus sesiones abiertas se cerraron",
+                   + "; sus sesiones abiertas se cerraron; al entrar tiene que elegir una nueva",
                    nombre="PC del servidor", color="#607d8b")
     salida("")
-    salida(f"  Listo: {elegido['username']} ya puede entrar con la contraseña nueva."
+    salida(f"  Listo: {elegido['username']} ya puede entrar con la contraseña nueva (al entrar"
+           " va a tener que elegir otra, solo suya)."
            + (" Quedó activo." if reactivar else ""))
     return 0
 
