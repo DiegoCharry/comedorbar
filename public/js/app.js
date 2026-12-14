@@ -142,8 +142,8 @@ const App = (() => {
     const sw = document.getElementById('sidebar-logo-wrap');
     const lw = document.getElementById('login-logo-img');
     if (_config.logo) {
-      sw.innerHTML = `<img src="${_config.logo}" style="width:100%;height:auto;max-height:160px;object-fit:contain;display:block;margin-bottom:6px">`;
-      lw.innerHTML = `<img src="${_config.logo}" style="height:56px;width:auto;object-fit:contain;margin-bottom:8px">`;
+      sw.innerHTML = `<img src="${UI.fmt.esc(_config.logo)}" style="width:100%;height:auto;max-height:160px;object-fit:contain;display:block;margin-bottom:6px">`;
+      lw.innerHTML = `<img src="${UI.fmt.esc(_config.logo)}" style="height:56px;width:auto;object-fit:contain;margin-bottom:8px">`;
     }
   }
 
@@ -402,7 +402,7 @@ const App = (() => {
 
           // Re-aplicar filtro de zona
           if (activeZona !== 'todas') {
-            const tab = document.querySelector(`.zona-tab[data-zona="${activeZona}"]`);
+            const tab = document.querySelector(`.zona-tab[data-zona="${CSS.escape(activeZona)}"]`);
             if (tab) window.filterZona(tab, activeZona);
           }
 
@@ -452,7 +452,7 @@ const App = (() => {
       title: 'Abrir turno', size: 'modal-sm',
       body: `<div class="form-group"><label>Fondo inicial (opcional)</label>
                <input class="form-control" id="ap-fondo" type="number" step="0.01" min="0" placeholder="0.00">
-               <div style="font-size:12px;color:var(--text3);margin-top:6px">Efectivo con el que arranca la caja (${sym}).
+               <div style="font-size:12px;color:var(--text3);margin-top:6px">Efectivo con el que arranca la caja (${UI.fmt.esc(sym)}).
                  Se suma al efectivo esperado del cierre. Vacío = 0.</div>
              </div>`,
       footer: `<button class="btn btn-ghost" onclick="UI.closeModal(this)">Cancelar</button>

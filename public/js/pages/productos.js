@@ -26,7 +26,7 @@ Pages.productos = async function() {
         <div class="card mb-16">
           <div class="card-header">
             <div class="flex-center gap-8">
-              <span style="width:10px;height:10px;border-radius:50%;background:${cat.color};display:inline-block"></span>
+              <span style="width:10px;height:10px;border-radius:50%;background:${UI.fmt.esc(cat.color)};display:inline-block"></span>
               <span class="card-title">${esc(cat.nombre)}</span>
               <span class="text-muted text-sm">(${catProds.length})</span>
               ${cat.usa_formatos ? '<span class="badge badge-amber" title="Vender en formatos">Formatos</span>' : ''}
@@ -44,14 +44,14 @@ Pages.productos = async function() {
                 ${catProds.map(p => `
                   <tr>
                     <td class="font-mono text-muted" style="text-align:center">${p.orden ?? '—'}</td>
-                    <td><img src="${p.imagen||'/img/no-image.svg'}" style="width:44px;height:44px;object-fit:cover;border-radius:6px;border:1px solid var(--border)" onerror="this.src='/img/no-image.svg'"></td>
-                    <td style="font-weight:600">${p.nombre}</td>
+                    <td><img src="${UI.fmt.esc(p.imagen||'/img/no-image.svg')}" style="width:44px;height:44px;object-fit:cover;border-radius:6px;border:1px solid var(--border)" onerror="this.src='/img/no-image.svg'"></td>
+                    <td style="font-weight:600">${UI.fmt.esc(p.nombre)}</td>
                     <td class="font-mono" style="color:var(--amber)">${UI.money(p.precio_base ?? p.precio,sym)}</td>
                     ${cat.usa_formatos ? `<td class="text-sm">${(p.formatos || []).length
                       ? p.formatos.map(x => `<div style="white-space:nowrap">${esc(x.nombre)} <span class="font-mono">${UI.money(x.precio,sym)}</span>
                           <span class="pres-origen">${x.origen === 'automatico' ? '' : esc(x.origen_txt)}</span></div>`).join('')
                       : '<span class="text-muted">— (precio único)</span>'}</td>` : ''}
-                    <td class="text-muted text-sm">${p.descripcion||'—'}</td>
+                    <td class="text-muted text-sm">${UI.fmt.esc(p.descripcion||'—')}</td>
                     <td>
                       <div class="flex gap-8">
                         <button class="btn btn-ghost btn-sm" onclick="Pages.productos.edit(${p.id})">${UI.icons.edit}</button>
@@ -66,7 +66,7 @@ Pages.productos = async function() {
     }
     content.innerHTML = html || '<div class="empty-state"><p>Sin categorías. Crea una primero.</p></div>';
   } catch(e) {
-    content.innerHTML = `<div class="empty-state"><p class="text-red">${e.message}</p></div>`;
+    content.innerHTML = `<div class="empty-state"><p class="text-red">${UI.fmt.esc(e.message)}</p></div>`;
   }
 };
 
@@ -75,7 +75,7 @@ Pages.productos._formBody = async function(prod = null) {
   Pages.productos._cats = cats;
   Pages.productos._prod = prod;
   return `
-    <div class="form-group"><label>Nombre *</label><input class="form-control" id="pf-nombre" value="${prod?.nombre||''}"></div>
+    <div class="form-group"><label>Nombre *</label><input class="form-control" id="pf-nombre" value="${UI.fmt.esc(prod?.nombre||'')}"></div>
     <div class="form-row">
       <div class="form-group"><label>Categoría *</label>
         <select class="form-control" id="pf-cat" onchange="Pages.productos._fmtCargar()">
@@ -85,7 +85,7 @@ Pages.productos._formBody = async function(prod = null) {
       <div class="form-group"><label id="pf-precio-label">Precio *</label><input class="form-control" id="pf-precio" type="number" step="0.01" min="0" value="${prod?.precio_base ?? prod?.precio ?? ''}" oninput="Pages.productos._fmtCalc()"></div>
     </div>
     <div class="form-row">
-      <div class="form-group" style="flex:3"><label>Descripción</label><input class="form-control" id="pf-desc" value="${prod?.descripcion||''}"></div>
+      <div class="form-group" style="flex:3"><label>Descripción</label><input class="form-control" id="pf-desc" value="${UI.fmt.esc(prod?.descripcion||'')}"></div>
       <div class="form-group" style="flex:1"><label>Orden <span class="pres-origen">(estantería, opcional)</span></label>
         <input class="form-control" id="pf-orden" type="number" min="1" step="1" inputmode="numeric" placeholder="—" value="${prod?.orden ?? ''}"></div>
     </div>
@@ -93,7 +93,7 @@ Pages.productos._formBody = async function(prod = null) {
     <div class="form-group">
       <label>Imagen del producto</label>
       <div style="display:flex;align-items:center;gap:12px">
-        <img id="pf-img-preview" src="${prod?.imagen||'/img/no-image.svg'}" class="img-preview" onerror="this.src='/img/no-image.svg'">
+        <img id="pf-img-preview" src="${UI.fmt.esc(prod?.imagen||'/img/no-image.svg')}" class="img-preview" onerror="this.src='/img/no-image.svg'">
         <div>
           <input type="file" id="pf-img-file" accept="image/*" style="display:none" onchange="Pages.productos._previewImg(this)">
           <button class="btn btn-ghost btn-sm" type="button" onclick="document.getElementById('pf-img-file').click()">Seleccionar imagen</button>
@@ -336,7 +336,7 @@ Pages.productos.catModal = async function(cat) {
       </div>
       <div class="form-row">
         <div class="form-group"><label>Orden</label><input class="form-control" id="cat-orden" type="number" value="${cat?.orden ?? 0}"></div>
-        <div class="form-group"><label>Color</label><input class="form-control" id="cat-color" type="color" value="${cat?.color || '#1a3a5c'}" style="height:40px;padding:4px"></div>
+        <div class="form-group"><label>Color</label><input class="form-control" id="cat-color" type="color" value="${UI.fmt.esc(cat?.color || '#1a3a5c')}" style="height:40px;padding:4px"></div>
       </div>
       <label class="cfg-toggle" style="gap:10px;margin:6px 0 10px">
         <input type="checkbox" id="cat-usa-formatos" ${info.usa_formatos ? 'checked' : ''} onchange="Pages.productos._catRender()">

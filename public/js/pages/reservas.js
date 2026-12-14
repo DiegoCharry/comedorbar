@@ -99,7 +99,7 @@ Pages.reservas._render = async function() {
       const visibles = lista.slice(0, 2);
       for (const r of visibles) {
         const cls = r.estado === 'confirmada' ? 'conf' : r.estado === 'cancelada' ? 'canc' : '';
-        badges += `<div class="cal-res-name">${r.hora.slice(0,5)} ${r.nombre}</div>`;
+        badges += `<div class="cal-res-name">${r.hora.slice(0,5)} ${UI.fmt.esc(r.nombre)}</div>`;
       }
       if (lista.length > 2) {
         badges += `<div class="cal-badge">+${lista.length - 2} más</div>`;
@@ -135,8 +135,8 @@ Pages.reservas._abrirDia = function(fecha) {
       items += `<div class="res-item">
         <span class="res-hora">${r.hora.slice(0,5)}</span>
         <div class="res-info">
-          <div class="res-name">${r.nombre} ${est}</div>
-          <div class="res-detail">${r.pax} personas${r.mesa_nombre ? ' · ' + r.mesa_nombre : ''}${r.telefono ? ' · ' + r.telefono : ''}${r.notas ? ' · ' + r.notas : ''}</div>
+          <div class="res-name">${UI.fmt.esc(r.nombre)} ${est}</div>
+          <div class="res-detail">${r.pax} personas${UI.fmt.esc((r.mesa_nombre ? ' · ' + r.mesa_nombre : '') + (r.telefono ? ' · ' + r.telefono : '') + (r.notas ? ' · ' + r.notas : ''))}</div>
         </div>
         <div class="res-actions">
           <button class="btn btn-ghost btn-sm" onclick="Pages.reservas._editar(${r.id},'${fecha}')" title="Editar">${UI.icons.edit}</button>
@@ -165,7 +165,7 @@ Pages.reservas._formModal = function(fecha, reserva) {
   const v      = reserva || { nombre:'', telefono:'', pax:2, hora:'20:00', mesa_id:'', notas:'', estado:'pendiente' };
 
   const mesaOpts = mesas.map(m =>
-    `<option value="${m.id}" ${v.mesa_id==m.id?'selected':''}>${m.nombre}</option>`
+    `<option value="${m.id}" ${v.mesa_id==m.id?'selected':''}>${UI.fmt.esc(m.nombre)}</option>`
   ).join('');
 
   const estadoOpts = ['pendiente','confirmada','cancelada'].map(e =>
@@ -176,13 +176,13 @@ Pages.reservas._formModal = function(fecha, reserva) {
     title: esEdit ? 'Editar reserva' : `Nueva reserva — ${fecha.split('-').reverse().join('/')}`,
     size: 'modal-md',
     body: `
-      <div class="form-group"><label>Nombre *</label><input class="form-control" id="rv-nombre" value="${v.nombre}" placeholder="Nombre del cliente"></div>
+      <div class="form-group"><label>Nombre *</label><input class="form-control" id="rv-nombre" value="${UI.fmt.esc(v.nombre)}" placeholder="Nombre del cliente"></div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
         <div class="form-group"><label>Hora *</label><input class="form-control" id="rv-hora" type="time" value="${v.hora}"></div>
         <div class="form-group"><label>Personas</label><input class="form-control" id="rv-pax" type="number" min="1" max="50" value="${v.pax}"></div>
       </div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
-        <div class="form-group"><label>Teléfono</label><input class="form-control" id="rv-tel" value="${v.telefono}" placeholder="Opcional"></div>
+        <div class="form-group"><label>Teléfono</label><input class="form-control" id="rv-tel" value="${UI.fmt.esc(v.telefono)}" placeholder="Opcional"></div>
         <div class="form-group"><label>Mesa</label>
           <select class="form-control" id="rv-mesa">
             <option value="">Sin asignar</option>${mesaOpts}
@@ -190,7 +190,7 @@ Pages.reservas._formModal = function(fecha, reserva) {
         </div>
       </div>
       ${esEdit ? `<div class="form-group"><label>Estado</label><select class="form-control" id="rv-estado">${estadoOpts}</select></div>` : ''}
-      <div class="form-group"><label>Notas</label><input class="form-control" id="rv-notas" value="${v.notas||''}" placeholder="Opcional"></div>`,
+      <div class="form-group"><label>Notas</label><input class="form-control" id="rv-notas" value="${UI.fmt.esc(v.notas||'')}" placeholder="Opcional"></div>`,
     footer: `
       <button class="btn btn-ghost" onclick="UI.closeModal(this)">Cancelar</button>
       <button class="btn btn-primary" onclick="Pages.reservas._guardar('${fecha}',${esEdit?v.id:'null'})">

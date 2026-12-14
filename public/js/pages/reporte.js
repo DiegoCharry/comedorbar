@@ -178,13 +178,13 @@ Pages.reporte._load = async function() {
           const pres = p.formatos || [];
           const desg = pres.length ? `<tr class="top-desglose" id="top-desg-${i}" style="display:none"><td></td><td colspan="3">
               ${pres.map(x => `<div style="display:flex;justify-content:space-between;font-size:12px;color:var(--text2);padding:2px 0">
-                <span>${x.nombre}</span><span class="font-mono">×${x.qty} · ${UI.money(x.subtotal, sym)}</span></div>`).join('')}
+                <span>${UI.fmt.esc(x.nombre)}</span><span class="font-mono">×${x.qty} · ${UI.money(x.subtotal, sym)}</span></div>`).join('')}
             </td></tr>` : '';
           return `<tr ${pres.length ? `style="cursor:pointer" title="Ver por formato"
               onclick="const d=document.getElementById('top-desg-${i}');d.style.display=d.style.display==='none'?'':'none'"` : ''}>
             <td style="width:28px;font-size:13px;text-align:center">${medal}</td>
             <td>
-              <div style="font-size:13px;font-weight:600;margin-bottom:3px">${p.nombre}${pres.length ? ` <span class="pres-cant">▾ ${pres.length} formato${pres.length === 1 ? '' : 's'}</span>` : ''}</div>
+              <div style="font-size:13px;font-weight:600;margin-bottom:3px">${UI.fmt.esc(p.nombre)}${pres.length ? ` <span class="pres-cant">▾ ${pres.length} formato${pres.length === 1 ? '' : 's'}</span>` : ''}</div>
               <div style="background:var(--bg3);height:4px;border-radius:2px">
                 <div style="width:${pct}%;background:var(--amber);height:4px;border-radius:2px"></div>
               </div>
@@ -218,9 +218,9 @@ Pages.reporte._load = async function() {
               <div style="font-size:9px">${(c.version_calculo || 1) >= 2 ? 'efectivo' : 'cálc. anterior'}${c.conteo_estado === 'contado_tarde' ? ' · contado tarde' : ''}</div></td>`}
             <td><span class="badge" style="background:${reab?'var(--text3)':'var(--green)'};color:#fff;font-size:10px">
               ${reab ? 'Reemplazado' : 'Cerrado'}</span>
-              ${c.cierre_automatico ? `<div class="hist-auto" style="font-size:9px;color:var(--amber);margin-top:2px" title="Se cerró sola a la hora de corte (${c.corte_txt || ''})">Cierre automático</div>` : ''}
-              ${c.conteo_estado === 'contado_tarde' ? `<div style="font-size:9px;color:var(--amber);margin-top:2px" title="Conteo posterior de ${String(c.conteo_por || '').replace(/"/g, '')} el ${c.conteo_at ? UI.fmtDateTime(c.conteo_at) : ''}">Contado tarde</div>` : ''}
-              ${c.aviso ? `<div style="font-size:9px;color:var(--amber);margin-top:2px" title="${String(c.aviso).replace(/"/g, '')}">Quedaron mesas abiertas</div>` : ''}
+              ${c.cierre_automatico ? `<div class="hist-auto" style="font-size:9px;color:var(--amber);margin-top:2px" title="Se cerró sola a la hora de corte (${UI.fmt.esc(c.corte_txt || '')})">Cierre automático</div>` : ''}
+              ${c.conteo_estado === 'contado_tarde' ? `<div style="font-size:9px;color:var(--amber);margin-top:2px" title="Conteo posterior de ${UI.fmt.esc(c.conteo_por || '')} el ${c.conteo_at ? UI.fmtDateTime(c.conteo_at) : ''}">Contado tarde</div>` : ''}
+              ${c.aviso ? `<div style="font-size:9px;color:var(--amber);margin-top:2px" title="${UI.fmt.esc(c.aviso)}">Quedaron mesas abiertas</div>` : ''}
               ${!reab && c.veces_reabierto ? `<div style="font-size:9px;color:var(--amber);margin-top:2px">Reabierto ${c.veces_reabierto} ${c.veces_reabierto === 1 ? 'vez' : 'veces'}</div>` : ''}
               ${c.modificado_despues_cierre ? `<div style="font-size:9px;color:var(--amber);margin-top:2px" title="Se usó 'Editar pago' en una venta de esta jornada después de este cierre (ver el log)">Modificado después del cierre</div>` : ''}
               ${mesasAnTxt(c.mesas_anuladas) ? `<div class="hist-mesas-anuladas" style="font-size:9px;color:var(--amber);margin-top:2px" title="Mesas abiertas anuladas con motivo en esta jornada (no suman; detalle en el log)">${mesasAnTxt(c.mesas_anuladas)}</div>` : ''}
@@ -371,7 +371,7 @@ Pages.reporte._load = async function() {
                 ${bar.length === 0
                   ? '<tr><td colspan="4" style="text-align:center;color:var(--text3);padding:24px">Sin ventas de barra en el período</td></tr>'
                   : bar.map(b => `<tr>
-                      <td>${b.producto_nombre}</td>
+                      <td>${UI.fmt.esc(b.producto_nombre)}</td>
                       <td class="font-mono" style="text-align:center;font-weight:700">${b.qty}</td>
                       <td class="font-mono" style="text-align:right;color:var(--text2)">${UI.money(b.precio_prom, sym)}</td>
                       <td class="font-mono" style="text-align:right;color:var(--blue);font-weight:700">${UI.money(b.subtotal, sym)}</td>
@@ -444,7 +444,7 @@ Pages.reporte._load = async function() {
                         ? `<span class="badge badge-green">${m.forma_pago}</span> <span style="font-size:10px;color:var(--text3)">+</span> <span class="badge badge-green">${m.forma_pago2}</span>`
                         : `<span class="badge badge-green">${m.forma_pago || '—'}</span>`;
                       return `<tr>
-                        <td>${m.mesa}</td>
+                        <td>${UI.fmt.esc(m.mesa)}</td>
                         <td class="text-muted">${UI.fmtTime(m.cerrada_at)}</td>
                         <td>${badge}</td>
                         <td class="font-mono" style="color:var(--amber);font-weight:700;text-align:right">${UI.money(m.total, sym)}</td>
@@ -479,7 +479,7 @@ Pages.reporte._load = async function() {
                   ? '<tr><td colspan="5" style="text-align:center;color:var(--text3);padding:24px">Sin deliveries entregados</td></tr>'
                   : dvList.map(d => `<tr>
                       <td class="text-muted">#${d.id}</td>
-                      <td style="font-weight:600">${d.nombre}</td>
+                      <td style="font-weight:600">${UI.fmt.esc(d.nombre)}</td>
                       <td class="text-muted">${UI.fmtTime(d.entregado_at)}</td>
                       <td><span class="badge badge-green">${d.forma_pago || '—'}</span></td>
                       <td class="font-mono" style="color:var(--green);font-weight:700;text-align:right">${UI.money(d.total, sym)}</td>
@@ -500,7 +500,7 @@ Pages.reporte._load = async function() {
     Pages.reporte._hasta = hasta;
 
   } catch(e) {
-    content.innerHTML = `<div class="empty-state"><p class="text-red">${e.message}</p></div>`;
+    content.innerHTML = `<div class="empty-state"><p class="text-red">${UI.fmt.esc(e.message)}</p></div>`;
   }
 };
 

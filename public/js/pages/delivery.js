@@ -31,7 +31,7 @@ Pages.delivery = async function() {
       ${pendientes.map(p => Pages.delivery._card(p, sym)).join('')}
     </div>`;
   } catch(e) {
-    content.innerHTML = `<div class="empty-state"><p class="text-red">${e.message}</p></div>`;
+    content.innerHTML = `<div class="empty-state"><p class="text-red">${UI.fmt.esc(e.message)}</p></div>`;
   }
 };
 
@@ -53,8 +53,8 @@ Pages.delivery._card = function(p, sym) {
     : items.map(it => `
         <div style="display:flex;justify-content:space-between;align-items:baseline;font-size:13px;padding:3px 0;gap:8px">
           <div style="flex:1;min-width:0">
-            <span class="font-bold">${it.cantidad}x</span> ${it.nombre_snapshot}
-            ${it.notas ? `<span class="text-muted"> · ${it.notas}</span>` : ''}
+            <span class="font-bold">${it.cantidad}x</span> ${UI.fmt.esc(it.nombre_snapshot)}
+            ${it.notas ? `<span class="text-muted"> · ${UI.fmt.esc(it.notas)}</span>` : ''}
           </div>
           <span class="font-mono" style="white-space:nowrap">${UI.money(it.cantidad * it.precio_snapshot, sym)}</span>
           <button class="btn btn-icon" style="padding:2px;color:var(--text3)" onclick="Pages.delivery._delItem(${it.id},${p.id})">${UI.icons.trash}</button>
@@ -64,14 +64,14 @@ Pages.delivery._card = function(p, sym) {
     <div class="card-header">
       <div>
         <span class="font-bold" style="font-size:15px">Pedido #${p.id}</span>
-        <span style="margin-left:8px;color:var(--text2)">${p.nombre}</span>
+        <span style="margin-left:8px;color:var(--text2)">${UI.fmt.esc(p.nombre)}</span>
       </div>
       ${Pages.delivery._timeBadge(p)}
     </div>
     <div style="padding:0 16px 8px;display:flex;flex-direction:column;gap:4px">
-      ${p.direccion ? `<div class="text-sm">📍 ${p.direccion}</div>` : ''}
-      ${p.telefono  ? `<div class="text-sm">📞 ${p.telefono}</div>`  : ''}
-      ${p.observaciones ? `<div class="text-sm text-muted">📝 ${p.observaciones}</div>` : ''}
+      ${p.direccion ? `<div class="text-sm">📍 ${UI.fmt.esc(p.direccion)}</div>` : ''}
+      ${p.telefono  ? `<div class="text-sm">📞 ${UI.fmt.esc(p.telefono)}</div>`  : ''}
+      ${p.observaciones ? `<div class="text-sm text-muted">📝 ${UI.fmt.esc(p.observaciones)}</div>` : ''}
       <div style="margin:10px 0;border-top:1px solid var(--border);padding-top:8px">
         ${itemsHtml}
       </div>
@@ -88,7 +88,7 @@ Pages.delivery._card = function(p, sym) {
       <button class="btn btn-ghost btn-sm" onclick="Pages.delivery.addItem(${p.id})">${UI.icons.plus} Ítem</button>
       <button class="btn btn-ghost btn-sm" onclick="Pages.delivery.editar(${p.id})">${UI.icons.edit}</button>
       <button class="btn btn-ghost btn-sm" onclick="Pages.delivery.imprimirComanda(${p.id})">${UI.icons.print} Comanda</button>
-      <button class="btn btn-success btn-sm" onclick="Pages.delivery.entregar(${p.id},'${(p.nombre||'').replace(/'/g,"\\'")}')">${UI.icons.check} Entregar</button>
+      <button class="btn btn-success btn-sm" onclick="Pages.delivery.entregar(${p.id},${UI.fmt.jsArg((p.nombre||''))})">${UI.icons.check} Entregar</button>
       ${['caja', 'admin', 'owner'].includes((App.user() || {}).rol) ? `<button class="btn btn-ghost btn-sm" style="color:var(--red);margin-left:auto" title="Cancelar pedido (con motivo)" onclick="Pages.delivery.cancelar(${p.id})">${UI.icons.trash}</button>` : ''}
     </div>
   </div>`;
@@ -192,11 +192,11 @@ Pages.delivery.nuevo = async function() {
       ? (r ? UI.busca.vacio(busq) : '<div class="empty-state" style="grid-column:1/-1;padding:20px"><p>Sin productos</p></div>')
       : catProds.map(p => `
           <button class="prod-btn" onclick="Pages.delivery._nuevoAddProd(${p.id})">
-            ${p.imagen ? `<img class="prod-img" src="${p.imagen}" loading="lazy">` : '<div class="prod-img-placeholder">🍽️</div>'}
+            ${p.imagen ? `<img class="prod-img" src="${UI.fmt.esc(p.imagen)}" loading="lazy">` : '<div class="prod-img-placeholder">🍽️</div>'}
             ${UI.busca.tag(p)}
             <div class="prod-info">
               ${r ? UI.busca.catTag(p) : ''}
-              <div class="prod-name">${p.nombre}</div>
+              <div class="prod-name">${UI.fmt.esc(p.nombre)}</div>
               <div class="prod-price">${UI.fmt.etiquetaPrecio(p, sym)}</div>
             </div>
           </button>`).join('');
@@ -272,12 +272,12 @@ Pages.delivery._renderNuevoItems = function() {
         <button class="qty-btn" style="width:24px;height:24px;font-size:16px" onclick="Pages.delivery._nuevoChangeQty(${i},-1)">−</button>
         <span style="min-width:20px;text-align:center;font-weight:700">${it.cantidad}</span>
         <button class="qty-btn" style="width:24px;height:24px;font-size:16px" onclick="Pages.delivery._nuevoChangeQty(${i},+1)">+</button>
-        <span style="flex:1;font-size:13px">${it.nombre_snapshot}</span>
+        <span style="flex:1;font-size:13px">${UI.fmt.esc(it.nombre_snapshot)}</span>
         <span class="font-mono text-sm">${UI.money(it.cantidad * it.precio_snapshot, sym)}</span>
         <button class="btn btn-icon" onclick="Pages.delivery._nuevoDelItem(${i})" style="color:var(--text3)">${UI.icons.trash}</button>
       </div>
       <input class="form-control" style="margin-top:4px;font-size:12px;height:28px" placeholder="Nota (sin sal, extra queso...)"
-        value="${it.notas}" oninput="Pages.delivery._nuevoSetNota(${i},this.value)">
+        value="${UI.fmt.esc(it.notas)}" oninput="Pages.delivery._nuevoSetNota(${i},this.value)">
     </div>`).join('');
 };
 
@@ -310,10 +310,10 @@ Pages.delivery.editar = async function(pid) {
     title: `Editar Pedido #${pid}`, size: 'modal-md',
     body: `
       <div class="form-row">
-        <div class="form-group"><label>Nombre *</label><input class="form-control" id="dv-nombre" value="${p.nombre}"></div>
-        <div class="form-group"><label>Teléfono</label><input class="form-control" id="dv-tel" value="${p.telefono||''}"></div>
+        <div class="form-group"><label>Nombre *</label><input class="form-control" id="dv-nombre" value="${UI.fmt.esc(p.nombre)}"></div>
+        <div class="form-group"><label>Teléfono</label><input class="form-control" id="dv-tel" value="${UI.fmt.esc(p.telefono||'')}"></div>
       </div>
-      <div class="form-group"><label>Dirección</label><input class="form-control" id="dv-dir" value="${p.direccion||''}"></div>
+      <div class="form-group"><label>Dirección</label><input class="form-control" id="dv-dir" value="${UI.fmt.esc(p.direccion||'')}"></div>
       <div class="form-row">
         <div class="form-group"><label>Hora de entrega *</label><input class="form-control" id="dv-hora" type="time" value="${p.hora_entrega}"></div>
         <div class="form-group"><label>Forma de pago</label>
@@ -322,7 +322,7 @@ Pages.delivery.editar = async function(pid) {
             `<div style="font-size:11px;color:var(--amber);margin-top:4px">${UI.medioNombre(p.forma_pago)} está desactivada: elegí otra forma de pago.</div>`}
         </div>
       </div>
-      <div class="form-group"><label>Observaciones</label><input class="form-control" id="dv-obs" value="${p.observaciones||''}"></div>`,
+      <div class="form-group"><label>Observaciones</label><input class="form-control" id="dv-obs" value="${UI.fmt.esc(p.observaciones||'')}"></div>`,
     footer: `<button class="btn btn-ghost" onclick="UI.closeModal(this)">Cancelar</button>
              <button class="btn btn-primary" onclick="Pages.delivery._guardarEdicion(${pid})">Guardar</button>`
   });
@@ -407,11 +407,11 @@ Pages.delivery.addItem = async function(pedidoId) {
       ? (r ? UI.busca.vacio(busq) : '<div class="empty-state" style="grid-column:1/-1;padding:20px"><p>Sin productos</p></div>')
       : catProds.map(p => `
         <button class="prod-btn" data-pid="${p.id}" onclick="Pages.delivery._selectProd(${p.id})">
-          ${p.imagen ? `<img class="prod-img" src="${p.imagen}" loading="lazy">` : '<div class="prod-img-placeholder">🍽️</div>'}
+          ${p.imagen ? `<img class="prod-img" src="${UI.fmt.esc(p.imagen)}" loading="lazy">` : '<div class="prod-img-placeholder">🍽️</div>'}
           ${UI.busca.tag(p)}
           <div class="prod-info">
             ${r ? UI.busca.catTag(p) : ''}
-            <div class="prod-name">${p.nombre}</div>
+            <div class="prod-name">${UI.fmt.esc(p.nombre)}</div>
             <div class="prod-price">${UI.fmt.etiquetaPrecio(p, sym)}</div>
           </div>
         </button>`).join('');
@@ -471,7 +471,7 @@ Pages.delivery.imprimirComanda = async function(pid) {
 
 /* ── Entregar ────────────────────────────────────────────── */
 Pages.delivery.entregar = function(pid, nombre) {
-  UI.confirm(`¿El pedido #${pid} de <strong>${nombre}</strong> está listo para entregar?\n\nSe imprimirá el ticket y pasará al registro de caja.`, async () => {
+  UI.confirm(`¿El pedido #${pid} de <strong>${UI.fmt.esc(nombre)}</strong> está listo para entregar?\n\nSe imprimirá el ticket y pasará al registro de caja.`, async () => {
     try {
       await API.post(`/api/delivery/${pid}/imprimir-ticket`);
       await API.post(`/api/delivery/${pid}/entregar`);

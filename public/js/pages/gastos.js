@@ -27,8 +27,8 @@ Pages.gastos = async function() {
               <tbody>
                 ${gastos.length===0 ? '<tr><td colspan="5" style="text-align:center;color:var(--text3);padding:24px">Sin gastos registrados</td></tr>' :
                   gastos.map(g => `<tr>
-                    <td><span class="badge badge-amber">${g.categoria}</span></td>
-                    <td>${g.descripcion}</td>
+                    <td><span class="badge badge-amber">${UI.fmt.esc(g.categoria)}</span></td>
+                    <td>${UI.fmt.esc(g.descripcion)}</td>
                     <td class="text-muted">${UI.fmtTime(g.created_at)}</td>
                     <td class="font-mono" style="color:var(--red)">${UI.money(g.monto,sym)}</td>
                     <td>${App.user()?.rol==='admin' ? `<button class="btn btn-ghost btn-sm" onclick="Pages.gastos._del(${g.id})">${UI.icons.trash}</button>` : ''}</td>
@@ -51,7 +51,7 @@ Pages.gastos = async function() {
         </div>
       </div>`;
   } catch(e) {
-    content.innerHTML = `<div class="empty-state"><p class="text-red">${e.message}</p></div>`;
+    content.innerHTML = `<div class="empty-state"><p class="text-red">${UI.fmt.esc(e.message)}</p></div>`;
   }
 };
 

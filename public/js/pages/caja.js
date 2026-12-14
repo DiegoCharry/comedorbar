@@ -135,7 +135,7 @@ Pages.caja = async function() {
                           : `<span class="badge badge-green">${d.forma_pago || '—'}</span>`;
                         return `<tr style="cursor:pointer" title="Clic para editar pago"
                                      onclick="Pages.caja._editPago(${d.id},'${sym}')">
-                          <td>${d.mesa}</td>
+                          <td>${UI.fmt.esc(d.mesa)}</td>
                           <td class="text-muted">${UI.fmtTime(d.cerrada_at)}</td>
                           <td>${badge}</td>
                           <td class="font-mono" style="color:var(--amber);font-weight:700;text-align:right">${UI.money(d.total, sym)}</td>
@@ -160,7 +160,7 @@ Pages.caja = async function() {
                     ? '<tr><td colspan="6" style="text-align:center;color:var(--text3);padding:24px">Sin deliveries entregados</td></tr>'
                     : (res.detalle_delivery||[]).map(d => `<tr>
                         <td class="text-muted">#${d.id}</td>
-                        <td style="font-weight:600">${d.mesa}</td>
+                        <td style="font-weight:600">${UI.fmt.esc(d.mesa)}</td>
                         <td class="text-muted">${d.hora_entrega || '—'}</td>
                         <td class="text-muted">${UI.fmtTime(d.cerrada_at)}</td>
                         <td><span class="badge badge-green">${d.forma_pago || '—'}</span></td>
@@ -214,7 +214,7 @@ Pages.caja = async function() {
     Pages.caja._cargarPrevio(sym);
 
   } catch(e) {
-    content.innerHTML = `<div class="empty-state"><p class="text-red">${e.message}</p></div>`;
+    content.innerHTML = `<div class="empty-state"><p class="text-red">${UI.fmt.esc(e.message)}</p></div>`;
   }
 };
 
@@ -239,7 +239,7 @@ Pages.caja._editPago = function(id, sym) {
   const _halfB = split0 ? m2_0.toFixed(2) : (tot - Math.floor(tot / 2 * 100) / 100).toFixed(2);
 
   UI.modal({
-    title: `${d.mesa} — Modificar pago`,
+    title: `${UI.fmt.esc(d.mesa)} — Modificar pago`,
     size: 'modal-sm',
     body: `
       <p style="color:var(--text3);margin-bottom:16px">
@@ -376,7 +376,7 @@ Pages.caja._bannerConteo = function(sym) {
   return l.map(c => `<div class="card" style="border-left:3px solid var(--amber);margin-bottom:12px;padding:10px 14px;text-align:left">
       <div style="color:var(--amber);font-weight:700">Cierre automático de la jornada del ${String(c.fecha).split('-').reverse().join('/')}: efectivo pendiente de conteo</div>
       <div style="color:var(--text2);font-size:12px;margin-top:4px">Se cerró sola a la hora de corte (${c.corte_txt}). Efectivo esperado: <b>${UI.money(c.efectivo_esperado, sym)}</b>.</div>
-      ${c.aviso ? `<div style="color:var(--amber);font-size:12px;margin-top:4px">${c.aviso}.</div>` : ''}
+      ${c.aviso ? `<div style="color:var(--amber);font-size:12px;margin-top:4px">${UI.fmt.esc(c.aviso)}.</div>` : ''}
       ${puede ? `<button class="btn btn-primary btn-sm" style="margin-top:8px" onclick="Pages.caja._conteoPendiente(App.conteosPendientes().find(x => x.id === ${c.id}))">Cargar el conteo</button>` : ''}
     </div>`).join('');
 };
@@ -391,7 +391,7 @@ Pages.caja._conteoPendiente = function(c) {
     title: 'Cierre automático: efectivo pendiente de conteo', size: 'modal-sm',
     body: `<p style="color:var(--text2);line-height:1.5;margin-bottom:8px">La caja de la jornada del <b>${j}</b> se cerró automáticamente
              a la hora de corte (${c.corte_txt}). El cierre incluye las ventas hasta el corte.</p>
-           ${c.aviso ? `<p style="color:var(--amber);font-size:12px;margin-bottom:8px">${c.aviso}.</p>` : ''}
+           ${c.aviso ? `<p style="color:var(--amber);font-size:12px;margin-bottom:8px">${UI.fmt.esc(c.aviso)}.</p>` : ''}
            <p style="margin-bottom:8px">Efectivo esperado: <b>${UI.money(c.efectivo_esperado, sym)}</b></p>
            <p style="color:var(--amber);font-weight:600;margin-bottom:8px" id="cp-aviso">Cargalo solo si el cajón no se tocó desde el cierre.</p>
            <div class="form-group"><label>Efectivo contado</label>
@@ -500,7 +500,7 @@ Pages.caja._anularFicha = function(id) {
   const sym = App.config().moneda || '$';
   UI.modal({
     title: 'Anular ficha de barra', size: 'modal-sm',
-    body: `<p style="color:var(--text2);margin-bottom:10px">Ficha #${id}: ${String(f.producto_nombre || '').replace(/</g, '&lt;')} — ${UI.money(f.precio, sym)}.
+    body: `<p style="color:var(--text2);margin-bottom:10px">Ficha #${id}: ${UI.fmt.esc(f.producto_nombre || '')} — ${UI.money(f.precio, sym)}.
              Deja de contar en los totales y en el cierre; queda registrada en el log.</p>
            <div class="form-group"><label>Motivo *</label><input class="form-control" id="anf-motivo" maxlength="300"></div>`,
     footer: `<button class="btn btn-ghost" onclick="UI.closeModal(this)">Volver</button>
@@ -652,7 +652,7 @@ Pages.caja._anularMesa = function(ordenId) {
   UI.closeAllModals();
   UI.modal({
     title: 'Anular mesa', size: 'modal-sm',
-    body: `<p style="color:var(--text2);margin-bottom:10px">${String(m.mesa || '').replace(/</g, '&lt;')} — ${UI.money(m.importe, sym)}, abierta hace ${Pages.caja._antiguedad(m.minutos)}.
+    body: `<p style="color:var(--text2);margin-bottom:10px">${UI.fmt.esc(m.mesa || '')} — ${UI.money(m.importe, sym)}, abierta hace ${Pages.caja._antiguedad(m.minutos)}.
              La mesa se cierra sin cobrar: no cuenta en las ventas, queda registrada con el motivo y el dueño la ve en el historial.</p>
            <div class="form-group"><label>Motivo *</label><input class="form-control" id="anm-motivo" maxlength="300"
              placeholder="Ej.: se fueron sin pagar, mesa cargada por error"></div>`,

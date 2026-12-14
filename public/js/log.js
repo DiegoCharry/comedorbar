@@ -78,7 +78,7 @@ const ActivityLog = (() => {
       const det   = r.detalle ? `<span class="log-det"> — ${esc(r.detalle)}</span>` : '';
       return `<div class="log-row">
         <span class="log-hora">${hora}</span>
-        <span class="log-avatar" style="background:${color}">${ini}</span>
+        <span class="log-avatar" style="background:${UI.fmt.esc(color)}">${ini}</span>
         <span class="log-user" style="color:${color}">${esc(r.usuario_nombre)}</span>
         <span class="log-accion">${esc(r.accion)}${det}</span>
       </div>`;

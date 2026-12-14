@@ -86,12 +86,12 @@ Pages.pedido = async function(mesaId, ordenId) {
         : prods.map(p => `
           <button class="prod-btn" onclick="Pages.pedido.addItem(${ordenId||'null'}, ${mesaId}, ${p.id})">
             ${p.imagen
-              ? `<img class="prod-img" src="${p.imagen}" alt="${p.nombre}" loading="lazy">`
+              ? `<img class="prod-img" src="${UI.fmt.esc(p.imagen)}" alt="${UI.fmt.esc(p.nombre)}" loading="lazy">`
               : `<div class="prod-img-placeholder">🍽️</div>`}
             ${UI.busca.tag(p)}
             <div class="prod-info">
               ${r ? UI.busca.catTag(p) : ''}
-              <div class="prod-name">${p.nombre}</div>
+              <div class="prod-name">${UI.fmt.esc(p.nombre)}</div>
               <div class="prod-price">${UI.fmt.etiquetaPrecio(p, sym)}</div>
             </div>
           </button>`).join('');
@@ -121,8 +121,8 @@ Pages.pedido = async function(mesaId, ordenId) {
             items.map(it => `
             <div class="orden-item ${!it.enviado_cocina?'oi-new':'oi-enviado'}">
               <div class="flex-1">
-                <div class="oi-name">${it.nombre_snapshot}</div>
-                ${it.notas ? `<div class="oi-nota">📝 ${it.notas}</div>` : ''}
+                <div class="oi-name">${UI.fmt.esc(it.nombre_snapshot)}</div>
+                ${it.notas ? `<div class="oi-nota">📝 ${UI.fmt.esc(it.notas)}</div>` : ''}
               </div>
               <div class="oi-qty">
                 <button class="qty-btn" onclick="Pages.pedido.changeQty(${it.id},-1,${ord.id},${mesaId})">−</button>
@@ -156,7 +156,7 @@ Pages.pedido = async function(mesaId, ordenId) {
     renderOrden(orden);
 
   } catch(e) {
-    content.innerHTML = `<div class="empty-state"><p class="text-red">${e.message}</p></div>`;
+    content.innerHTML = `<div class="empty-state"><p class="text-red">${UI.fmt.esc(e.message)}</p></div>`;
     UI.toast(e.message, 'error');
   }
 };

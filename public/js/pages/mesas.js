@@ -42,7 +42,7 @@ Pages.mesas = async function() {
     Pages.mesas._reservas = reservas;
     Pages.mesas._render(mesas, reservas, delivery);
   } catch(e) {
-    content.innerHTML = `<div class="empty-state"><p class="text-red">${e.message}</p></div>`;
+    content.innerHTML = `<div class="empty-state"><p class="text-red">${UI.fmt.esc(e.message)}</p></div>`;
   }
 };
 
@@ -126,14 +126,14 @@ Pages.mesas._renderCard = function(m, sym, adminMode, reserva) {
 
   if (adminMode) {
     return `
-      <div class="mesa-card ${estado} ${capCls}" data-zona="${m.zona}" data-mesa="${m.id}">
+      <div class="mesa-card ${estado} ${capCls}" data-zona="${UI.fmt.esc(m.zona)}" data-mesa="${m.id}">
         <div class="mesa-admin-actions">
           <button class="btn btn-icon btn-ghost" onclick="event.stopPropagation();Pages.mesas.editarMesa(${m.id})">${UI.icons.edit}</button>
           <button class="btn btn-icon btn-ghost" style="color:var(--red)" onclick="event.stopPropagation();Pages.mesas.eliminarMesa(${m.id})">${UI.icons.trash}</button>
         </div>
         <div class="mesa-num">${m.numero}</div>
-        <div class="mesa-zona">${m.zona} · ${m.capacidad} pax</div>
-        <div class="mesa-estado">${m.nombre || `Mesa ${m.numero}`}</div>
+        <div class="mesa-zona">${UI.fmt.esc(m.zona)} · ${m.capacidad} pax</div>
+        <div class="mesa-estado">${UI.fmt.esc(m.nombre || `Mesa ${m.numero}`)}</div>
       </div>`;
   }
 
@@ -142,11 +142,11 @@ Pages.mesas._renderCard = function(m, sym, adminMode, reserva) {
     <div class="mesa-mozo" style="color:var(--blue)">${reserva.hora.slice(0,5)} · ${reserva.pax} pax</div>` : '';
 
   return `
-    <div class="mesa-card ${estado}${ptCls} ${capCls}" data-zona="${m.zona}" data-mesa="${m.id}"
+    <div class="mesa-card ${estado}${ptCls} ${capCls}" data-zona="${UI.fmt.esc(m.zona)}" data-mesa="${m.id}"
          onclick="Pages.mesas.abrirMesa(${m.id},${m.orden_id||'null'})">
       ${m.items_pendientes > 0 ? `<span class="mesa-items">${m.items_pendientes} nuevo${m.items_pendientes>1?'s':''}</span>` : ''}
       <div class="mesa-num">${m.numero}</div>
-      <div class="mesa-zona">${m.zona} · ${m.capacidad} pax</div>
+      <div class="mesa-zona">${UI.fmt.esc(m.zona)} · ${m.capacidad} pax</div>
       ${m.orden_id
         ? (ref
             ? `<div class="mesa-ref">${UI.fmt.esc(ref)}</div>`
@@ -157,7 +157,7 @@ Pages.mesas._renderCard = function(m, sym, adminMode, reserva) {
       ${m.orden_id ? `
         <div class="mesa-total">${UI.money(m.orden_total, sym)}</div>
         ${ptHora ? `<div class="mesa-pt" title="Pre-ticket emitido a las ${ptHora}">${UI.icons.ticket}<span>Pre-ticket</span> <b>${ptHora}</b></div>` : ''}
-        <div class="mesa-mozo">${m.mesero_nombre || ''} · ${tiempo}</div>
+        <div class="mesa-mozo">${UI.fmt.esc(m.mesero_nombre || '')} · ${tiempo}</div>
       ` : ''}
     </div>`;
 };
@@ -205,7 +205,7 @@ Pages.mesas._render = function(mesas, reservas, delivery) {
       </div>
       ${zonas.map(z => {
         const cnt = mesas.filter(m => m.zona === z).length;
-        return `<div class="zona-tab" data-zona="${z}" onclick="filterZona(this,'${z}')">${z} <small>(${cnt})</small></div>`;
+        return `<div class="zona-tab" data-zona="${UI.fmt.esc(z)}" onclick="filterZona(this,${UI.fmt.jsArg(z)})">${UI.fmt.esc(z)} <small>(${cnt})</small></div>`;
       }).join('')}
       ${dvTabBtn}
     </div>`;
@@ -242,8 +242,8 @@ Pages.mesas._render = function(mesas, reservas, delivery) {
       : '';
 
     html += `
-      <div class="zona-sep${idx === 0 && sinMesa.length === 0 ? ' zona-sep-first' : ''}" data-zona-sep="${zona}">
-        <span>${zona}</span>${badgeOcup}${badgeRes}
+      <div class="zona-sep${idx === 0 && sinMesa.length === 0 ? ' zona-sep-first' : ''}" data-zona-sep="${UI.fmt.esc(zona)}">
+        <span>${UI.fmt.esc(zona)}</span>${badgeOcup}${badgeRes}
       </div>`;
 
     mesasZona.forEach(m => {
@@ -279,7 +279,7 @@ Pages.mesas.asignarMesa = function(reservaId, nombre) {
   if (nombre === undefined) nombre = (Pages.mesas._reservas.find(r => r.id === reservaId) || {}).nombre || '';
   const mesas = Pages.mesas._mesas.filter(m => !m.orden_id);
   const opts  = mesas.map(m =>
-    `<option value="${m.id}">Mesa ${m.numero} — ${m.zona} (${m.capacidad} pax)</option>`
+    `<option value="${m.id}">Mesa ${m.numero} — ${UI.fmt.esc(m.zona)} (${m.capacidad} pax)</option>`
   ).join('');
 
   UI.modal({
@@ -403,11 +403,11 @@ Pages.mesas._modalMesa = async function(m) {
         </div>
       </div>
       <div class="form-group"><label>Nombre (opcional)</label>
-        <input class="form-control" id="nm-nombre" value="${m?.nombre||''}" placeholder="Mesa 12">
+        <input class="form-control" id="nm-nombre" value="${UI.fmt.esc(m?.nombre||'')}" placeholder="Mesa 12">
       </div>
       <div class="form-group"><label>Zona</label>
         <select class="form-control" id="nm-zona">
-          ${zonas.map(z => `<option ${m?.zona===z?'selected':''}>${z}</option>`).join('')}
+          ${zonas.map(z => `<option ${m?.zona===z?'selected':''}>${UI.fmt.esc(z)}</option>`).join('')}
         </select>
       </div>`,
     footer: `<button class="btn btn-ghost" onclick="UI.closeModal(this)">Cancelar</button>
@@ -435,7 +435,7 @@ Pages.mesas._guardarMesa = async function(id) {
 
 Pages.mesas.eliminarMesa = function(id) {
   const m = Pages.mesas._mesas.find(m => m.id === id);
-  UI.confirm(`¿Eliminar ${m?.nombre || 'esta mesa'}? Esta acción no se puede deshacer.`, async () => {
+  UI.confirm(`¿Eliminar ${UI.fmt.esc(m?.nombre || 'esta mesa')}? Esta acción no se puede deshacer.`, async () => {
     try {
       await API.del(`/api/mesas/${id}`);
       UI.toast('Mesa eliminada');

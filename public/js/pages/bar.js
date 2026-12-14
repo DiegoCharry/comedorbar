@@ -32,7 +32,7 @@ Pages.bar = async function() {
     Pages.bar._busq = '';
     Pages.bar._render();
   } catch(e) {
-    content.innerHTML = `<div class="empty-state"><p class="text-red">${e.message}</p></div>`;
+    content.innerHTML = `<div class="empty-state"><p class="text-red">${UI.fmt.esc(e.message)}</p></div>`;
   }
 };
 
@@ -87,8 +87,8 @@ Pages.bar._render = function() {
   const filterHtml = Pages.bar._cats.map(c => {
     const on = catsActivas.has(c.id);
     return `<button class="bar-filter-chip ${on ? 'active' : ''}"
-      style="${on ? `background:${c.color};border-color:${c.color};color:#fff` : ''}"
-      onclick="Pages.bar._toggleCat(${c.id})">${c.nombre}</button>`;
+      style="${on ? `background:${UI.fmt.esc(c.color)};border-color:${UI.fmt.esc(c.color)};color:#fff` : ''}"
+      onclick="Pages.bar._toggleCat(${c.id})">${UI.fmt.esc(c.nombre)}</button>`;
   }).join('');
 
   const medio  = Pages.bar._medioActual();
@@ -112,11 +112,11 @@ Pages.bar._busq = '';
 Pages.bar._btnHtml = function(p, sym) {
   return `
       <div class="bar-btn${p.imagen ? '' : ' sin-img'}" id="bar-btn-${p.id}" onclick="Pages.bar._imprimir(${p.id})">
-        ${p.imagen ? `<img class="bar-btn-img" src="${p.imagen}" alt="${p.nombre}" loading="lazy" onerror="this.style.display='none';this.parentNode.classList.add('sin-img')">` : ''}
+        ${p.imagen ? `<img class="bar-btn-img" src="${UI.fmt.esc(p.imagen)}" alt="${UI.fmt.esc(p.nombre)}" loading="lazy" onerror="this.style.display='none';this.parentNode.classList.add('sin-img')">` : ''}
         ${UI.busca.tag(p)}
-        <span class="bar-btn-cat" style="background:${p.categoria_color||'#555'}">${p.categoria_nombre||''}</span>
-        <span class="bar-btn-name">${p.nombre}</span>
-        ${p.descripcion ? `<span class="bar-btn-desc">${p.descripcion}</span>` : ''}
+        <span class="bar-btn-cat" style="background:${UI.fmt.esc(p.categoria_color||'#555')}">${UI.fmt.esc(p.categoria_nombre||'')}</span>
+        <span class="bar-btn-name">${UI.fmt.esc(p.nombre)}</span>
+        ${p.descripcion ? `<span class="bar-btn-desc">${UI.fmt.esc(p.descripcion)}</span>` : ''}
         <span class="bar-btn-price">${sym}${parseInt(p.precio).toLocaleString('es-AR')}${UI.fmt.lista(p).length > 1 ? ` <span class="pres-cant">· ${UI.fmt.lista(p).length} formatos</span>` : ''}</span>
       </div>`;
 };
@@ -142,8 +142,8 @@ Pages.bar._renderGrid = function() {
     if (!prods.length) return;
 
     const separador = idx > 0
-      ? `<div class="bar-sep"><span style="background:${cat.color}">${cat.nombre}</span></div>`
-      : `<div class="bar-sep bar-sep-first"><span style="background:${cat.color}">${cat.nombre}</span></div>`;
+      ? `<div class="bar-sep"><span style="background:${UI.fmt.esc(cat.color)}">${UI.fmt.esc(cat.nombre)}</span></div>`
+      : `<div class="bar-sep bar-sep-first"><span style="background:${UI.fmt.esc(cat.color)}">${UI.fmt.esc(cat.nombre)}</span></div>`;
 
     const btns = prods.map(p => Pages.bar._btnHtml(p, sym)).join('');
 
