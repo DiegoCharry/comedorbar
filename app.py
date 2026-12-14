@@ -1205,18 +1205,118 @@ def log_buscar():
                     "por_pagina": REGISTRO_POR_PAGINA, "desde": desde, "hasta": hasta,
                     "ventana": {"desde": ini, "hasta": fin}})
 
+# ─── Límite de intentos de login ──────────────────────────────────────────────
+# Pensado para que alguien en la red local NO pueda dejar afuera a un usuario legítimo:
+#   - por PAR (usuario escrito, IP): 5 fallos en 10 min -> 5 min bloqueado ese par;
+#   - por IP: 15 fallos en 10 min (cualquier usuario) -> 10 min bloqueada esa IP.
+# No hay bloqueo global por usuario: desde otra IP el mismo usuario entra normal.
+# Durante el bloqueo se responde 429 con el mismo texto aunque la clave sea correcta y
+# exista o no el usuario (no sirve para adivinar). Un login correcto borra el contador del
+# par. IP = request.remote_addr: NO se miran X-Forwarded-For ni cabeceras de proxy (el
+# servidor atiende directo; detrás de un túnel/proxy habría que agregar una opción explícita
+# con la IP del proxy de confianza). Estado en memoria: se reinicia con el servidor.
+# --restablecer-password (consola) no pasa por acá. El límite de la clave propia
+# (_verificar_clave_propia: cambiar clave, etc.) es otro, por usuario, y no se toca.
+_LOGIN_VENTANA = 600
+_LOGIN_PAR_MAX, _LOGIN_PAR_BLOQUEO = 5, 300
+_LOGIN_IP_MAX, _LOGIN_IP_BLOQUEO = 15, 600
+_LOGIN_LIMPIEZA_CADA = 60
+_LOGIN_MAX_ENTRADAS = 20000          # tope de memoria: si se pasa, se descartan las más viejas
+_login_reloj = time.time             # inyectable en las pruebas
+_login_lock = __import__("threading").Lock()
+_login_par = {}                      # (usuario, ip) -> {"fallos": [t], "hasta": t, "log": t}
+_login_ip = {}                       # ip -> {"fallos": [t], "hasta": t, "log": t}
+_login_ultima_limpieza = [0.0]
+
+def _login_usuario_clave(u):
+    return str(u)[:80].strip().lower()
+
+def _login_limpiar(ahora):
+    if ahora - _login_ultima_limpieza[0] < _LOGIN_LIMPIEZA_CADA:
+        return
+    _login_ultima_limpieza[0] = ahora
+    for d in (_login_par, _login_ip):
+        for k in [k for k, st in d.items()
+                  if st["hasta"] <= ahora and not any(ahora - t < _LOGIN_VENTANA for t in st["fallos"])
+                  and ahora - st.get("log", 0) >= _LOGIN_VENTANA]:
+            del d[k]
+        if len(d) > _LOGIN_MAX_ENTRADAS:
+            for k in sorted(d, key=lambda k: max(d[k]["fallos"] or [0]))[:len(d) - _LOGIN_MAX_ENTRADAS]:
+                del d[k]
+
+def _login_bloqueo_restante(usuario, ip):
+    """Segundos que faltan del bloqueo del par o de la IP (0 = libre)."""
+    ahora = _login_reloj()
+    with _login_lock:
+        _login_limpiar(ahora)
+        hasta = max(_login_par.get((usuario, ip), {}).get("hasta", 0), _login_ip.get(ip, {}).get("hasta", 0))
+    return max(0, hasta - ahora)
+
+def _login_registrar_fallo(usuario, ip):
+    """Suma el fallo al par y a la IP. Devuelve (segundos de bloqueo, [registros a escribir])."""
+    ahora = _login_reloj(); registros = []
+    with _login_lock:
+        for d, k, maximo, dur, que in ((_login_par, (usuario, ip), _LOGIN_PAR_MAX, _LOGIN_PAR_BLOQUEO, "par"),
+                                       (_login_ip, ip, _LOGIN_IP_MAX, _LOGIN_IP_BLOQUEO, "ip")):
+            st = d.setdefault(k, {"fallos": [], "hasta": 0, "log": 0})
+            st["fallos"] = [t for t in st["fallos"] if ahora - t < _LOGIN_VENTANA] + [ahora]
+            if len(st["fallos"]) >= maximo and st["hasta"] <= ahora:
+                st["hasta"] = ahora + dur
+                st["fallos"] = []
+                if ahora - st["log"] >= _LOGIN_VENTANA:        # un registro por par/IP y por ventana
+                    st["log"] = ahora
+                    registros.append((que, dur))
+        hasta = max(_login_par[(usuario, ip)]["hasta"], _login_ip[ip]["hasta"])
+    return max(0, hasta - ahora), registros
+
+def _login_registrar_correcto(usuario, ip):
+    with _login_lock:
+        _login_par.pop((usuario, ip), None)
+
+def _respuesta_bloqueo(segundos):
+    mins = max(1, int((segundos + 59) // 60))
+    r = jsonify({"error": f"Demasiados intentos. Probá de nuevo en {mins} {'minuto' if mins == 1 else 'minutos'}."})
+    r.headers["Retry-After"] = str(int(segundos) + 1)
+    return r, 429
+
+def _fallo_login(usuario_escrito, ip):
+    seg, registros = _login_registrar_fallo(_login_usuario_clave(usuario_escrito), ip)
+    visible = " ".join(str(usuario_escrito).split())[:40] or "(vacío)"
+    for que, dur in registros:
+        if que == "par":
+            log_action("Login bloqueado por intentos fallidos",
+                       f"usuario intentado «{visible}» desde {ip}: {_LOGIN_PAR_MAX} fallos en {_LOGIN_VENTANA // 60} min, "
+                       f"bloqueado {dur // 60} min (desde otra IP puede entrar)", nombre="Sistema")
+        else:
+            log_action("IP bloqueada por intentos fallidos de login",
+                       f"{ip}: {_LOGIN_IP_MAX} fallos en {_LOGIN_VENTANA // 60} min (último usuario intentado «{visible}»), "
+                       f"bloqueada {dur // 60} min", nombre="Sistema")
+    if seg:
+        return _respuesta_bloqueo(seg)
+    return jsonify({"error":"Usuario o contraseña incorrectos"}), 401
+
 @app.post("/api/auth/login")
 def login():
-    data = request.json or {}
+    data = request.get_json(silent=True)
+    data = data if isinstance(data, dict) else {}
     password = data.get("password", "")
     if not isinstance(password, str):
         password = ""
-    user = row_to_dict(qone("SELECT * FROM usuarios WHERE username=? AND activo=1 AND eliminado=0", (data.get("username",""),)))
+    username = data.get("username", "")
+    if not isinstance(username, str):
+        username = ""
+    ip = request.remote_addr or "?"
+    clave_par = _login_usuario_clave(username)
+    seg = _login_bloqueo_restante(clave_par, ip)
+    if seg:
+        # Bloqueado: no se mira la clave (aunque sea correcta) ni si el usuario existe.
+        return _respuesta_bloqueo(seg)
+    user = row_to_dict(qone("SELECT * FROM usuarios WHERE username=? AND activo=1 AND eliminado=0", (username,)))
     # Todo login fallido hace un scrypt (el del usuario o uno ficticio): mismo tiempo de
     # respuesta exista o no el usuario, y tenga el hash nuevo o el viejo.
     if not user:
         _gastar_como_un_login()
-        return jsonify({"error":"Usuario o contraseña incorrectos"}), 401
+        return _fallo_login(username, ip)
     hsh = user["password"]
     legacy = False
     if not check_pw(password, hsh):
@@ -1224,7 +1324,7 @@ def login():
         if not legacy:
             if not str(hsh).startswith("scrypt$"):
                 _gastar_como_un_login()
-            return jsonify({"error":"Usuario o contraseña incorrectos"}), 401
+            return _fallo_login(username, ip)
     if hash_necesita_migrar(hsh):
         # Hash viejo (sha256 con el SECRET de la instalación o el SECRET legacy hardcodeado):
         # se reescribe en el formato nuevo. Hash y registro en una misma transacción, y solo
@@ -1243,6 +1343,7 @@ def login():
         else:
             print(f"[auth] usuario '{user['username']}' (id={user['id']}): contraseña migrada a scrypt"
                   + (" (desde SECRET legacy)" if legacy else ""))
+    _login_registrar_correcto(clave_par, ip)
     estado_key = _estado_key()
     if estado_key == "sin_marca":
         _grabar_marca_si_falta()
