@@ -505,6 +505,9 @@ def init_db():
         db.execute("ALTER TABLE ordenes ADD COLUMN referencia TEXT DEFAULT ''")
     except Exception:
         pass
+    # Migración: hora del pre-ticket emitido (NULL = sin pre-ticket vigente)
+    if "preticket_at" not in [r[1] for r in db.execute("PRAGMA table_info(ordenes)").fetchall()]:
+        db.execute("ALTER TABLE ordenes ADD COLUMN preticket_at TEXT DEFAULT NULL")
     # Migración: tabla activity_log
     db.execute("""CREATE TABLE IF NOT EXISTS activity_log (
         id             INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1533,6 +1536,7 @@ def get_mesas():
           o.total        AS orden_total,
           o.mesero_id,
           o.referencia   AS orden_referencia,
+          o.preticket_at AS orden_preticket_at,
           u.nombre       AS mesero_nombre,
           COUNT(oi.id)   AS cant_items,
           SUM(CASE WHEN oi.enviado_cocina=0 THEN 1 ELSE 0 END) AS items_pendientes
@@ -1693,6 +1697,7 @@ def add_item(oid):
                (oid, d["producto_id"], v["nombre_snapshot"], v["precio"], cant, notas, _sector_de(d["producto_id"]),
                 v["presentacion_id"], v["presentacion_nombre"]))
     _recalc(oid)
+    _sin_preticket(oid)
     return jsonify({"ok":True})
 
 @app.put("/api/ordenes/item/<int:item_id>")
@@ -1704,6 +1709,8 @@ def update_item(item_id):
     if _orden_cerrada(item["orden_id"]): return jsonify({"error": _MSG_JORNADA_CERRADA}), 409
     if _caja_cerrada_para_mesa(item["orden_id"]): return jsonify({"error": _MSG_CAJA_CERRADA}), 409
     nueva = max(0, item["cantidad"] + int(d.get("delta",0)))
+    if nueva != item["cantidad"] or d.get("notas", item["notas"]) != item["notas"]:
+        _sin_preticket(item["orden_id"])
     if nueva == 0:
         q("DELETE FROM orden_items WHERE id=?", (item_id,))
     else:
@@ -1721,6 +1728,7 @@ def del_item(item_id):
     if _caja_cerrada_para_mesa(item["orden_id"]): return jsonify({"error": _MSG_CAJA_CERRADA}), 409
     q("DELETE FROM orden_items WHERE id=?", (item_id,))
     _recalc(item["orden_id"])
+    _sin_preticket(item["orden_id"])
     return jsonify({"ok":True})
 
 @app.post("/api/ordenes/<int:oid>/enviar-cocina")
@@ -1761,7 +1769,7 @@ def cobrar(oid):
     mp2 = float(d.get("monto_pago2",0) or 0)
     err = _medio_rechazado(fp1) or (_medio_rechazado(fp2) if fp2 and mp2 > 0 else None)
     if err: return jsonify({"error": err}), 400
-    q("UPDATE ordenes SET estado='pagada',cerrada_at=?,descuento=?,total=?,forma_pago=?,forma_pago2=?,monto_pago2=?,observaciones=? WHERE id=?",
+    q("UPDATE ordenes SET estado='pagada',cerrada_at=?,descuento=?,total=?,forma_pago=?,forma_pago2=?,monto_pago2=?,observaciones=?,preticket_at=NULL WHERE id=?",
       (now, desc, total, fp1, fp2, mp2, d.get("observaciones",""), oid))
     mesa = row_to_dict(qone("SELECT nombre FROM mesas WHERE id=?", (orden["mesa_id"],)))
     sym  = get_config_dict().get("moneda","$")
@@ -1844,7 +1852,7 @@ def cancelar_orden(oid):
         return jsonify({"error": "Orden no encontrada"}), 404
     if o["estado"] != "abierta":
         return jsonify({"error": "La mesa ya está cancelada"}), 409
-    q("UPDATE ordenes SET estado='cancelada', cerrada_at=?, anulada_motivo=?, anulada_por=? WHERE id=?",
+    q("UPDATE ordenes SET estado='cancelada', cerrada_at=?, anulada_motivo=?, anulada_por=?, preticket_at=NULL WHERE id=?",
       (_ahora().isoformat(), motivo, g.user.get("nombre", ""), oid))
     log_action("Canceló mesa", f"{o['mesa']} — orden #{oid}, {_fmt_plata(o['total'] or 0)} (abierta) — motivo: {motivo}")
     return jsonify({"ok": True})
@@ -1867,7 +1875,7 @@ def anular_orden(oid):
         return jsonify({"error": "Solo se anula una mesa abierta (esta ya está cobrada o cancelada)"}), 409
     items = q("SELECT nombre_snapshot, cantidad FROM orden_items WHERE orden_id=? AND cantidad>0", (oid,))
     ahora = _ahora()
-    q("UPDATE ordenes SET estado='cancelada', cerrada_at=?, anulada_motivo=?, anulada_por=? WHERE id=?",
+    q("UPDATE ordenes SET estado='cancelada', cerrada_at=?, anulada_motivo=?, anulada_por=?, preticket_at=NULL WHERE id=?",
       (ahora.isoformat(), motivo, g.user.get("nombre", ""), oid))
     det_items = ", ".join(f"{r['cantidad']}x {r['nombre_snapshot']}" for r in items) or "sin productos"
     log_action("Anuló mesa", f"{o['mesa']} — orden #{oid}, {_fmt_plata(o['total'] or 0)} ({det_items}), "
@@ -1891,11 +1899,16 @@ def liberar_mesa(oid):
     if qone("SELECT 1 FROM orden_items WHERE orden_id=? AND cantidad>0 LIMIT 1", (oid,)):
         return jsonify({"error": "La mesa tiene productos: no se libera. Cobrala o cancelala con motivo."}), 409
     q("DELETE FROM orden_items WHERE orden_id=? AND cantidad<=0", (oid,))
-    q("UPDATE ordenes SET estado='cancelada', cerrada_at=?, anulada_por=? WHERE id=? AND estado='abierta'",
+    q("UPDATE ordenes SET estado='cancelada', cerrada_at=?, anulada_por=?, preticket_at=NULL WHERE id=? AND estado='abierta'",
       (_ahora().isoformat(), g.user.get("nombre", ""), oid))
     log_action("Liberó mesa", f"{o['mesa']} — orden #{oid}, sin productos, "
                               f"abierta {str(o['abierta_at'])[8:10]}/{str(o['abierta_at'])[5:7]} {str(o['abierta_at'])[11:16]}")
     return jsonify({"ok": True})
+
+def _sin_preticket(oid):
+    """Agregar, cambiar o quitar productos deja vencido el pre-ticket impreso: la mesa
+    vuelve a verse como ocupada normal hasta que se imprima otro."""
+    q("UPDATE ordenes SET preticket_at=NULL WHERE id=? AND preticket_at IS NOT NULL", (oid,))
 
 def _recalc(oid):
     row = qone("SELECT COALESCE(SUM(cantidad*precio_snapshot),0) AS s FROM orden_items WHERE orden_id=?", (oid,))
@@ -6634,9 +6647,14 @@ def imprimir_ticket_escpos(oid):
 
     try:
         _enviar_impresora(e.build(), cfg)
-        return jsonify({"ok": True})
     except Exception as ex:
         return jsonify({"error": str(ex)}), 500
+    # Pre-ticket impreso: la mesa lo muestra en Mesas (hora; reimprimir la actualiza).
+    # Solo si la impresion salio bien y la mesa sigue abierta.
+    if es_preticket:
+        q("UPDATE ordenes SET preticket_at=? WHERE id=? AND estado='abierta'",
+          (_ahora().strftime("%Y-%m-%d %H:%M:%S"), oid))
+    return jsonify({"ok": True})
 
 
 @app.get("/print/comanda/<int:oid>")

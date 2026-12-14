@@ -119,6 +119,10 @@ Pages.mesas._renderCard = function(m, sym, adminMode, reserva) {
   const tiempo  = m.abierta_at ? UI.elapsed(m.abierta_at) : '';
   const ref     = m.orden_referencia || '';
   const capCls  = Pages.mesas._capClass(m.capacidad);
+  // Pre-ticket emitido (lo marca el servidor al imprimirlo; se borra si cambian los
+  // productos, al cobrar o al liberar): tono propio + ícono + hora, no solo color.
+  const ptHora  = m.orden_id && m.orden_preticket_at ? String(m.orden_preticket_at).slice(11, 16) : '';
+  const ptCls   = ptHora ? ' preticket' : '';
 
   if (adminMode) {
     return `
@@ -138,7 +142,7 @@ Pages.mesas._renderCard = function(m, sym, adminMode, reserva) {
     <div class="mesa-mozo" style="color:var(--blue)">${reserva.hora.slice(0,5)} · ${reserva.pax} pax</div>` : '';
 
   return `
-    <div class="mesa-card ${estado} ${capCls}" data-zona="${m.zona}" data-mesa="${m.id}"
+    <div class="mesa-card ${estado}${ptCls} ${capCls}" data-zona="${m.zona}" data-mesa="${m.id}"
          onclick="Pages.mesas.abrirMesa(${m.id},${m.orden_id||'null'})">
       ${m.items_pendientes > 0 ? `<span class="mesa-items">${m.items_pendientes} nuevo${m.items_pendientes>1?'s':''}</span>` : ''}
       <div class="mesa-num">${m.numero}</div>
@@ -152,6 +156,7 @@ Pages.mesas._renderCard = function(m, sym, adminMode, reserva) {
             : `<div class="mesa-estado">Libre</div>`)}
       ${m.orden_id ? `
         <div class="mesa-total">${UI.money(m.orden_total, sym)}</div>
+        ${ptHora ? `<div class="mesa-pt" title="Pre-ticket emitido a las ${ptHora}">${UI.icons.ticket}<span>Pre-ticket</span> <b>${ptHora}</b></div>` : ''}
         <div class="mesa-mozo">${m.mesero_nombre || ''} · ${tiempo}</div>
       ` : ''}
     </div>`;
