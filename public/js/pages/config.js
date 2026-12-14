@@ -161,6 +161,17 @@ Pages.config = async function() {
       <!-- ── Sectores de Comanda ───────────────────────── -->
       <div class="card mb-16">
         ${_secHdr('sectores', 'Sectores de Comanda')}
+          <div id="cfg-tabla-fila" style="display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap;margin-bottom:16px;padding:12px 14px;background:var(--bg3);border:1px solid var(--border);border-radius:var(--radius)">
+            <div class="form-group" style="margin:0;flex:1 1 240px;min-width:0">
+              <label for="cfg-tabla-caracteres">TABLA DE CARACTERES DE LA IMPRESORA</label>
+              <select class="form-control" id="cfg-tabla-caracteres">
+                <option value="pc850" ${cfg.impresora_tabla !== 'sin_cambios' ? 'selected' : ''}>PC850 (recomendada)</option>
+                <option value="sin_cambios" ${cfg.impresora_tabla === 'sin_cambios' ? 'selected' : ''}>Sin cambios (como hoy)</option>
+              </select>
+              <div style="font-size:11px;color:var(--text3);margin-top:4px;line-height:1.4">Para cocina y barra. Con PC850, acentos, ñ, ¡ y ¿ salen bien en impresoras que traen modo chino de fábrica. «Sin cambios» imprime como hasta ahora</div>
+            </div>
+            <button class="btn btn-primary btn-sm" onclick="Pages.config._guardarTabla()">Guardar</button>
+          </div>
           <div id="cfg-sectores-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px">
             <div style="background:var(--bg3);border:1px solid var(--border);border-radius:var(--radius);padding:16px">
               <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px">
@@ -599,6 +610,15 @@ Pages.config._guardarSector = async function(sector) {
     await API.put('/api/config', body);
     UI.toast(`Impresora ${sector} guardada`);
     Pages.config._guardado(sector);
+  } catch(e) { UI.toast(e.message, 'error'); }
+};
+
+Pages.config._guardarTabla = async function() {
+  const v = document.getElementById('cfg-tabla-caracteres').value;
+  try {
+    await API.put('/api/config', { impresora_tabla: v });
+    UI.toast('Tabla de caracteres guardada');
+    Pages.config._guardado('tabla');
   } catch(e) { UI.toast(e.message, 'error'); }
 };
 
@@ -1296,6 +1316,7 @@ Pages.config._GRUPOS = {
   precios: { nombre: 'Redondeo de precios',   ids: ['cfg-redondeo'] },
   cocina:  { nombre: 'Impresora de cocina',   ids: ['cfg-printer-ip', 'cfg-printer-nom', 'cfg-cliente-cocina'] },
   barra:   { nombre: 'Impresora de barra',    ids: ['cfg-printer-ip-barra', 'cfg-printer-nom-barra', 'cfg-cliente-barra'] },
+  tabla:   { nombre: 'Tabla de caracteres de la impresora', ids: ['cfg-tabla-caracteres'] },
 };
 Pages.config._valorGrupo = function(g) {
   return Pages.config._GRUPOS[g].ids.map(id => {

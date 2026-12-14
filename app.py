@@ -3550,7 +3550,7 @@ def delivery_imprimir_comanda(pid):
     cocina_items = [it for it in items if it.get("sector","cocina") == "cocina"]
     barra_items  = [it for it in items if it.get("sector","cocina") == "barra"]
     def build(sector_items, label):
-        e = ESCPOS().init()
+        e = ESCPOS().init(cfg)
         e.align(1)
         e.bold(True).size(1,1).text(f"*  {label}  *\n").bold(False)
         e.bold(True).size(2,2).text(f"DELIVERY #{pid}\n").size(1,1).bold(False)
@@ -3594,7 +3594,7 @@ def delivery_imprimir_ticket(pid):
         ml = w - len(r) - 1
         if len(l) > ml: l = l[:ml-1] + "."
         return l + " " * max(1, w-len(l)-len(r)) + r + "\n"
-    e = ESCPOS().init()
+    e = ESCPOS().init(cfg)
     logo_ruta = cfg.get("logo_ticket") or cfg.get("logo") or ""
     if logo_ruta:
         lp = BASE_DIR / "public" / logo_ruta.lstrip("/")
@@ -5385,7 +5385,7 @@ def _clave_sensible(nombre):
     key (sin distinguir mayusculas). La usan GET (no devuelve el valor) y PUT (no la guarda).
     Ninguna clave legitima coincide: nombre_local, direccion, telefono, logo, logo_ticket,
     ticket_pie, moneda, mostrar_nombre, medios_pago, cocina_activa, barra_activa,
-    printer_ip(_barra), printer_nombre(_barra), jornada_corte, github_repo."""
+    printer_ip(_barra), printer_nombre(_barra), impresora_tabla, jornada_corte, github_repo."""
     return bool(_RE_CLAVE_SENSIBLE.search(str(nombre)))
 _CONFIG_PANTALLAS  = ("nombre_local", "mostrar_nombre", "logo", "moneda", "medios_pago", "mostrar_orden")
 
@@ -5434,6 +5434,15 @@ def set_config():
             if antes != d[k]:
                 log_action(f"Cambió imprimir el nombre del cliente en la comanda de {sector}",
                            f"{'sí' if antes == '1' else 'no'} → {'sí' if d[k] == '1' else 'no'}")
+    if "impresora_tabla" in d:
+        v = d["impresora_tabla"]
+        if not isinstance(v, str) or v.strip() not in TABLAS_IMPRESORA:
+            return jsonify({"error": "impresora_tabla tiene que ser " + " o ".join(TABLAS_IMPRESORA)}), 400
+        d["impresora_tabla"] = v.strip()
+        antes_t = tabla_impresora({"impresora_tabla": (qone("SELECT valor FROM config WHERE clave='impresora_tabla'") or [""])[0]})
+        if antes_t != d["impresora_tabla"]:
+            log_action("Cambió la tabla de caracteres de la impresora",
+                       f"{TABLAS_IMPRESORA[antes_t]} → {TABLAS_IMPRESORA[d['impresora_tabla']]}")
     if "mostrar_orden" in d:
         v = d["mostrar_orden"]
         if isinstance(v, bool) or str(v).strip() not in ("0", "1"):
@@ -5654,13 +5663,31 @@ def delete_reserva(rid):
     return jsonify({"ok":True})
 
 # ─── ESC/POS ─────────────────────────────────────────────────────────────────
+# Tabla de caracteres de la impresora (Configuración, clave impresora_tabla):
+#   "pc850"       -> FS . + ESC t 2 al iniciar cada trabajo y ¡ ¿ sin reemplazar (por defecto)
+#   "sin_cambios" -> solo ESC @ y ¡ ¿ -> ! ? (como hasta 1.0.14)
+TABLAS_IMPRESORA = {"pc850": "PC850 (recomendada)", "sin_cambios": "Sin cambios (como hoy)"}
+TABLA_IMPRESORA_DEFECTO = "pc850"
+
+def tabla_impresora(cfg):
+    v = str((cfg or {}).get("impresora_tabla") or "").strip()
+    return v if v in TABLAS_IMPRESORA else TABLA_IMPRESORA_DEFECTO
+
 class ESCPOS:
-    ESC = b'\x1b'; GS = b'\x1d'
+    ESC = b'\x1b'; GS = b'\x1d'; FS = b'\x1c'
 
-    def __init__(self): self._buf = bytearray()
+    def __init__(self): self._buf = bytearray(); self._tabla = None
 
-    def init(self):
-        self._buf += self.ESC + b'@'; return self
+    def init(self, cfg=None):
+        """Inicio de cada trabajo: ESC @ y, con la tabla «pc850» de Configuración (la que vale
+        si no se tocó la opción), FS . (sale del modo kanji/chino que algunas impresoras traen
+        de fábrica y que se come el byte siguiente a cada acento) + ESC t 2 (tabla PC850).
+        Con «sin_cambios», o sin cfg, solo ESC @: exactamente lo de antes."""
+        self._buf += self.ESC + b'@'
+        self._tabla = tabla_impresora(cfg) if cfg is not None else "sin_cambios"
+        if self._tabla == "pc850":
+            self._buf += self.FS + b'.' + self.ESC + b't' + bytes([2])
+        return self
 
     def align(self, a):   # 0=izq 1=centro 2=der
         self._buf += self.ESC + b'a' + bytes([a]); return self
@@ -5675,9 +5702,12 @@ class ESCPOS:
     # Caracteres que algunas impresoras no manejan bien (puntuación invertida española)
     # cp850 no tiene guiones largos: "Rubia – Pinta" sale "Rubia - Pinta" (no "Rubia ? Pinta")
     _NORMALIZE = str.maketrans({'¡': '!', '¿': '?', '–': '-', '—': '-'})
+    # Con la tabla PC850 pedida al iniciar, ¡ (0xAD) y ¿ (0xA8) salen bien: solo los guiones
+    _NORMALIZE_PC850 = str.maketrans({'–': '-', '—': '-'})
 
     def text(self, s):
-        self._buf += s.translate(self._NORMALIZE).encode('cp850', errors='replace'); return self
+        tr = self._NORMALIZE_PC850 if self._tabla == "pc850" else self._NORMALIZE
+        self._buf += s.translate(tr).encode('cp850', errors='replace'); return self
 
     def lf(self, n=1):
         self._buf += b'\n' * n; return self
@@ -5921,7 +5951,7 @@ def bar_imprimir():
     nombre     = v['nombre_snapshot']          # "Rubia – Pinta" con formatos
     desc       = prod.get('descripcion') or ''
 
-    e = ESCPOS().init()
+    e = ESCPOS().init(cfg)
 
     logo_ruta = cfg.get('logo_ticket') or cfg.get('logo') or ''
     logo_abs  = None
@@ -5968,7 +5998,7 @@ def bar_imprimir():
 @role(*_ROLES_IMPRES, msg=_MSG_NO_IMPRES)
 def bar_test():
     cfg = get_config_dict()
-    e = (ESCPOS().init().align(1)
+    e = (ESCPOS().init(cfg).align(1)
          .bold(True).size(1,1).text("-- PRUEBA IMPRESORA --\n").bold(False)
          .text((cfg_nombre(cfg) or cfg.get('nombre_local','')) + '\n')
          .text(datetime.now().strftime('%d/%m/%Y %H:%M') + '\n')
@@ -5986,7 +6016,7 @@ def bar_test():
 @role(*_ROLES_IMPRES, msg=_MSG_NO_IMPRES)
 def bar_test_barra():
     cfg = get_config_dict()
-    e = (ESCPOS().init().align(1)
+    e = (ESCPOS().init(cfg).align(1)
          .bold(True).size(1,1).text("-- PRUEBA BARRA --\n").bold(False)
          .text((cfg_nombre(cfg) or cfg.get('nombre_local','')) + '\n')
          .text(datetime.now().strftime('%d/%m/%Y %H:%M') + '\n')
@@ -6528,7 +6558,7 @@ def imprimir_comanda_escpos(oid):
     barra_items  = [it for it in items if it.get("sector", "cocina") == "barra"]
 
     def build_comanda(sector_items, label):
-        e = ESCPOS().init()
+        e = ESCPOS().init(cfg)
         e.align(1)
         e.bold(True).size(1, 1).text(f"*  {label}  *\n").bold(False)
         e.bold(True).size(2, 2).text(mesa_nombre + "\n").size(1, 1).bold(False)
@@ -6615,7 +6645,7 @@ def imprimir_ticket_escpos(oid):
     except Exception:
         fecha_hora = datetime.now().strftime("%d/%m/%Y %H:%M")
 
-    e = ESCPOS().init()
+    e = ESCPOS().init(cfg)
 
     # Logo
     logo_ruta = cfg.get("logo_ticket") or cfg.get("logo") or ""
