@@ -268,11 +268,68 @@ def verify_token(token):
         return payload
     except Exception: return None
 
+# ─── Hash de contraseñas ──────────────────────────────────────────────────────
+# Formato (columna usuarios.password): «scrypt$N$r$p$sal$hash», sal (16 bytes) y hash
+# (32 bytes) en hex. Construcción:
+#     pimentada = HMAC-SHA256(clave = SECRET de la instalación, mensaje = contraseña UTF-8)
+#     hash      = scrypt(pimentada, sal, N, r, p, largo 32)
+# La pimienta (instance/secret.key) no está en la base: una copia de la base sola no
+# alcanza para probar contraseñas. N, r y p quedan guardados en cada hash, así que se
+# pueden subir más adelante sin invalidar los anteriores (el login rehashea).
+# Formato anterior (≤1.0.15): sha256(SECRET + contraseña) en hex, 64 caracteres; se
+# acepta y se reescribe en el formato nuevo al entrar (ver login()).
+_SCRYPT_N, _SCRYPT_R, _SCRYPT_P = 2 ** 14, 8, 1
+_SCRYPT_LARGO = 32
+_SCRYPT_MAXMEM = 64 * 1024 * 1024   # N=2^14, r=8 usa 16 MiB; tope para hashes con más costo
+
+def _pimentar(pw, secret=None):
+    return hmac.new((secret if secret is not None else SECRET).encode(), str(pw).encode("utf-8"), hashlib.sha256).digest()
+
 def hash_pw(pw):
-    return hashlib.sha256((SECRET + pw).encode()).hexdigest()
+    sal = secrets.token_bytes(16)
+    h = hashlib.scrypt(_pimentar(pw), salt=sal, n=_SCRYPT_N, r=_SCRYPT_R, p=_SCRYPT_P,
+                       maxmem=_SCRYPT_MAXMEM, dklen=_SCRYPT_LARGO)
+    return f"scrypt${_SCRYPT_N}${_SCRYPT_R}${_SCRYPT_P}${sal.hex()}${h.hex()}"
+
+def _es_hash_viejo(hsh):
+    return isinstance(hsh, str) and len(hsh) == 64 and all(c in "0123456789abcdef" for c in hsh)
+
+def _check_scrypt(pw, hsh):
+    try:
+        tipo, n, r, p, sal, h = hsh.split("$")
+        n, r, p, sal, h = int(n), int(r), int(p), bytes.fromhex(sal), bytes.fromhex(h)
+        if tipo != "scrypt" or n < 2 or n & (n - 1) or n > 2 ** 20 or not 1 <= r <= 32 or not 1 <= p <= 16 or not h:
+            return False
+        calc = hashlib.scrypt(_pimentar(pw), salt=sal, n=n, r=r, p=p, maxmem=_SCRYPT_MAXMEM, dklen=len(h))
+    except (ValueError, AttributeError, TypeError, MemoryError):
+        return False
+    return hmac.compare_digest(calc, h)
+
+def _check_viejo(pw, hsh, secret):
+    calc = hashlib.sha256((secret + str(pw)).encode()).hexdigest()
+    return hmac.compare_digest(calc.encode(), hsh.encode())
 
 def check_pw(pw, hsh):
-    return hash_pw(pw) == hsh
+    """True si pw corresponde al hash guardado (formato nuevo o sha256 de la instalación)."""
+    if not isinstance(hsh, str) or not isinstance(pw, str):
+        return False
+    if hsh.startswith("scrypt$"):
+        return _check_scrypt(pw, hsh)
+    if _es_hash_viejo(hsh):
+        return _check_viejo(pw, hsh, SECRET)
+    return False
+
+def hash_necesita_migrar(hsh):
+    """True si el hash no está en el formato y costo actuales (el login lo reescribe)."""
+    return not (isinstance(hsh, str) and hsh.startswith(f"scrypt${_SCRYPT_N}${_SCRYPT_R}${_SCRYPT_P}$"))
+
+_HASH_FICTICIO = None
+def _gastar_como_un_login():
+    """Un scrypt sobre un hash ficticio: un login fallido tarda lo mismo exista o no el usuario."""
+    global _HASH_FICTICIO
+    if _HASH_FICTICIO is None:
+        _HASH_FICTICIO = hash_pw(secrets.token_hex(16))
+    _check_scrypt("x", _HASH_FICTICIO)
 
 # Contraseñas que siembra init_db() y que figuran en el README (repo público).
 # Quien entre con una de ellas queda con usuarios.debe_cambiar_clave = 1 (se detecta
@@ -298,7 +355,7 @@ def _marcar_cambio_clave(uid, valor):
 _SECRET_LEGACY = "comedorbar_flask_2026"
 
 def check_pw_legacy(pw, hsh):
-    return hashlib.sha256((_SECRET_LEGACY + pw).encode()).hexdigest() == hsh
+    return _es_hash_viejo(hsh) and isinstance(pw, str) and _check_viejo(pw, hsh, _SECRET_LEGACY)
 
 def auth_required(f):
     @wraps(f)
@@ -1088,19 +1145,40 @@ def log_buscar():
 def login():
     data = request.json or {}
     password = data.get("password", "")
+    if not isinstance(password, str):
+        password = ""
     user = row_to_dict(qone("SELECT * FROM usuarios WHERE username=? AND activo=1 AND eliminado=0", (data.get("username",""),)))
+    # Todo login fallido hace un scrypt (el del usuario o uno ficticio): mismo tiempo de
+    # respuesta exista o no el usuario, y tenga el hash nuevo o el viejo.
     if not user:
+        _gastar_como_un_login()
         return jsonify({"error":"Usuario o contraseña incorrectos"}), 401
-    if not check_pw(password, user["password"]):
-        if not check_pw_legacy(password, user["password"]):
+    hsh = user["password"]
+    legacy = False
+    if not check_pw(password, hsh):
+        legacy = check_pw_legacy(password, hsh)
+        if not legacy:
+            if not str(hsh).startswith("scrypt$"):
+                _gastar_como_un_login()
             return jsonify({"error":"Usuario o contraseña incorrectos"}), 401
-        # Cuenta creada con el SECRET viejo hardcodeado: re-hashear con el
-        # SECRET actual (por instalación) y dejarla migrada silenciosamente.
+    if hash_necesita_migrar(hsh):
+        # Hash viejo (sha256 con el SECRET de la instalación o el SECRET legacy hardcodeado):
+        # se reescribe en el formato nuevo. Hash y registro en una misma transacción, y solo
+        # si nadie cambió la clave mientras tanto (WHERE password = el hash leído).
         nuevo_hash = hash_pw(password)
-        q("UPDATE usuarios SET password=? WHERE id=?", (nuevo_hash, user["id"]))
-        user["password"] = nuevo_hash
-        log_action("Migración de contraseña (SECRET legacy)", "", nombre=user["nombre"])
-        print(f"[auth] usuario '{user['username']}' (id={user['id']}) migrado de SECRET legacy a SECRET de instalación")
+        db = get_db()
+        try:
+            with db:
+                cur = db.execute("UPDATE usuarios SET password=? WHERE id=? AND password=?", (nuevo_hash, user["id"], hsh))
+                if cur.rowcount:
+                    db.execute("INSERT INTO activity_log (usuario_nombre,usuario_color,accion,detalle) VALUES (?,?,?,?)",
+                               (user["nombre"], user.get("color") or "", "Contraseña guardada en el formato nuevo",
+                                "venía del SECRET viejo hardcodeado" if legacy else ""))
+        except sqlite3.Error as e:
+            print(f"[auth] no se pudo migrar el hash de '{user['username']}': {e}")   # entra igual; se reintenta
+        else:
+            print(f"[auth] usuario '{user['username']}' (id={user['id']}): contraseña migrada a scrypt"
+                  + (" (desde SECRET legacy)" if legacy else ""))
     token = make_token(user)
     log_action("Inicio de sesión", "", nombre=user["nombre"])
     fabrica = password in _DEFAULT_PWS

@@ -50,6 +50,22 @@ Luego abrir http://localhost:3000
 > en el primer ingreso. Hasta que se cambien, el sistema solo muestra la pantalla
 > de cambio de contraseña.
 
+### Cómo se guardan las contraseñas
+Desde la versión 1.0.16 cada contraseña se guarda como `scrypt$N$r$p$sal$hash`
+(scrypt con N=16384, r=8, p=1 y una sal al azar por contraseña), después de pasarla por
+HMAC-SHA256 con la clave de la instalación (`instance\secret.key`). Sin ese archivo, las
+contraseñas de la base no sirven: no copiar `secret.key` entre instalaciones y no perderlo.
+
+Las contraseñas de versiones anteriores (formato viejo) se siguen aceptando: cada usuario
+queda pasado al formato nuevo la primera vez que entra, sin que tenga que hacer nada.
+
+> **Volver a una versión anterior (1.0.15 o menos)** desde la 1.0.16 o posterior: esas
+> versiones no entienden el formato nuevo. Toda cuenta que ya haya entrado con la versión
+> nueva no va a poder entrar con la vieja hasta restablecer su contraseña por consola,
+> una por una: en una consola abierta como administrador, en la carpeta del sistema,
+> `.venv\Scripts\python.exe app.py --restablecer-password` (con el código viejo ya puesto).
+> Las cuentas que nunca entraron con la versión nueva siguen funcionando igual.
+
 ## Estructura de carpetas
 ```
 comedorbar/
