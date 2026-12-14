@@ -1117,15 +1117,38 @@ def _api_sin_cache(resp):
         resp.headers["Cache-Control"] = "no-store"
     return resp
 
+# La carta es PÚBLICA (sin login, por QR): todo texto que viene de la base se escapa
+# (nombre del local, dirección, teléfono, categorías, productos, descripciones, formatos,
+# moneda) y las URLs/colores se aceptan solo si tienen la forma esperada.
+_RE_CARTA_IMG   = _re_red.compile(r"/img/[A-Za-z0-9_\-][A-Za-z0-9_.\-]*(/[A-Za-z0-9_\-][A-Za-z0-9_.\-]*)*")
+_RE_CARTA_COLOR = _re_red.compile(r"#[0-9A-Fa-f]{3,8}")
+
+def _carta_txt(v):
+    return _html.escape(str(v if v is not None else ""), quote=True)
+
+def _carta_img(v):
+    """Ruta de imagen propia (/img/...), sin «..» ni esquemas (javascript:, http:, //): o ''."""
+    v = str(v or "").strip()
+    return v if _RE_CARTA_IMG.fullmatch(v) and ".." not in v else ""
+
+def _carta_color(v, defecto="#6b7280"):
+    v = str(v or "").strip()
+    return v if _RE_CARTA_COLOR.fullmatch(v) else defecto
+
+def _carta_tel_href(v):
+    """Para el enlace tel:, solo dígitos y «+» (el texto visible se muestra escapado tal cual)."""
+    return "".join(ch for ch in str(v or "") if ch.isdigit() or ch == "+")
+
 @app.get("/carta")
 def carta_publica():
     """Carta digital pública — accesible por QR desde el celular, sin login."""
     cfg  = get_config_dict()
-    sym  = cfg.get("moneda", "$")
-    nombre  = cfg_nombre(cfg)
-    direccion = cfg.get("direccion", "")
+    e    = _carta_txt
+    sym  = e(cfg.get("moneda", "$"))
+    nombre  = e(cfg_nombre(cfg))
+    direccion = e(cfg.get("direccion", ""))
     telefono  = cfg.get("telefono", "")
-    logo    = cfg.get("logo", "")
+    logo    = _carta_img(cfg.get("logo", ""))
 
     cats = rows_to_list(q(
         "SELECT id,nombre,color FROM categorias WHERE activa=1 ORDER BY orden,nombre"
@@ -1148,40 +1171,43 @@ def carta_publica():
             v = float(p)
             return f"{sym}{v:,.0f}".replace(",", ".")
         except Exception:
-            return f"{sym}{p}"
+            return f"{sym}{e(p)}"
 
     def precio_html(p):
         if not p.get("formatos"):
             return f'<p class="p-price">{fmt_precio(p["precio"])}</p>'
-        return "".join(f'<p class="p-price">{x["nombre"]} · {fmt_precio(x["precio"])}</p>'
+        return "".join(f'<p class="p-price">{e(x["nombre"])} · {fmt_precio(x["precio"])}</p>'
                        for x in p["formatos"])
 
     logo_html = f'<img src="{logo}" alt="{nombre}" class="hdr-logo">' if logo else ""
     dir_html  = f'<span class="hdr-dir">📍 {direccion}</span>' if direccion else ""
-    tel_html  = f'<a href="tel:{telefono}" class="hdr-tel">📞 {telefono}</a>' if telefono else ""
+    tel_href  = _carta_tel_href(telefono)
+    tel_html  = ((f'<a href="tel:{tel_href}" class="hdr-tel">📞 {e(telefono)}</a>' if tel_href
+                  else f'<span class="hdr-tel">📞 {e(telefono)}</span>') if telefono else "")
 
     nav_items = "".join(
         f'<a class="cnav-pill" href="#cat-{c["id"]}">'
-        f'<span class="cnav-dot" style="background:{c["color"] or "#6b7280"}"></span>'
-        f'{c["nombre"]}</a>'
+        f'<span class="cnav-dot" style="background:{_carta_color(c["color"])}"></span>'
+        f'{e(c["nombre"])}</a>'
         for c in cats
     )
 
     sections = ""
     for cat in cats:
-        color = cat["color"] or "#6b7280"
+        color = _carta_color(cat["color"])
         items_html = ""
         for p in cat["productos"]:
-            desc   = f'<p class="p-desc">{p["descripcion"]}</p>' if p.get("descripcion") else ""
-            if p.get("imagen"):
-                img = f'<img src="{p["imagen"]}" class="p-img" alt="{p["nombre"]}" loading="lazy">'
+            desc   = f'<p class="p-desc">{e(p["descripcion"])}</p>' if p.get("descripcion") else ""
+            src    = _carta_img(p.get("imagen"))
+            if src:
+                img = f'<img src="{src}" class="p-img" alt="{e(p["nombre"])}" loading="lazy">'
             else:
                 img = f'<div class="p-img p-img-ph">🍽️</div>'
             items_html += f"""
               <div class="prod-card">
                 {img}
                 <div class="p-info">
-                  <p class="p-name">{p["nombre"]}</p>
+                  <p class="p-name">{e(p["nombre"])}</p>
                   {desc}
                   {precio_html(p)}
                 </div>
@@ -1190,7 +1216,7 @@ def carta_publica():
           <section id="cat-{cat["id"]}" class="cat-section">
             <div class="cat-header" style="border-color:{color}">
               <span class="cat-dot" style="background:{color}"></span>
-              <h2 class="cat-title">{cat["nombre"]}</h2>
+              <h2 class="cat-title">{e(cat["nombre"])}</h2>
             </div>
             <div class="prods-grid">{items_html}</div>
           </section>"""
@@ -1204,7 +1230,7 @@ def carta_publica():
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1.0">
 <meta name="theme-color" content="#111318">
-<title>{nombre or cfg.get("nombre_local","Comedor & Bar")} — Carta</title>
+<title>{nombre or e(cfg.get("nombre_local","Comedor & Bar"))} — Carta</title>
 <style>
 :root{{--bg:#111318;--bg2:#191c23;--bg3:#20242d;--border:#2a2f3d;
       --text:#e8eaf0;--text2:#8b90a4;--text3:#555c74;--amber:#f59e0b;
