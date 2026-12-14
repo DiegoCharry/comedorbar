@@ -219,11 +219,11 @@ Pages.mesas._render = function(mesas, reservas, delivery) {
       </div>
       <div class="mesas-grid" id="reservas-sin-mesa-grid">
         ${sinMesa.map(r => `
-          <div class="reserva-pending" onclick="Pages.mesas.asignarMesa(${r.id},'${r.nombre.replace(/'/g,"\\'")}')">
+          <div class="reserva-pending" onclick="Pages.mesas.asignarMesa(${r.id})">
             <span class="reserva-pending-badge">SIN MESA</span>
             <div class="reserva-pending-hora">${r.hora.slice(0,5)}</div>
-            <div class="reserva-pending-nombre">${r.nombre}</div>
-            <div class="reserva-pending-info">${r.pax} pax${r.notas ? ' · ' + r.notas : ''}</div>
+            <div class="reserva-pending-nombre">${UI.fmt.esc(r.nombre)}</div>
+            <div class="reserva-pending-info">${r.pax} pax${r.notas ? ' · ' + UI.fmt.esc(r.notas) : ''}</div>
           </div>`).join('')}
       </div>`;
   }
@@ -274,14 +274,16 @@ window.filterZona = function(el, zona) {
 };
 
 /* ── Asignar mesa a reserva sin mesa ───────────────────────── */
+// El nombre se toma de la reserva (no viaja en el onclick) y se escribe escapado.
 Pages.mesas.asignarMesa = function(reservaId, nombre) {
+  if (nombre === undefined) nombre = (Pages.mesas._reservas.find(r => r.id === reservaId) || {}).nombre || '';
   const mesas = Pages.mesas._mesas.filter(m => !m.orden_id);
   const opts  = mesas.map(m =>
     `<option value="${m.id}">Mesa ${m.numero} — ${m.zona} (${m.capacidad} pax)</option>`
   ).join('');
 
   UI.modal({
-    title: `Asignar mesa — ${nombre}`, size: 'modal-sm',
+    title: `Asignar mesa — ${UI.fmt.esc(nombre)}`, size: 'modal-sm',
     body: `<div class="form-group"><label>Mesa</label>
              <select class="form-control" id="asig-mesa">
                <option value="">Sin asignar</option>
