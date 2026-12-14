@@ -1120,16 +1120,22 @@ def _api_sin_cache(resp):
 # La carta es PÚBLICA (sin login, por QR): todo texto que viene de la base se escapa
 # (nombre del local, dirección, teléfono, categorías, productos, descripciones, formatos,
 # moneda) y las URLs/colores se aceptan solo si tienen la forma esperada.
-_RE_CARTA_IMG   = _re_red.compile(r"/img/[A-Za-z0-9_\-][A-Za-z0-9_.\-]*(/[A-Za-z0-9_\-][A-Za-z0-9_.\-]*)*")
+from urllib.parse import quote as _urlquote
 _RE_CARTA_COLOR = _re_red.compile(r"#[0-9A-Fa-f]{3,8}")
 
 def _carta_txt(v):
     return _html.escape(str(v if v is not None else ""), quote=True)
 
 def _carta_img(v):
-    """Ruta de imagen propia (/img/...), sin «..» ni esquemas (javascript:, http:, //): o ''."""
+    """Ruta de imagen propia (/img/...) lista para src, o '' si no lo es: sin esquemas
+    (javascript:, http:), sin «//», «..» ni «\\» y sin caracteres de control. El nombre del
+    archivo puede tener espacios, acentos o paréntesis (la importación de Excel acepta los
+    archivos que ya estén en img/productos): se codifica para URL (Flask lo decodifica)."""
     v = str(v or "").strip()
-    return v if _RE_CARTA_IMG.fullmatch(v) and ".." not in v else ""
+    if (not v.startswith("/img/") or "//" in v or "\\" in v
+            or ".." in v.split("/") or any(ord(ch) < 32 or ord(ch) == 127 for ch in v)):
+        return ""
+    return _urlquote(v, safe="/")
 
 def _carta_color(v, defecto="#6b7280"):
     v = str(v or "").strip()
