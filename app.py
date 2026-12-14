@@ -3552,7 +3552,7 @@ def delivery_imprimir_comanda(pid):
     def build(sector_items, label):
         e = ESCPOS().init()
         e.align(1)
-        e.bold(True).size(1,1).text(f"★  {label}  ★\n").bold(False)
+        e.bold(True).size(1,1).text(f"*  {label}  *\n").bold(False)
         e.bold(True).size(2,2).text(f"DELIVERY #{pid}\n").size(1,1).bold(False)
         e.text(f"Cliente: {pedido['nombre']}\n")
         e.text(f"Entrega: {pedido['hora_entrega']}\n")
@@ -6530,7 +6530,7 @@ def imprimir_comanda_escpos(oid):
     def build_comanda(sector_items, label):
         e = ESCPOS().init()
         e.align(1)
-        e.bold(True).size(1, 1).text(f"★  {label}  ★\n").bold(False)
+        e.bold(True).size(1, 1).text(f"*  {label}  *\n").bold(False)
         e.bold(True).size(2, 2).text(mesa_nombre + "\n").size(1, 1).bold(False)
         e.text(f"#{oid}   {hora}\n")
         # Nombre del cliente (interruptor por sector, apagado por defecto): sin nombre o
