@@ -323,6 +323,70 @@ def hash_necesita_migrar(hsh):
     """True si el hash no está en el formato y costo actuales (el login lo reescribe)."""
     return not (isinstance(hsh, str) and hsh.startswith(f"scrypt${_SCRYPT_N}${_SCRYPT_R}${_SCRYPT_P}$"))
 
+# ─── Marca de la secret.key ───────────────────────────────────────────────────
+# config.verificacion_key = HMAC-SHA256(SECRET, cadena fija). No revela la key; sirve para
+# saber si la base y la key de esta instalación son «pareja». Si se restaura o importa una
+# base con otra secret.key, nadie puede entrar (las contraseñas dependen de la key): en vez
+# de un «contraseña incorrecta» sin explicación, se avisa en el login.
+# Se graba en el PRIMER LOGIN CORRECTO si no existe; si existe, NUNCA se reescribe sola
+# (solo --restablecer-password, con confirmación). El nombre lleva «key»: GET /api/config no
+# devuelve su valor y PUT /api/config la rechaza (ver _clave_sensible).
+_CLAVE_MARCA = "verificacion_key"
+_MSG_KEY_DISTINTA = ("Esta instalación no reconoce las contraseñas guardadas (cambió la clave de seguridad). "
+                     "Pedí ayuda a quien administra el sistema: se puede resolver desde la consola del servidor.")
+
+def _marca_actual():
+    return hmac.new(SECRET.encode(), b"comedorbar/verificacion-key/v1", hashlib.sha256).hexdigest()
+
+def _estado_key(db=None):
+    """'sin_marca', 'ok' o 'distinta'. db: conexión propia (al arrancar, fuera de un pedido)."""
+    try:
+        if db is not None:
+            r = db.execute("SELECT valor FROM config WHERE clave=?", (_CLAVE_MARCA,)).fetchone()
+        else:
+            r = qone("SELECT valor FROM config WHERE clave=?", (_CLAVE_MARCA,))
+    except sqlite3.Error:
+        return "sin_marca"
+    if not r or not r[0]:
+        return "sin_marca"
+    return "ok" if hmac.compare_digest(str(r[0]).encode(), _marca_actual().encode()) else "distinta"
+
+def _grabar_marca_si_falta():
+    """Solo si no existe (INSERT OR IGNORE / UPDATE de un valor vacío): nunca pisa una marca."""
+    db = get_db()
+    with db:
+        db.execute("INSERT OR IGNORE INTO config (clave,valor) VALUES (?,?)", (_CLAVE_MARCA, _marca_actual()))
+        db.execute("UPDATE config SET valor=? WHERE clave=? AND (valor IS NULL OR valor='')", (_marca_actual(), _CLAVE_MARCA))
+
+def _avisar_key_al_arrancar():
+    """Consola + registro si la base trae la marca de otra key (sin mostrar marca ni key)."""
+    try:
+        con = sqlite3.connect(DB_PATH)
+        try:
+            estado = _estado_key(con)
+        finally:
+            con.close()
+    except Exception:
+        return None
+    if estado == "distinta":
+        print("\n  ATENCIÓN: la base de datos es de una instalación con OTRA clave de seguridad\n"
+              "  (instance\\secret.key). Las contraseñas guardadas no van a funcionar. Para\n"
+              "  resolverlo, en una consola abierta como administrador, en la carpeta del sistema:\n"
+              "      .venv\\Scripts\\python.exe app.py --restablecer-password\n")
+        try:
+            with app.app_context():
+                log_action("Al arrancar: la base es de otra clave de seguridad (secret.key)",
+                           "las contraseñas guardadas no funcionan; se resuelve con --restablecer-password",
+                           nombre="PC del servidor", color="#607d8b")
+        except Exception:
+            pass
+    return estado
+
+@app.get("/api/estado-key")
+def estado_key_publico():
+    # Público (lo usa la pantalla de login): SOLO un booleano, nada más.
+    return jsonify({"key_distinta": _estado_key() == "distinta"})
+
 _HASH_FICTICIO = None
 def _gastar_como_un_login():
     """Un scrypt sobre un hash ficticio: un login fallido tarda lo mismo exista o no el usuario."""
@@ -1179,6 +1243,13 @@ def login():
         else:
             print(f"[auth] usuario '{user['username']}' (id={user['id']}): contraseña migrada a scrypt"
                   + (" (desde SECRET legacy)" if legacy else ""))
+    estado_key = _estado_key()
+    if estado_key == "sin_marca":
+        _grabar_marca_si_falta()
+    elif estado_key == "distinta":
+        log_action("Entró con la base de otra clave de seguridad (secret.key)",
+                   "las demás contraseñas guardadas no funcionan; se resuelve con --restablecer-password",
+                   nombre=user["nombre"])
     token = make_token(user)
     log_action("Inicio de sesión", "", nombre=user["nombre"])
     fabrica = password in _DEFAULT_PWS
@@ -1189,7 +1260,8 @@ def login():
     resp  = jsonify({"ok":True, "token":token,
                      "user":{"id":user["id"],"username":user["username"],"nombre":user["nombre"],"rol":user["rol"],"color":user.get("color") or "#e67e22"},
                      "must_change_password": debe,
-                     "motivo_cambio_clave": ("fabrica" if fabrica else "temporal") if debe else None})
+                     "motivo_cambio_clave": ("fabrica" if fabrica else "temporal") if debe else None,
+                     "key_distinta": estado_key == "distinta" and user["rol"] in ("admin", "owner")})
     resp.set_cookie("token", token, max_age=43200, httponly=True)
     return resp
 
@@ -5530,6 +5602,7 @@ def get_config():
     rows = q("SELECT clave,valor FROM config")
     cfg = {r["clave"]: r["valor"] for r in rows}
     cfg["medios_pago"] = ",".join(medios_activos())     # siempre presente y normalizado
+    cfg.pop(_CLAVE_MARCA, None)     # interna: ni el valor ni si existe
     sensibles = {k: bool(v) for k, v in cfg.items() if _clave_sensible(k)}
     cfg = {k: v for k, v in cfg.items() if k not in sensibles}
     if g.user.get("rol") in ("admin", "owner"):
@@ -7063,7 +7136,14 @@ def _cli_restablecer_password(entrada=None, clave=None, salida=print):
             _descartar_secret_nuevo()
             return 1
     init_db()
+    adoptada = False
     with app.app_context():
+        key_distinta = _estado_key() == "distinta"
+        if key_distinta:
+            salida("")
+            salida("  ATENCIÓN: esta base es de una instalación con OTRA clave de seguridad")
+            salida("  (instance\\secret.key). Por eso nadie puede entrar con su contraseña.")
+            salida("  Después de restablecer, se puede ADOPTAR la clave de esta instalación.")
         usuarios = rows_to_list(q("SELECT id,username,nombre,rol,activo FROM usuarios WHERE eliminado=0 ORDER BY id"))
         roles = {"admin": "Administrador", "caja": "Cajero", "mesero": "Mesero", "owner": "Owner"}
         salida("")
@@ -7115,10 +7195,27 @@ def _cli_restablecer_password(entrada=None, clave=None, salida=print):
                    f"de {elegido['username']} ({elegido['nombre']})" + (" y lo reactivó" if reactivar else "")
                    + "; sus sesiones abiertas se cerraron; al entrar tiene que elegir una nueva",
                    nombre="PC del servidor", color="#607d8b")
+        if key_distinta:
+            salida("")
+            salida("  La base sigue marcada con la otra clave de seguridad. Si la adoptás, el aviso")
+            salida("  de la pantalla de inicio desaparece. IMPORTANTE: las DEMÁS cuentas van a seguir")
+            salida("  sin poder entrar hasta que restablezcas su contraseña una por una (con esta misma")
+            salida("  opción). Si todavía podés recuperar la secret.key original, no la adoptes:")
+            salida("  volvé a poner ese archivo en instance\\ y todo vuelve a funcionar.")
+            if si("  ¿Adoptar la clave de seguridad de esta instalación?"):
+                q("UPDATE config SET valor=? WHERE clave=?", (_marca_actual(), _CLAVE_MARCA))
+                log_action("Adoptó la clave de seguridad de esta instalación (desde la PC del servidor)",
+                           "las cuentas sin restablecer siguen sin poder entrar",
+                           nombre="PC del servidor", color="#607d8b")
+                adoptada = True
+                salida("  Clave de seguridad adoptada.")
+            else:
+                salida("  No se adoptó: el aviso sigue en la pantalla de inicio.")
     salida("")
     salida(f"  Listo: {elegido['username']} ya puede entrar con la contraseña nueva (al entrar"
            " va a tener que elegir otra, solo suya)."
-           + (" Quedó activo." if reactivar else ""))
+           + (" Quedó activo." if reactivar else "")
+           + (" La clave de seguridad quedó adoptada." if adoptada else ""))
     return 0
 
 # ─── Arrancar ─────────────────────────────────────────────────────────────────
@@ -7133,6 +7230,21 @@ if __name__ == "__main__":
     # Modo consola, sin servidor y solo como administrador (ver _cli_restablecer_password)
     if sys.argv[1:] == ["--restablecer-password"]:
         sys.exit(_cli_restablecer_password())
+    # Solo informa (lo usa importar_datos.ps1): 0 = la base y la key coinciden o la base no
+    # tiene marca todavía, 3 = la base es de otra key. No escribe nada.
+    if sys.argv[1:] == ["--verificar-key"]:
+        try:
+            _c = sqlite3.connect(DB_PATH); _e = _estado_key(_c); _c.close()
+        except Exception:
+            _e = "sin_marca"
+        print({"ok": "  Clave de seguridad: coincide con la base.",
+               "sin_marca": "  Clave de seguridad: la base todavía no tiene marca (se graba al primer inicio de sesión).",
+               "distinta": "  ATENCIÓN: la base es de una instalación con OTRA clave de seguridad (secret.key).\n"
+                           "  Las contraseñas guardadas no van a funcionar. Si tenés la secret.key de la PC\n"
+                           "  de origen, copiala a instance\\ con el sistema cerrado; si no, restablecé\n"
+                           "  las contraseñas con:  .venv\\Scripts\\python.exe app.py --restablecer-password"}[_e])
+        _descartar_secret_nuevo()
+        sys.exit(3 if _e == "distinta" else 0)
 
     port = int(os.environ.get("CB_PORT", 3000))
 
@@ -7147,6 +7259,7 @@ if __name__ == "__main__":
         sys.exit(2)
 
     init_db()
+    _avisar_key_al_arrancar()         # base de otra secret.key: aviso en consola y registro
     auto_cierre_al_iniciar()          # turno de una jornada ya terminada: cierre automatico
     # Respaldo de arranque en su hilo (no demora el inicio); solo si el último
     # respaldo exitoso tiene más de 1 hora. Ver _respaldo_inicio().

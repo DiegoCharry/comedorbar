@@ -129,6 +129,13 @@ if ($LASTEXITCODE -ne 0) {
     pause; exit 1
 }
 
+# ── Clave de seguridad (secret.key) ──────────────────────────
+# El ZIP no trae secret.key (a propósito). Si la base importada es de otra instalación,
+# sus contraseñas no funcionan aquí: se avisa, y la marca de la base NO se toca.
+Write-Host ">>> Verificando la clave de seguridad..." -ForegroundColor Cyan
+& "$dir\.venv\Scripts\python.exe" "$dir\app.py" --verificar-key
+$keyDistinta = ($LASTEXITCODE -eq 3)
+
 # ── Limpieza ─────────────────────────────────────────────────
 Remove-Item $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
 
@@ -138,6 +145,12 @@ Write-Host "============================================" -ForegroundColor Green
 Write-Host "   Importacion completada!" -ForegroundColor Green
 Write-Host "============================================" -ForegroundColor Green
 Write-Host ""
+if ($keyDistinta) {
+    Write-Host "  ATENCION: los datos son de otra instalacion (otra clave de seguridad)." -ForegroundColor Yellow
+    Write-Host "  Las claves de usuario no van a funcionar hasta copiar la secret.key de origen" -ForegroundColor Yellow
+    Write-Host "  o restablecerlas con --restablecer-password (ver arriba)." -ForegroundColor Yellow
+    Write-Host ""
+}
 Write-Host "  Backup de seguridad de la DB anterior:" -ForegroundColor White
 Write-Host "  $bkDb" -ForegroundColor Gray
 Write-Host ""

@@ -147,10 +147,41 @@ const App = (() => {
     }
   }
 
+  /* ── Clave de seguridad distinta (secret.key) ───── */
+  const _TXT_KEY = 'Esta instalación no reconoce las contraseñas guardadas (cambió la clave de seguridad). '
+                 + 'Pedí ayuda a quien administra el sistema: se puede resolver desde la consola del servidor.';
+  const _ESTILO_AVISO_KEY = 'background:rgba(239,68,68,.12);color:var(--red);font-size:13px;font-weight:600;'
+                          + 'border:1px solid var(--red);line-height:1.45';
+  async function _keyDistinta() {
+    try {
+      const r = await fetch('/api/estado-key', { cache: 'no-store' });
+      return r.ok && (await r.json()).key_distinta === true;
+    } catch { return false; }
+  }
+  async function _pintarAvisoKeyLogin() {
+    const el = document.getElementById('login-aviso-key');
+    if (!el) return;
+    const mostrar = await _keyDistinta();
+    el.textContent = mostrar ? '⚠ ' + _TXT_KEY : '';
+    el.style.cssText = mostrar ? _ESTILO_AVISO_KEY + ';display:block;padding:10px 12px;border-radius:8px;margin-bottom:14px' : 'display:none';
+  }
+  /* Adentro, solo admin/owner: el mismo aviso, con lo que tienen que hacer. */
+  async function _pintarAvisoKeyApp() {
+    const el = document.getElementById('aviso-key');
+    if (!el) return;
+    const mostrar = _user && ['admin', 'owner'].includes(_user.rol) && await _keyDistinta();
+    el.textContent = mostrar
+      ? '⚠ La base de datos es de otra clave de seguridad (secret.key): las contraseñas guardadas no funcionan. '
+        + 'Restablecé las cuentas desde la consola del servidor (app.py --restablecer-password), que también ofrece adoptar la clave actual.'
+      : '';
+    el.style.cssText = mostrar ? _ESTILO_AVISO_KEY + ';display:block;padding:8px 24px;border-width:0 0 1px 0' : 'display:none';
+  }
+
   /* ── Login / App ───────────────────────────────── */
   function showLogin() {
     document.getElementById('login-screen').style.display = 'flex';
     document.getElementById('app').style.display = 'none';
+    _pintarAvisoKeyLogin();
   }
 
   function showApp() {
@@ -190,6 +221,7 @@ const App = (() => {
       el.addEventListener('click', () => navigate(el.dataset.page));
     });
 
+    _pintarAvisoKeyApp();
     UI.startClock();
     navigate('mesas');
     startPoll();
