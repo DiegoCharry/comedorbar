@@ -63,6 +63,8 @@ Pages.reporte._load = async function() {
     const anuladasRep = anuladasTxt(rep.fichas_anuladas);
     const mesasAnTxt = ma => ma && ma.cantidad ? `Mesas anuladas: ${ma.cantidad} (${UI.money(ma.total, sym)})` : '';
     const mesasAnRep = mesasAnTxt(rep.mesas_anuladas);
+    const parcAnTxt = pa => pa && pa.cantidad ? `Parciales anulados: ${pa.cantidad} (${UI.money(pa.total, sym)})` : '';
+    const parcAnRep = parcAnTxt(rep.parciales_anulados);
     const delivCanTxt = dc => dc && dc.cantidad ? `Deliveries cancelados: ${dc.cantidad} (${UI.money(dc.total, sym)})` : '';
     const delivCanRep = delivCanTxt(rep.deliveries_cancelados);
     const dvList        = delivery || [];
@@ -86,6 +88,7 @@ Pages.reporte._load = async function() {
              ${cierre.veces_reabierto ? `<div class="stat-sub" style="color:var(--amber)">Reabierto ${cierre.veces_reabierto} ${cierre.veces_reabierto === 1 ? 'vez' : 'veces'}</div>` : ''}
              ${anuladasRep ? `<div class="stat-sub" style="color:var(--amber)" id="rep-anuladas-cierre">${anuladasRep}</div>` : ''}
              ${mesasAnRep ? `<div class="stat-sub" style="color:var(--amber)" id="rep-mesas-anuladas">${mesasAnRep}</div>` : ''}
+             ${parcAnRep ? `<div class="stat-sub" style="color:var(--amber)" id="rep-parciales-anulados">${parcAnRep}</div>` : ''}
              ${delivCanRep ? `<div class="stat-sub" style="color:var(--amber)" id="rep-deliv-cancelados">${delivCanRep}</div>` : ''}
            </div>`
         : `<div class="stat-card" style="border-left:3px solid var(--amber)">
@@ -93,6 +96,7 @@ Pages.reporte._load = async function() {
              <div class="stat-value" style="color:var(--amber);font-size:15px">Sin cierre</div>
              ${anuladasRep ? `<div class="stat-sub" style="color:var(--amber)">${anuladasRep}</div>` : ''}
              ${mesasAnRep ? `<div class="stat-sub" style="color:var(--amber)">${mesasAnRep}</div>` : ''}
+             ${parcAnRep ? `<div class="stat-sub" style="color:var(--amber)" id="rep-parciales-anulados">${parcAnRep}</div>` : ''}
              ${delivCanRep ? `<div class="stat-sub" style="color:var(--amber)">${delivCanRep}</div>` : ''}
            </div>`;
     }
@@ -227,6 +231,7 @@ Pages.reporte._load = async function() {
               ${!reab && c.veces_reabierto ? `<div style="font-size:9px;color:var(--amber);margin-top:2px">Reabierto ${c.veces_reabierto} ${c.veces_reabierto === 1 ? 'vez' : 'veces'}</div>` : ''}
               ${c.modificado_despues_cierre ? `<div style="font-size:9px;color:var(--amber);margin-top:2px" title="Se usó 'Editar pago' en una venta de esta jornada después de este cierre (ver el log)">Modificado después del cierre</div>` : ''}
               ${mesasAnTxt(c.mesas_anuladas) ? `<div class="hist-mesas-anuladas" style="font-size:9px;color:var(--amber);margin-top:2px" title="Mesas abiertas anuladas con motivo en esta jornada (no suman; detalle en el log)">${mesasAnTxt(c.mesas_anuladas)}</div>` : ''}
+              ${parcAnTxt(c.parciales_anulados) ? `<div class="hist-parciales-anulados" style="font-size:9px;color:var(--amber);margin-top:2px" title="Cobros parciales anulados en esta jornada (no suman; detalle en el log)">${parcAnTxt(c.parciales_anulados)}</div>` : ''}
               ${delivCanTxt(c.deliveries_cancelados) ? `<div class="hist-deliv-cancelados" style="font-size:9px;color:var(--amber);margin-top:2px" title="Deliveries cancelados con motivo en esta jornada (no suman; detalle en el log)">${delivCanTxt(c.deliveries_cancelados)}</div>` : ''}
               ${anuladasTxt(c.fichas_anuladas) ? `<div class="hist-anuladas" style="font-size:9px;color:var(--amber);margin-top:2px" title="Fichas de barra anuladas en esta jornada (no suman; motivo en Caja y en el log)">${anuladasTxt(c.fichas_anuladas)}</div>` : ''}</td>
           </tr>`;
@@ -579,6 +584,7 @@ Pages.reporte._detalleCierre = function(i) {
         ${c.observaciones ? fila('Observaciones', esc(c.observaciones)) : ''}
         ${c.aviso ? fila('Aviso', esc(c.aviso)) : ''}
         ${c.mesas_anuladas && c.mesas_anuladas.cantidad ? fila('Mesas anuladas (jornada)', `${c.mesas_anuladas.cantidad} (${UI.money(c.mesas_anuladas.total, sym)})`) : ''}
+        ${c.parciales_anulados && c.parciales_anulados.cantidad ? fila('Parciales anulados (jornada)', `${c.parciales_anulados.cantidad} (${UI.money(c.parciales_anulados.total, sym)})`) : ''}
         ${c.deliveries_cancelados && c.deliveries_cancelados.cantidad ? fila('Deliveries cancelados (jornada)', `${c.deliveries_cancelados.cantidad} (${UI.money(c.deliveries_cancelados.total, sym)})`) : ''}
         ${c.fichas_anuladas && c.fichas_anuladas.cantidad ? fila('Fichas anuladas (jornada)', `${c.fichas_anuladas.cantidad} (${UI.money(c.fichas_anuladas.total, sym)})`) : ''}
       </table>

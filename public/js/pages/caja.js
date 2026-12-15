@@ -133,9 +133,12 @@ Pages.caja = async function() {
                         const badge = fp2
                           ? `<span class="badge badge-green">${d.forma_pago}</span> <span style="color:var(--text3);font-size:11px">+</span> <span class="badge badge-green">${d.forma_pago2}</span>`
                           : `<span class="badge badge-green">${d.forma_pago || '—'}</span>`;
+                        const anular = d.parcial_de && Pages.caja._puedeAnularParcial()
+                          ? ` <button class="btn btn-ghost btn-sm caja-anular-parcial" data-parcial="${d.id}" title="Anular este cobro parcial: los productos vuelven a la mesa"
+                                onclick="event.stopPropagation(); Pages.caja._anularParcial(${d.id})">Anular</button>` : '';
                         return `<tr style="cursor:pointer" title="Clic para editar pago"
                                      onclick="Pages.caja._editPago(${d.id},'${sym}')">
-                          <td>${UI.fmt.esc(d.mesa)}</td>
+                          <td>${UI.fmt.esc(d.mesa)}${anular}</td>
                           <td class="text-muted">${UI.fmtTime(d.cerrada_at)}</td>
                           <td>${badge}</td>
                           <td class="font-mono" style="color:var(--amber);font-weight:700;text-align:right">${UI.money(d.total, sym)}</td>
@@ -144,6 +147,9 @@ Pages.caja = async function() {
                 </tbody>
               </table>
             </div>
+            ${res.parciales_anulados && res.parciales_anulados.cantidad ? `<div class="caja-parciales-anulados" id="caja-parciales-anulados"
+                 style="padding:8px 14px 12px;font-size:12px;color:var(--amber)" title="Cobros parciales anulados: no suman (detalle en el log)">
+                 Parciales anulados: ${res.parciales_anulados.cantidad} (${UI.money(res.parciales_anulados.total, sym)}) — no suman</div>` : ''}
           </div>
 
           <!-- Delivery -->
@@ -704,4 +710,40 @@ Pages.caja._confirmarDiferencia = function(r, conteoId) {
     footer: `<button class="btn btn-ghost" onclick="UI.closeModal(this)">Volver a contar</button>
              <button class="btn ${falt ? 'btn-danger' : 'btn-primary'}" onclick="${enviar}">${conteoId ? 'Guardar conteo' : 'Cerrar'} con ${falt ? 'faltante' : 'sobrante'} de ${monto}</button>`
   });
+};
+
+/* ── Anular un cobro parcial (los productos vuelven a la mesa, que sigue abierta) ── */
+Pages.caja._puedeAnularParcial = () => ['caja', 'admin', 'owner'].includes((App.user() || {}).rol);
+
+Pages.caja._anularParcial = function(id) {
+  const sym = App.config().moneda || '$';
+  const d = (Pages.caja._detalle || []).find(x => x.id === id) || {};
+  const ov = UI.modal({
+    title: 'Anular cobro parcial', size: 'modal-sm',
+    body: `<p style="color:var(--text2);margin-bottom:10px;line-height:1.5"><b>${UI.fmt.esc(d.mesa || '')}</b> — ${UI.money(d.total, sym)} (${UI.fmt.esc(UI.medioNombre(d.forma_pago || ''))}).</p>
+           <p class="anp-aviso" style="color:var(--text2);margin-bottom:10px;line-height:1.5">Los productos de este parcial <b>vuelven a la mesa</b>, que sigue abierta,
+             y el cobro deja de contar en la caja (queda en «Parciales anulados» con el motivo).
+             Si la mesa ya se cobró completa, no se puede anular.</p>
+           <div class="form-group" style="margin-bottom:0"><label>Motivo *</label><input class="form-control" id="anp-motivo" maxlength="300"
+             placeholder="Ej.: se cobró a la persona equivocada"></div>`,
+    footer: `<button class="btn btn-ghost" data-anp="volver">Volver</button>
+             <button class="btn btn-danger" data-anp="anular">Anular parcial</button>`
+  });
+  ov.querySelector('[data-anp="volver"]').onclick = () => UI.closeModal(ov);
+  ov.querySelector('[data-anp="anular"]').onclick = async e => {
+    const motivo = String(ov.querySelector('#anp-motivo').value || '').trim();
+    if (!motivo) return UI.toast('Indicá el motivo', 'warn');
+    const btn = e.currentTarget; btn.disabled = true;
+    try {
+      const r = await API.post(`/api/ordenes/${id}/anular-parcial`, { motivo });
+      UI.closeModal(ov);
+      UI.toast(`${r.etiqueta} anulado: los productos volvieron a la mesa`, 'success', 3500);
+      Pages.caja();
+    } catch (err) {
+      btn.disabled = false;
+      UI.toast(err.message, 'error', 5000);
+      if (err.status === 409) Pages.caja();      // ya anulado / saldo cobrado: refrescar la lista
+    }
+  };
+  setTimeout(() => ov.querySelector('#anp-motivo')?.focus(), 100);
 };

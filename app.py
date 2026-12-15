@@ -2527,6 +2527,7 @@ def _etiquetar_mesas(filas):
         pd, ref, pk = r.pop("_pd", None), r.pop("_ref", None), r.pop("_pk", None)
         if pd is not None:
             r["mesa"] = f"{r['mesa']} · " + _etiqueta_parcial(pk, ref or "")
+        r["parcial_de"] = pd
         out.append(r)
     return out
 
@@ -2618,6 +2619,75 @@ def cobrar_parcial(oid):
         resto = db.execute("SELECT subtotal FROM ordenes WHERE id=?", (oid,)).fetchone()[0]
         return jsonify({"ok": True, "orden_id": hija, "parcial_de": oid, "parcial_k": k, "etiqueta": etq,
                         "subtotal": subtotal, "descuento": desc, "total": total, "resto": resto})
+    return _en_tx(hacer)
+
+_MSG_PARCIAL_SALDO_COBRADO = ("La mesa ya se cobró completa (el saldo está cobrado): este parcial ya no se puede anular. "
+                              "Si hay que corregir el medio de pago, usá Editar pago")
+_MSG_PARCIAL_MESA_CANCELADA = "La mesa de este parcial se canceló o se anuló: el parcial ya no se puede anular"
+_MSG_PARCIAL_YA_ANULADO = "Este parcial ya está anulado"
+
+@app.post("/api/ordenes/<int:hid>/anular-parcial")
+@auth_required
+def anular_parcial(hid):
+    """Anula un cobro parcial (D8). Mismos roles que anular una mesa, motivo obligatorio,
+    con la caja abierta y la jornada del parcial sin cerrar. Solo si la mesa original
+    sigue abierta: los items vuelven a ella (fusionando con las lineas iguales: mismo
+    producto, formato, nota, precio y envio a cocina) y el parcial queda cancelado con
+    anulada_at/anulada_por/anulada_motivo; su numero k no se reutiliza. Con el saldo ya
+    cobrado o la mesa cancelada: bloqueado. Todo en una transaccion."""
+    if g.user["rol"] not in ("caja", "admin", "owner"):
+        return jsonify({"error": "Sin permiso"}), 403
+    motivo = " ".join(_sin_control((_json_obj().get("motivo") or "")).split())[:300]
+    if not motivo:
+        return jsonify({"error": "Indicá el motivo de la anulación"}), 400
+    sym, corte = get_config_dict().get("moneda", "$"), _jornada_corte()
+    def hacer(db):
+        h = db.execute("SELECT * FROM ordenes WHERE id=?", (hid,)).fetchone()
+        if not h:
+            raise _Rechazo("Orden no encontrada", 404)
+        if h["parcial_de"] is None:
+            raise _Rechazo("Esta orden no es un cobro parcial", 400)
+        if h["anulada_at"] or h["estado"] != "pagada":
+            raise _Rechazo(_MSG_PARCIAL_YA_ANULADO, 409)
+        ahora = _ahora()
+        if _cierre_bloquea_en(db, ahora, corte):
+            raise _Rechazo("Caja cerrada: reabrila para anular", 403)
+        jp = jornada_de(h["cerrada_at"], corte).isoformat() if h["cerrada_at"] else None
+        if jp and jp != jornada_de(ahora, corte).isoformat() and db.execute(
+                "SELECT 1 FROM cierres_caja WHERE fecha=? AND reabierta=0 LIMIT 1", (jp,)).fetchone():
+            raise _Rechazo(f"El parcial es de la jornada {jp[8:10]}/{jp[5:7]}, que ya está cerrada: no se puede anular", 409)
+        o = db.execute("SELECT * FROM ordenes WHERE id=?", (h["parcial_de"],)).fetchone()
+        if not o or o["estado"] == "cancelada":
+            raise _Rechazo(_MSG_PARCIAL_MESA_CANCELADA, 409)
+        if o["estado"] != "abierta":
+            raise _Rechazo(_MSG_PARCIAL_SALDO_COBRADO, 409)
+        k, orig = _parcial_k_en(db, hid)
+        etq = _etiqueta_parcial(k, h["referencia"] or "")
+        filas = db.execute("SELECT * FROM orden_items WHERE orden_id=? ORDER BY created_at, id", (hid,)).fetchall()
+        det = ", ".join(f"{f['cantidad']}x {f['nombre_snapshot']}" for f in filas if f["cantidad"] > 0) or "sin productos"
+        for f in filas:
+            igual = db.execute(
+                "SELECT id FROM orden_items WHERE orden_id=? AND cantidad>0 AND producto_id IS ? AND presentacion_id IS ? "
+                "AND COALESCE(notas,'')=? AND ROUND(precio_snapshot,2)=ROUND(?,2) AND enviado_cocina=? ORDER BY created_at, id LIMIT 1",
+                (orig, f["producto_id"], f["presentacion_id"], f["notas"] or "", f["precio_snapshot"], f["enviado_cocina"])).fetchone()
+            if igual:
+                db.execute("UPDATE orden_items SET cantidad=cantidad+? WHERE id=?", (f["cantidad"], igual["id"]))
+                db.execute("DELETE FROM orden_items WHERE id=?", (f["id"],))
+            else:
+                db.execute("UPDATE orden_items SET orden_id=? WHERE id=?", (orig, f["id"]))
+        _recalc_en(db, orig)
+        _sin_preticket_en(db, orig)
+        # El parcial conserva su total (lo que se habia cobrado) para «Parciales anulados»
+        db.execute("UPDATE ordenes SET estado='cancelada', anulada_at=?, anulada_por=?, anulada_motivo=? WHERE id=?",
+                   (_ts(ahora), g.user.get("nombre", "") or "", motivo, hid))
+        mesa = db.execute("SELECT nombre FROM mesas WHERE id=?", (o["mesa_id"],)).fetchone()
+        nom = mesa["nombre"] if mesa else "Mesa"
+        medio = _MEDIO_NOMBRE.get(str(h["forma_pago"] or "").lower(), h["forma_pago"] or "")
+        _log_en(db, "Anuló parcial",
+                f"{nom} · {etq} — {det} — {_fmt_plata(h['total'] or 0, sym)} ({medio}) — los productos vuelven a la mesa "
+                f"(orden #{orig}) — orden #{hid} — motivo: {motivo}")
+        return jsonify({"ok": True, "orden_id": orig, "mesa_id": o["mesa_id"], "etiqueta": etq,
+                        "resto": db.execute("SELECT subtotal FROM ordenes WHERE id=?", (orig,)).fetchone()[0]})
     return _en_tx(hacer)
 
 @app.put("/api/ordenes/<int:oid>/pago")
@@ -4279,12 +4349,22 @@ def _mesas_anuladas(w):
     """{cantidad, total} de las mesas anuladas con motivo en la ventana w (no suman).
     Las mesas VACIAS (sin consumo) no cuentan: no hubo venta que anular."""
     n, tot = qone(f"SELECT COUNT(*), COALESCE(SUM(total),0) FROM ordenes o WHERE estado='cancelada' "
-                  f"AND anulada_motivo IS NOT NULL AND {_sql_en('cerrada_at', w)} "
+                  f"AND anulada_motivo IS NOT NULL AND parcial_de IS NULL AND {_sql_en('cerrada_at', w)} "
                   f"AND EXISTS (SELECT 1 FROM orden_items it WHERE it.orden_id=o.id AND it.cantidad>0)", _sql_args(w))
     return {"cantidad": int(n or 0), "total": float(tot or 0)}
 
 def _txt_mesas_anuladas(ma):
     return f"Mesas anuladas: {ma['cantidad']} ({_fmt_plata(ma['total'])})" if ma["cantidad"] else ""
+
+def _parciales_anulados(w):
+    """{cantidad, total} de los cobros parciales anulados (D9) cuyo cobro cae en la ventana
+    w: no suman en ventas; se informan aparte de «Mesas anuladas»."""
+    n, tot = qone(f"SELECT COUNT(*), COALESCE(SUM(total),0) FROM ordenes WHERE parcial_de IS NOT NULL "
+                  f"AND estado='cancelada' AND anulada_at IS NOT NULL AND {_sql_en('cerrada_at', w)}", _sql_args(w))
+    return {"cantidad": int(n or 0), "total": float(tot or 0)}
+
+def _txt_parciales_anulados(pa):
+    return f"Parciales anulados: {pa['cantidad']} ({_fmt_plata(pa['total'])})" if pa["cantidad"] else ""
 
 def _deliveries_cancelados(w):
     """{cantidad, total} de los deliveries cancelados con motivo en la ventana w (por
@@ -4644,6 +4724,7 @@ def resumen():
                     "total_bar": total_bar, "bar_por_medio": bar_medio,
                     "total_gastos": tg, "diferencia": tv - tg,
                     "detalle": rows_to_list(detalle),
+                    "parciales_anulados": _parciales_anulados(w),
                     "detalle_delivery": rows_to_list(detalle_del),
                     "cierre": cierre})
 
@@ -5036,6 +5117,7 @@ def get_cierres_historial():
             _sql_args(wj) + (c["created_at"],)))
         c["fichas_anuladas"] = _fichas_anuladas(wj)          # de la jornada (no suman)
         c["mesas_anuladas"]  = _mesas_anuladas(wj)
+        c["parciales_anulados"] = _parciales_anulados(wj)
         c["deliveries_cancelados"] = _deliveries_cancelados(wj)
     return jsonify(cierres)
 
@@ -5161,6 +5243,7 @@ def get_reporte():
                     "por_forma_pago": por_forma_pago, "bar_por_medio": bar_por_medio,
                     "fichas_anuladas": _fichas_anuladas(w),        # del periodo (no suman)
                     "mesas_anuladas": _mesas_anuladas(w),
+                    "parciales_anulados": _parciales_anulados(w),
                     "deliveries_cancelados": _deliveries_cancelados(w),   # (no suman)
                     "por_sector": _ventas_por_sector(w),
                     "por_dia": por_dia,
@@ -7272,6 +7355,7 @@ def print_reporte():
     bar_medio      = _barra_por_medio(w)
     anuladas_txt   = _txt_anuladas(_fichas_anuladas(w))
     mesas_an_txt   = _txt_mesas_anuladas(_mesas_anuladas(w))
+    parc_an_txt    = _txt_parciales_anulados(_parciales_anulados(w))
     deliv_can_txt  = _txt_deliveries_cancelados(_deliveries_cancelados(w))
     vps            = _ventas_por_sector(w)
     fp_tot = {}                      # por medio: mesas (con pago dividido) + delivery + barra
@@ -7357,6 +7441,7 @@ def print_reporte():
             if c["_mod"]:
                 c["_etq"] += "<br><small>Pago modificado después del cierre</small>"
             for t in (_txt_anuladas(_fichas_anuladas(wj)), _txt_mesas_anuladas(_mesas_anuladas(wj)),
+                      _txt_parciales_anulados(_parciales_anulados(wj)),
                       _txt_deliveries_cancelados(_deliveries_cancelados(wj))):
                 if t:
                     c["_etq"] += f"<br><small>{_ht(t)}</small>"
@@ -7414,6 +7499,7 @@ td.c{{text-align:center;padding:2px 4px}}
 {filas_mesas}
 <tr class="sub"><td colspan="3">Subtotal MESAS</td><td class="r">{fmt(total_mesas)}</td></tr>
 {f"<tr><td colspan='4'><small>{_ht(mesas_an_txt)} — no suman</small></td></tr>" if mesas_an_txt else ""}
+{f"<tr><td colspan='4'><small>{_ht(parc_an_txt)} — no suman</small></td></tr>" if parc_an_txt else ""}
 </table>
 <hr>
 <div class="sec">DELIVERY</div>
