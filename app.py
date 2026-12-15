@@ -2373,14 +2373,14 @@ def _demasiado_grande(_e):
     return jsonify({"error": f"El archivo es demasiado grande (hasta {app.config['MAX_CONTENT_LENGTH'] // (1024 * 1024)} MB)."}), 413
 
 # ─── PRODUCTOS ────────────────────────────────────────────────────────────────
-ALLOWED_IMG = {"image/jpeg","image/png","image/webp","image/gif"}
-
 def save_upload(file, folder):
-    if not file or file.content_type not in ALLOWED_IMG:
+    """Imagen de producto: None si no vino archivo; ImagenError si no es una imagen válida
+    (antes se miraba solo el content_type del navegador y la extensión del nombre)."""
+    if not file or not file.filename:
         return None
-    ext   = Path(file.filename).suffix or ".jpg"
+    datos, ext = _imagen_valida(file, "La imagen del producto")
     fname = f"prod_{int(time.time()*1000)}{ext}"
-    file.save(folder / fname)
+    (folder / fname).write_bytes(datos)
     return fname
 
 @app.get("/api/productos")
@@ -2432,7 +2432,10 @@ def create_producto():
     except (PrecioError, OrdenError) as ex:
         return jsonify({"error": str(ex)}), 400
     f     = request.files.get("imagen")
-    fname = save_upload(f, IMG_PROD)
+    try:
+        fname = save_upload(f, IMG_PROD)
+    except ImagenError as ex:
+        return jsonify({"error": str(ex)}), 400
     imagen = f"/img/productos/{fname}" if fname else ""
     uid = insert("INSERT INTO productos (nombre,categoria_id,precio,descripcion,imagen,orden) VALUES (?,?,?,?,?,?)",
                  (d["nombre"], int(d["categoria_id"]), precio, d.get("descripcion",""), imagen, orden))
@@ -2462,7 +2465,10 @@ def update_producto(pid):
     except (PrecioError, OrdenError) as ex:
         return jsonify({"error": str(ex)}), 400
     f     = request.files.get("imagen")
-    fname = save_upload(f, IMG_PROD)
+    try:
+        fname = save_upload(f, IMG_PROD)
+    except ImagenError as ex:
+        return jsonify({"error": str(ex)}), 400
     if fname:
         imagen = f"/img/productos/{fname}"
         if old.get("imagen"):

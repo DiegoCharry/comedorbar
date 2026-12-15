@@ -95,7 +95,7 @@ Pages.productos._formBody = async function(prod = null) {
       <div style="display:flex;align-items:center;gap:12px">
         <img id="pf-img-preview" src="${UI.fmt.esc(prod?.imagen||'/img/no-image.svg')}" class="img-preview" onerror="this.src='/img/no-image.svg'">
         <div>
-          <input type="file" id="pf-img-file" accept="image/*" style="display:none" onchange="Pages.productos._previewImg(this)">
+          <input type="file" id="pf-img-file" accept="image/png,image/jpeg,image/webp,image/gif" style="display:none" onchange="Pages.productos._previewImg(this)">
           <button class="btn btn-ghost btn-sm" type="button" onclick="document.getElementById('pf-img-file').click()">Seleccionar imagen</button>
           <div class="text-sm text-muted mt-8">JPG, PNG, WebP · máx 2MB</div>
         </div>
