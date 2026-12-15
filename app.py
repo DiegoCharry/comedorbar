@@ -190,7 +190,7 @@ for _ext, _tipo in ((".js", "text/javascript"), (".mjs", "text/javascript"), (".
                     (".png", "image/png"), (".jpg", "image/jpeg"), (".jpeg", "image/jpeg"),
                     (".webp", "image/webp"), (".gif", "image/gif"), (".ico", "image/x-icon")):
     _mimetypes.add_type(_tipo, _ext)
-app.config["MAX_CONTENT_LENGTH"] = 4 * 1024 * 1024   # 4 MB
+app.config["MAX_CONTENT_LENGTH"] = 4 * 1024 * 1024   # 4 MB (más abajo sube a 16 MB por las fotos)
 
 
 # ─── Base de datos ────────────────────────────────────────────────────────────
@@ -2336,41 +2336,87 @@ def delete_cat(cid):
 # Se sirven desde el mismo origen que la app: no se confía en el nombre del archivo ni
 # en el content_type que manda el navegador. Pillow abre la imagen y la extensión sale
 # del formato REAL (un «logo.html» que dice ser image/png no puede quedar como .html).
-# Se guardan los bytes originales (sin recomprimir).
+# Fotos de celular: se aceptan grandes y se reducen acá (lado mayor 1600 px, rotación
+# EXIF aplicada, sin metadatos: el GPS del celular no queda en el servidor; PNG/GIF o con
+# transparencia salen PNG, las fotos JPG/WEBP salen JPG calidad 85). Una imagen
+# chica, derecha y sin EXIF se guarda tal cual (los logos PNG no pierden calidad).
+# Pillow se importa recién al subir: si faltara, el resto del sistema anda igual y la
+# subida explica qué pasa (503) sin guardar nada.
 import io as _io
-_IMG_FORMATOS   = {"PNG": ".png", "JPEG": ".jpg", "WEBP": ".webp", "GIF": ".gif"}
-_IMG_MAX_LADO   = 4000                      # píxeles por lado
-_LOGO_MAX_BYTES = 2 * 1024 * 1024           # 2 MB (el límite general del pedido es 4 MB)
+_IMG_FORMATOS     = {"PNG": ".png", "JPEG": ".jpg", "WEBP": ".webp", "GIF": ".gif"}
+_IMG_MAX_BYTES    = 15 * 1024 * 1024        # lo que se acepta subir
+_IMG_MAX_LADO     = 12000                   # píxeles por lado, lo que se acepta subir
+_IMG_LADO_GUARDADO = 1600                   # lado mayor de lo que se guarda
+_IMG_CALIDAD_JPG  = 85
+app.config["MAX_CONTENT_LENGTH"] = _IMG_MAX_BYTES + 1024 * 1024   # 15 MB de imagen + el resto del formulario
 
 class ImagenError(ValueError):
-    """Imagen subida que no sirve: 400 con este mensaje."""
+    """Imagen subida que no sirve: 400 (o 503 si falta Pillow) con este mensaje."""
+    def __init__(self, msg, status=400):
+        super().__init__(msg); self.status = status
 
-def _imagen_valida(file, que="La imagen", max_bytes=None):
-    """(bytes, extensión según el formato real) o ImagenError."""
+_MSG_SIN_PILLOW = ("No se pueden procesar imágenes en esta PC: falta el componente Pillow. "
+                   "Ejecutá INSTALAR.bat (o pedí soporte) y probá de nuevo. No se guardó nada.")
+
+def _imagen_valida(file, que="La imagen"):
+    """(bytes a guardar, extensión según el formato real) o ImagenError. Nunca escribe."""
     datos = file.read()
     if not datos:
-        raise ImagenError(f"{que}: el archivo está vacío.")
-    if max_bytes and len(datos) > max_bytes:
-        raise ImagenError(f"{que}: hasta {max_bytes // (1024 * 1024)} MB (el archivo tiene {len(datos) / 1048576:.1f} MB).")
-    no_sirve = f"{que} tiene que ser una imagen PNG, JPG, WEBP o GIF."
+        raise ImagenError(f"{que}: el archivo está vacío. No se guardó nada.")
+    if len(datos) > _IMG_MAX_BYTES:
+        raise ImagenError(f"{que}: hasta {_IMG_MAX_BYTES // (1024 * 1024)} MB (el archivo tiene {len(datos) / 1048576:.1f} MB). No se guardó nada.")
     try:
-        from PIL import Image
-        with Image.open(_io.BytesIO(datos)) as im:
-            fmt, (w, h) = im.format, im.size
-            im.verify()
-    except Exception as ex:
-        if type(ex).__name__ == "DecompressionBombError":
-            raise ImagenError(f"{que}: hasta {_IMG_MAX_LADO}×{_IMG_MAX_LADO} píxeles.")
-        raise ImagenError(no_sirve)
-    if fmt not in _IMG_FORMATOS:
-        raise ImagenError(no_sirve)
-    if w > _IMG_MAX_LADO or h > _IMG_MAX_LADO:
-        raise ImagenError(f"{que}: hasta {_IMG_MAX_LADO}×{_IMG_MAX_LADO} píxeles (tiene {w}×{h}).")
-    return datos, _IMG_FORMATOS[fmt]
+        from PIL import Image, ImageOps
+    except Exception:
+        raise ImagenError(_MSG_SIN_PILLOW, 503)
+    no_sirve = f"{que} tiene que ser una imagen PNG, JPG, WEBP o GIF. No se guardó nada."
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")            # DecompressionBombWarning: el tope es el de acá
+        viejo_tope, Image.MAX_IMAGE_PIXELS = Image.MAX_IMAGE_PIXELS, _IMG_MAX_LADO * _IMG_MAX_LADO
+        try:
+            try:
+                with Image.open(_io.BytesIO(datos)) as im:
+                    fmt, (w, h) = im.format, im.size
+                    im.verify()
+            except Exception as ex:
+                if type(ex).__name__ == "DecompressionBombError":
+                    raise ImagenError(f"{que}: hasta {_IMG_MAX_LADO}×{_IMG_MAX_LADO} píxeles. No se guardó nada.")
+                raise ImagenError(no_sirve)
+            if fmt not in _IMG_FORMATOS:
+                raise ImagenError(no_sirve)
+            if w > _IMG_MAX_LADO or h > _IMG_MAX_LADO:
+                raise ImagenError(f"{que}: hasta {_IMG_MAX_LADO}×{_IMG_MAX_LADO} píxeles (tiene {w}×{h}). No se guardó nada.")
+            try:
+                with Image.open(_io.BytesIO(datos)) as im:
+                    exif = im.getexif()
+                    girada = exif.get(0x0112, 1) not in (1, None)
+                    animada = getattr(im, "is_animated", False)
+                    if max(w, h) <= _IMG_LADO_GUARDADO and not girada and (not exif or animada):
+                        return datos, _IMG_FORMATOS[fmt]          # chica, derecha, sin metadatos: tal cual
+                    if fmt == "JPEG":
+                        im.draft("RGB", (_IMG_LADO_GUARDADO, _IMG_LADO_GUARDADO))   # decodifica ya reducida
+                    im = ImageOps.exif_transpose(im)
+                    im.thumbnail((_IMG_LADO_GUARDADO, _IMG_LADO_GUARDADO), Image.LANCZOS)
+                    alfa = im.mode in ("RGBA", "LA", "PA") or (im.mode == "P" and "transparency" in im.info)
+                    out = _io.BytesIO()
+                    if alfa or fmt in ("PNG", "GIF"):        # logos y dibujos: sin pérdida
+                        if im.mode not in ("RGB", "RGBA", "L", "LA", "P"): im = im.convert("RGBA" if alfa else "RGB")
+                        im.save(out, "PNG", optimize=True); ext = ".png"
+                    else:
+                        if im.mode not in ("RGB", "L"): im = im.convert("RGB")
+                        im.save(out, "JPEG", quality=_IMG_CALIDAD_JPG, optimize=True, progressive=True); ext = ".jpg"
+                    return out.getvalue(), ext
+            except ImagenError:
+                raise
+            except Exception:
+                raise ImagenError(no_sirve)
+        finally:
+            Image.MAX_IMAGE_PIXELS = viejo_tope
 
 @app.errorhandler(413)
 def _demasiado_grande(_e):
-    return jsonify({"error": f"El archivo es demasiado grande (hasta {app.config['MAX_CONTENT_LENGTH'] // (1024 * 1024)} MB)."}), 413
+    return jsonify({"error": f"El archivo es demasiado grande (hasta {_IMG_MAX_BYTES // (1024 * 1024)} MB). No se guardó nada."}), 413
 
 # ─── PRODUCTOS ────────────────────────────────────────────────────────────────
 def save_upload(file, folder):
@@ -2435,7 +2481,7 @@ def create_producto():
     try:
         fname = save_upload(f, IMG_PROD)
     except ImagenError as ex:
-        return jsonify({"error": str(ex)}), 400
+        return jsonify({"error": str(ex)}), ex.status
     imagen = f"/img/productos/{fname}" if fname else ""
     uid = insert("INSERT INTO productos (nombre,categoria_id,precio,descripcion,imagen,orden) VALUES (?,?,?,?,?,?)",
                  (d["nombre"], int(d["categoria_id"]), precio, d.get("descripcion",""), imagen, orden))
@@ -2468,7 +2514,7 @@ def update_producto(pid):
     try:
         fname = save_upload(f, IMG_PROD)
     except ImagenError as ex:
-        return jsonify({"error": str(ex)}), 400
+        return jsonify({"error": str(ex)}), ex.status
     if fname:
         imagen = f"/img/productos/{fname}"
         if old.get("imagen"):
@@ -3226,9 +3272,9 @@ def upload_logo():
     f = request.files.get("logo")
     if not f: return jsonify({"error":"Sin archivo"}), 400
     try:
-        datos, ext = _imagen_valida(f, "El logo", _LOGO_MAX_BYTES)
+        datos, ext = _imagen_valida(f, "El logo")
     except ImagenError as ex:
-        return jsonify({"error": str(ex)}), 400        # el logo anterior queda como estaba
+        return jsonify({"error": str(ex)}), ex.status        # el logo anterior queda como estaba
     fname = f"logo{ext}"
     for old in IMG_LOGO.glob("logo.*"):
         old.unlink(missing_ok=True)
@@ -3244,9 +3290,9 @@ def upload_logo_ticket():
     f = request.files.get("logo")
     if not f: return jsonify({"error":"Sin archivo"}), 400
     try:
-        datos, ext = _imagen_valida(f, "El logo del ticket", _LOGO_MAX_BYTES)
+        datos, ext = _imagen_valida(f, "El logo del ticket")
     except ImagenError as ex:
-        return jsonify({"error": str(ex)}), 400
+        return jsonify({"error": str(ex)}), ex.status
     fname = f"logo_ticket{ext}"
     for old in IMG_LOGO.glob("logo_ticket.*"):
         old.unlink(missing_ok=True)
