@@ -638,7 +638,8 @@ Pages.pedido._ppConfirmar = async function(ov) {
       nombre: st.nombre.trim(), observaciones: st.obs.trim(), total_visto: c.total });
     UI.closeModal(ov);
     UI.toast(`Cobrado ${r.etiqueta}: ${UI.money(r.total, sym)} ✓`, 'ok', 3000);
-    // El ticket del parcial llega en la rama de impresión. Se queda en la mesa con el resto.
+    // Ticket del parcial («Orden #N · Parcial k»), como el de Cobrar. Se queda en la mesa con el resto.
+    API.post(`/api/ordenes/${r.orden_id}/imprimir-ticket`).catch(() => {});
     const ord = await Pages.pedido._recargar();
     if (!ord) App.navigate('mesas');
   } catch (e) {

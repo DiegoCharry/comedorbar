@@ -2495,6 +2495,41 @@ def _parcial_k_en(db, hija):
     k = db.execute("SELECT COUNT(*) FROM ordenes WHERE parcial_de=? AND id<=?", (r["parcial_de"], hija)).fetchone()[0]
     return int(k), r["parcial_de"]
 
+def _ctx_ticket(orden):
+    """Contexto de cobro parcial para imprimir la orden (dict de ordenes):
+    - parcial: {"tipo": "parcial", "titulo": "Orden #N · Parcial k (nombre)"} (N = original)
+    - cobro final con parciales vigentes: {"tipo": "saldo", "titulo": "Orden #N · Saldo"}
+    - mesa abierta con parciales vigentes (pre-ticket): {"tipo": "abierta"}
+    Siempre con "vigentes" (parciales pagados de la visita), "n" y "suma". None si la orden
+    no tiene nada que ver con parciales: el ticket sale exactamente como antes."""
+    db = get_db()
+    if orden.get("parcial_de") is not None:
+        k, orig = _parcial_k_en(db, orden["id"])
+        return {"tipo": "parcial", "titulo": f"Orden #{orig} · " + _etiqueta_parcial(k, orden.get("referencia") or ""),
+                "vigentes": [], "n": 0, "suma": 0.0}
+    vig = [p for p in _parciales_en(db, orden["id"]) if p["estado"] == "pagada"]
+    if not vig:
+        return None
+    suma = round(sum(float(p["total"] or 0) for p in vig), 2)
+    if orden.get("estado") == "pagada":
+        return {"tipo": "saldo", "titulo": f"Orden #{orden['id']} · Saldo", "vigentes": vig, "n": len(vig), "suma": suma}
+    return {"tipo": "abierta", "titulo": "", "vigentes": vig, "n": len(vig), "suma": suma}
+
+# Caja, Reporte e impresos: la fila de un parcial se ve «Mesa 3 · Parcial 1 (Raúl)».
+# Las consultas agregan estas columnas (o = ordenes) y _etiquetar_mesas las saca.
+_SQL_COLS_PARCIAL = ("o.parcial_de AS _pd, o.referencia AS _ref, "
+                     "(SELECT COUNT(*) FROM ordenes x WHERE x.parcial_de=o.parcial_de AND x.id<=o.id) AS _pk")
+
+def _etiquetar_mesas(filas):
+    out = []
+    for r in filas:
+        r = dict(r)
+        pd, ref, pk = r.pop("_pd", None), r.pop("_ref", None), r.pop("_pk", None)
+        if pd is not None:
+            r["mesa"] = f"{r['mesa']} · " + _etiqueta_parcial(pk, ref or "")
+        out.append(r)
+    return out
+
 def _numero_finito(v):
     if isinstance(v, (bool, list, dict)) or v in (None, ""):
         return None
@@ -4585,9 +4620,10 @@ def resumen():
     por_pago = [{"forma_pago": k, "total": v} for k, v in pago_map_mesas.items()]
     por_pago_del = q(f"SELECT forma_pago, COALESCE(SUM(total),0) AS total FROM pedidos_delivery WHERE estado='entregado' AND {_sql_en('entregado_at', w)} GROUP BY forma_pago", W)
     gastos     = qone(f"SELECT COALESCE(SUM(monto),0) AS tot FROM gastos WHERE {_sql_en('created_at', w)}", W)
-    detalle    = q(f"""SELECT o.id,m.nombre AS mesa,o.cerrada_at,o.total,o.forma_pago,o.forma_pago2,o.monto_pago2,o.descuento
+    detalle    = _etiquetar_mesas(q(f"""SELECT o.id,m.nombre AS mesa,o.cerrada_at,o.total,o.forma_pago,o.forma_pago2,o.monto_pago2,o.descuento,
+                   {_SQL_COLS_PARCIAL}
                    FROM ordenes o JOIN mesas m ON m.id=o.mesa_id
-                   WHERE o.estado='pagada' AND {_sql_en('o.cerrada_at', w)} ORDER BY o.cerrada_at""", W)
+                   WHERE o.estado='pagada' AND {_sql_en('o.cerrada_at', w)} ORDER BY o.cerrada_at""", W))
     detalle_del = q(f"""SELECT id, nombre AS mesa, entregado_at AS cerrada_at, total, forma_pago, hora_entrega, 0 AS descuento, 1 AS es_delivery
                    FROM pedidos_delivery WHERE estado='entregado' AND {_sql_en('entregado_at', w)} ORDER BY entregado_at""", W)
     bar_medio = _barra_por_medio(w)
@@ -5011,11 +5047,14 @@ def get_reporte():
     desde = _jornada_arg(request.args.get("desde") or request.args.get("fecha"))
     hasta = _jornada_arg(request.args.get("hasta"), desde)
     w = ventana_jornadas(desde, hasta); W = _sql_args(w)
-    mesas = rows_to_list(q(f"""SELECT o.id, m.nombre AS mesa, o.cerrada_at, o.total,
-                              o.forma_pago, o.forma_pago2, o.monto_pago2, o.descuento
+    mesas = _etiquetar_mesas(q(f"""SELECT o.id, m.nombre AS mesa, o.cerrada_at, o.total,
+                              o.forma_pago, o.forma_pago2, o.monto_pago2, o.descuento, {_SQL_COLS_PARCIAL}
                FROM ordenes o JOIN mesas m ON m.id=o.mesa_id
                WHERE o.estado='pagada' AND {_sql_en('o.cerrada_at', w)}
                ORDER BY o.cerrada_at""", W))
+    # Ticket promedio POR VISITA: una mesa con parciales es una sola visita (D7)
+    vis = qone(f"""SELECT COUNT(DISTINCT COALESCE(parcial_de, id)) AS v, COUNT(parcial_de) AS p
+               FROM ordenes WHERE estado='pagada' AND {_sql_en('cerrada_at', w)}""", W)
     bar = rows_to_list(q(f"""SELECT producto_nombre, COUNT(*) AS qty, SUM(precio) AS subtotal,
                ROUND(SUM(precio)*1.0/COUNT(*),2) AS precio_prom
                FROM bar_ventas WHERE anulada_at IS NULL AND {_sql_en('created_at', w)}
@@ -5125,6 +5164,7 @@ def get_reporte():
                     "deliveries_cancelados": _deliveries_cancelados(w),   # (no suman)
                     "por_sector": _ventas_por_sector(w),
                     "por_dia": por_dia,
+                    "visitas_mesas": int(vis["v"] or 0), "parciales_mesas": int(vis["p"] or 0),
                     "top_productos": top_productos})
 
 # ─── ACTUALIZACIONES ─────────────────────────────────────────────────────────
@@ -7212,7 +7252,8 @@ def print_reporte():
     hasta  = _jornada_arg(request.args.get("hasta"), desde)
     w = ventana_jornadas(desde, hasta); W = _sql_args(w)
     rango  = desde != hasta
-    mesas  = rows_to_list(q(f"""SELECT o.id, m.nombre AS mesa, o.cerrada_at, o.total, o.forma_pago, o.forma_pago2, o.monto_pago2
+    mesas  = _etiquetar_mesas(q(f"""SELECT o.id, m.nombre AS mesa, o.cerrada_at, o.total, o.forma_pago, o.forma_pago2, o.monto_pago2,
+               {_SQL_COLS_PARCIAL}
                FROM ordenes o JOIN mesas m ON m.id=o.mesa_id
                WHERE o.estado='pagada' AND {_sql_en('o.cerrada_at', w)}
                ORDER BY o.cerrada_at""", W))
@@ -7507,6 +7548,26 @@ def print_ticket(oid):
     # Con forma de pago el HTML queda exactamente como antes.
     tipo_txt  = "Ticket" if orden.get("forma_pago") else "Pre-ticket"
     pago_html = f'<div class="pago">Pago: <b>{_ht(orden.get("forma_pago","—"))}</b></div>\n<hr>\n' if orden.get("forma_pago") else ""
+    # Cobro parcial: encabezado «Orden #N · Parcial k (nombre)» / «Orden #N · Saldo», quién
+    # cobró, parciales de la visita. Sin parciales (y sin pago dividido) el HTML es el de antes.
+    ctx = _ctx_ticket(orden)
+    mp2 = float(orden.get("monto_pago2") or 0) if orden.get("forma_pago2") else 0.0
+    if orden.get("forma_pago") and (mp2 > 0 or (ctx and orden.get("cobrado_por"))):
+        pago_html = (f'<div class="pago">Pago: <b>{_ht(orden.get("forma_pago"))}</b>'
+                     + (f' {fmt(float(orden["total"] or 0) - mp2)} + <b>{_ht(orden["forma_pago2"])}</b> {fmt(mp2)}' if mp2 > 0 else "")
+                     + "</div>\n"
+                     + (f'<div class="pago">Cobró: <b>{_ht(orden["cobrado_por"])}</b></div>\n' if ctx and orden.get("cobrado_por") else "")
+                     + "<hr>\n")
+    titulo_html = f'{_ht(mesa["nombre"])} &mdash; {tipo_txt} #{oid}'
+    if ctx and ctx["titulo"]:
+        titulo_html = f'{_ht(mesa["nombre"])} &mdash; {tipo_txt}</div>\n<div class="c mesa">{_ht(ctx["titulo"])}'
+    parciales_html = ""
+    if ctx and ctx["tipo"] == "saldo":
+        parciales_html = f'<div class="c pago">Parciales cobrados: {ctx["n"]} ({fmt(ctx["suma"])})</div>\n<hr>\n'
+    elif ctx and ctx["tipo"] == "abierta" and not orden.get("forma_pago"):
+        parciales_html = ('<div class="pago b">Ya cobrado:</div><table>'
+                          + "".join(f"<tr><td>{_ht(pv['etiqueta'])}</td><td class='r'>{fmt(pv['total'])}</td></tr>" for pv in ctx["vigentes"])
+                          + "</table>\n<hr>\n")
     alias_html = ""
     if not orden.get("forma_pago"):          # misma condición que el pre-ticket ESC/POS
         lineas = _alias_pre_ticket(cfg)
@@ -7539,7 +7600,7 @@ td.c{{text-align:center;white-space:nowrap;padding:3px 4px}}
 {f'<div class="c sub">{_ht(cfg["direccion"])}</div>' if cfg.get("direccion") else ""}
 {f'<div class="c sub">Tel: {_ht(cfg["telefono"])}</div>' if cfg.get("telefono") else ""}
 <hr>
-<div class="c mesa">{_ht(mesa["nombre"])} &mdash; {tipo_txt} #{oid}</div>
+<div class="c mesa">{titulo_html}</div>
 <div class="c fecha">{fdt(orden.get("cerrada_at") or datetime.now().isoformat())}</div>
 <hr>
 <table>
@@ -7548,7 +7609,7 @@ td.c{{text-align:center;white-space:nowrap;padding:3px 4px}}
 <tr class="tt"><td colspan="2">TOTAL</td><td class="r">{fmt(orden["total"])}</td></tr>
 </table>
 <hr>
-{alias_html}{pago_html}<div class="c pie">{_ht(cfg.get("ticket_pie","!Gracias por su visita!"))}</div><br>
+{parciales_html}{alias_html}{pago_html}<div class="c pie">{_ht(cfg.get("ticket_pie","!Gracias por su visita!"))}</div><br>
 <script>window.onload=()=>{{window.print()}}</script></body></html>"""
     return html, 200, {"Content-Type":"text/html;charset=utf-8"}
 
@@ -7707,7 +7768,16 @@ def imprimir_ticket_escpos(oid):
     if cfg.get("telefono"):
         e.text("Tel: " + cfg["telefono"] + "\n")
     e.text("------------------------------------------\n")
-    e.bold(True).text(f"{mesa_nombre}  --  {tipo_label} #{oid}\n").bold(False)
+    # Cobro parcial (D6): «Orden #N · Parcial k (nombre)» o «Orden #N · Saldo» (N = la
+    # orden original). Sin parciales el encabezado queda byte por byte como antes.
+    ctx = _ctx_ticket(orden)
+    if ctx and ctx["titulo"]:
+        e.bold(True).text(f"{mesa_nombre}  --  {tipo_label}\n")
+        for parte in textwrap.wrap(" ".join(ctx["titulo"].split()), 42, break_on_hyphens=False) or [""]:
+            e.text(parte + "\n")
+        e.bold(False)
+    else:
+        e.bold(True).text(f"{mesa_nombre}  --  {tipo_label} #{oid}\n").bold(False)
     e.text(fecha_hora + "\n")
     e.text("------------------------------------------\n")
 
@@ -7738,6 +7808,16 @@ def imprimir_ticket_escpos(oid):
     e.bold(True).size(1, 2).text(f"TOTAL  {fmt(orden['total'])}\n").size(1, 1).bold(False)
     e.text("==========================================\n")
 
+    # Parciales de la visita: en el saldo, una linea; en el pre-ticket, uno por uno.
+    if ctx and ctx["tipo"] == "saldo":
+        e.text(f"Parciales cobrados: {ctx['n']} ({fmt(ctx['suma'])})\n")
+        e.text("------------------------------------------\n")
+    if ctx and ctx["tipo"] == "abierta" and es_preticket:
+        e.align(0).text("Ya cobrado:\n")
+        for pv in ctx["vigentes"]:
+            e.text(ticket_row(" ".join(str(pv["etiqueta"]).split()), fmt(pv["total"])))
+        e.align(1).text("------------------------------------------\n")
+
     # Alias para transferencias: solo en el pre-ticket (orden sin forma de pago), con el
     # interruptor prendido y un alias cargado. Envuelve a LINE_W (80 mm): un alias de
     # hasta 40 caracteres nunca se parte; ESCPOS.text limpia los caracteres raros.
@@ -7751,7 +7831,15 @@ def imprimir_ticket_escpos(oid):
 
     # Pago
     if not es_preticket:
-        e.text(f"Pago: {orden.get('forma_pago', '').upper()}\n")
+        mp2 = float(orden.get("monto_pago2") or 0) if orden.get("forma_pago2") else 0.0
+        if mp2 > 0:
+            # Pago dividido: los dos medios con su monto (antes solo salia el primero)
+            e.text(ticket_row(f"Pago: {str(orden.get('forma_pago') or '').upper()}", fmt(float(orden['total'] or 0) - mp2)))
+            e.text(ticket_row(f"      {str(orden['forma_pago2']).upper()}", fmt(mp2)))
+        else:
+            e.text(f"Pago: {orden.get('forma_pago', '').upper()}\n")
+        if ctx and ctx["tipo"] in ("parcial", "saldo") and orden.get("cobrado_por"):
+            e.text(f"Cobró: {' '.join(str(orden['cobrado_por']).split())}\n")
         e.text("------------------------------------------\n")
 
     # Pie

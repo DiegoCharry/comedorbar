@@ -67,7 +67,10 @@ Pages.reporte._load = async function() {
     const delivCanRep = delivCanTxt(rep.deliveries_cancelados);
     const dvList        = delivery || [];
     const cantCobros    = mesas.length + dvList.length;
-    const ticketProm    = cantCobros > 0 ? totalGen / cantCobros : 0;
+    // Ticket promedio POR VISITA: los cobros parciales de una mesa son una sola visita
+    const parcialesRep  = rep.parciales_mesas || 0;
+    const cantVisitas   = (rep.visitas_mesas ?? mesas.length) + dvList.length;
+    const ticketProm    = cantVisitas > 0 ? totalGen / cantVisitas : 0;
 
     /* ── Tarjeta de cierre / estado (solo 1 día) ── */
     let cierreHtml = '';
@@ -280,7 +283,7 @@ Pages.reporte._load = async function() {
         <div class="stat-card">
           <div class="stat-label">Ticket promedio</div>
           <div class="stat-value" style="color:var(--text1)">${UI.money(ticketProm, sym)}</div>
-          <div class="stat-sub">por cobro</div>
+          <div class="stat-sub" id="rep-ticket-prom-sub">por visita${parcialesRep ? ` · incluye ${parcialesRep} parcial${parcialesRep !== 1 ? 'es' : ''}` : ''}</div>
         </div>
         <div class="stat-card">
           <div class="stat-label">Gastos</div>
