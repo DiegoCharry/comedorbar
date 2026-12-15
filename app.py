@@ -8,7 +8,6 @@ import textwrap, html as _html
 from pathlib import Path
 from functools import wraps
 from flask import Flask, request, jsonify, send_from_directory, send_file, g, abort, Response
-from flask_cors import CORS
 
 # ─── Paths: dev vs ejecutable empaquetado (PyInstaller) ───────────────────────
 APP_VERSION = "1.0"   # incrementar al distribuir nueva versión
@@ -176,7 +175,21 @@ for d in [IMG_PROD, IMG_LOGO, BACKUPS]:
     d.mkdir(parents=True, exist_ok=True)
 
 app = Flask(__name__, static_folder=str(BASE_DIR / "public"), static_url_path="")
-CORS(app, supports_credentials=True, origins="*")
+# Sin CORS: la interfaz, la carta y los celulares usan la app desde su mismo origen
+# (http://<IP o nombre>:<puerto>), y los pedidos del mismo origen no lo necesitan.
+# Antes CORS(origins="*", supports_credentials=True) devolvía el Origin de cualquier
+# sitio con Allow-Credentials: una página de afuera podía usar la API con la sesión.
+
+# Tipos MIME fijos: en Windows mimetypes lee el registro, que en algunas PCs dice
+# text/plain para .js/.mjs; con X-Content-Type-Options: nosniff el navegador no
+# ejecutaría esos scripts.
+import mimetypes as _mimetypes
+for _ext, _tipo in ((".js", "text/javascript"), (".mjs", "text/javascript"), (".css", "text/css"),
+                    (".svg", "image/svg+xml"), (".json", "application/json"),
+                    (".webmanifest", "application/manifest+json"), (".woff2", "font/woff2"),
+                    (".png", "image/png"), (".jpg", "image/jpeg"), (".jpeg", "image/jpeg"),
+                    (".webp", "image/webp"), (".gif", "image/gif"), (".ico", "image/x-icon")):
+    _mimetypes.add_type(_tipo, _ext)
 app.config["MAX_CONTENT_LENGTH"] = 4 * 1024 * 1024   # 4 MB
 
 
@@ -1373,7 +1386,7 @@ def login():
                      "must_change_password": debe,
                      "motivo_cambio_clave": ("fabrica" if fabrica else "temporal") if debe else None,
                      "key_distinta": estado_key == "distinta" and user["rol"] in ("admin", "owner")})
-    resp.set_cookie("token", token, max_age=43200, httponly=True)
+    resp.set_cookie("token", token, max_age=43200, httponly=True, samesite="Lax")
     return resp
 
 @app.post("/api/auth/logout")
@@ -1386,7 +1399,20 @@ def logout():
         _purgar_tokens_vencidos(forzar=True)   # los vencidos ya no sirven igual
         log_action("Cerró sesión", "", nombre=user.get("nombre", ""), color=user.get("color", ""))
     resp = jsonify({"ok":True})
-    resp.delete_cookie("token")
+    resp.delete_cookie("token", httponly=True, samesite="Lax")
+    return resp
+
+# Cabeceras básicas en todas las respuestas (sin CSP: la interfaz usa onclick en línea).
+#  - nosniff: el navegador no adivina tipos (un archivo subido no se ejecuta como script/HTML);
+#  - X-Frame-Options SAMEORIGIN: otro sitio no puede incrustar la app en un iframe;
+#  - Referrer-Policy same-origin: las URLs de la app no salen hacia otros sitios.
+_CABECERAS_SEGURIDAD = (("X-Content-Type-Options", "nosniff"), ("X-Frame-Options", "SAMEORIGIN"),
+                        ("Referrer-Policy", "same-origin"))
+
+@app.after_request
+def _cabeceras_seguridad(resp):
+    for k, v in _CABECERAS_SEGURIDAD:
+        resp.headers.setdefault(k, v)
     return resp
 
 @app.after_request
@@ -1734,7 +1760,7 @@ def cambiar_password():
     _cerrar_sesiones(user["id"])
     tok = _token_renovado(user["id"])
     resp = jsonify({"ok": True, "token": tok, "sesiones_cerradas": True})
-    resp.set_cookie("token", tok, max_age=_TOKEN_VIDA, httponly=True)
+    resp.set_cookie("token", tok, max_age=_TOKEN_VIDA, httponly=True, samesite="Lax")
     return resp
 
 @app.get("/api/auth")
@@ -1821,7 +1847,7 @@ def update_user(uid):
       (nuevo_nombre, nuevo_rol, nuevo_activo, color, uid))
     if token_nuevo:
         resp = jsonify({"ok": True, "token": token_nuevo})
-        resp.set_cookie("token", token_nuevo, max_age=_TOKEN_VIDA, httponly=True)
+        resp.set_cookie("token", token_nuevo, max_age=_TOKEN_VIDA, httponly=True, samesite="Lax")
         return resp
     return jsonify({"ok":True})
 
