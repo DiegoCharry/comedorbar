@@ -207,10 +207,15 @@ def close_db(e=None):
     db = g.pop("db", None)
     if db: db.close()
 
+def _en_transaccion():
+    """True dentro de _tx(): q()/insert() no hacen commit (se suman a la transaccion)."""
+    return bool(g.get("_tx_activa"))
+
 def q(sql, params=(), one=False):
     db  = get_db()
     cur = db.execute(sql, params)
-    db.commit()
+    if not _en_transaccion():
+        db.commit()
     if one: return cur.fetchone()
     return cur.fetchall()
 
@@ -220,7 +225,8 @@ def qone(sql, params=()):
 def insert(sql, params=()):
     db  = get_db()
     cur = db.execute(sql, params)
-    db.commit()
+    if not _en_transaccion():
+        db.commit()
     return cur.lastrowid
 
 def row_to_dict(row):
@@ -2032,10 +2038,13 @@ def _ref_cliente(v):
 #      _log_en(db, ...) para que quede o no quede junto con el cambio.
 #   3. return _en_tx(hacer): BEGIN IMMEDIATE ... COMMIT; cualquier excepcion = ROLLBACK.
 #      Base ocupada mas de 5 s (timeout de sqlite3) -> 409 "probá de nuevo".
-# Adentro NO: q(), qone(), insert(), log_action(), get_config_dict(), _estado_caja(),
-# jornada_de() sin corte, medios_activos(), _fmt_plata() sin sym (todos hacen commit y
-# cerrarian la transaccion a mitad). Ayudantes que reciben db: _orden_abierta_en,
-# _recalc_en, _sin_preticket_en, _cierre_bloquea_en, _grupos_en, _separar_items, _log_en.
+# Codigo nuevo de ordenes: adentro solo db.execute y los ayudantes que reciben db
+# (_orden_abierta_en, _recalc_en, _sin_preticket_en, _cierre_bloquea_en, _grupos_en,
+# _separar_items, _log_en), y leer config/moneda/corte ANTES de entrar.
+# Desde la rama cierre-atomico q()/qone()/insert() (y lo que los usa: log_action,
+# _estado_caja, _calculo_cierre...) NO hacen commit dentro de _tx(): se suman a la misma
+# transaccion. Eso permite que el cierre de caja calcule e inserte en una sola
+# transaccion reusando su codigo de siempre. _tx() no se anida (RuntimeError).
 from contextlib import contextmanager as _contextmanager
 
 _MSG_ORDEN_NO_ABIERTA = "La mesa ya no está abierta (se cobró o se canceló): actualizá la pantalla"
@@ -2049,18 +2058,26 @@ class _Rechazo(Exception):
 
 @_contextmanager
 def _tx():
+    if _en_transaccion():
+        raise RuntimeError("_tx() anidada")
     db = get_db()
     if db.in_transaction:
         db.commit()
     db.execute("BEGIN IMMEDIATE")
+    g._tx_activa = True
     try:
         yield db
         db.commit()
     except BaseException:
         db.rollback()
         raise
+    finally:
+        g._tx_activa = False
 
-def _en_tx(fn):
+def _base_ocupada(ex):
+    return isinstance(ex, sqlite3.OperationalError) and ("locked" in str(ex).lower() or "busy" in str(ex).lower())
+
+def _en_tx(fn, ocupada=None):
     """Corre fn(db) en _tx(). _Rechazo -> (respuesta, status); base ocupada -> 409."""
     try:
         with _tx() as db:
@@ -2068,8 +2085,8 @@ def _en_tx(fn):
     except _Rechazo as r:
         return jsonify({"error": r.msg, **r.extra}), r.status
     except sqlite3.OperationalError as ex:
-        if "locked" in str(ex).lower() or "busy" in str(ex).lower():
-            return jsonify({"error": _MSG_ORDEN_OCUPADA}), 409
+        if _base_ocupada(ex):
+            return jsonify({"error": ocupada or _MSG_ORDEN_OCUPADA}), 409
         raise
 
 def _orden_abierta_en(db, oid):
@@ -2130,8 +2147,26 @@ def abrir_mesa(mesa_id):
     if ya: return jsonify({"error":"Mesa ya abierta","orden_id":ya["id"]}), 400
     d    = request.json or {}
     ref  = _ref_cliente(d.get("referencia", ""))
-    oid  = insert("INSERT INTO ordenes (mesa_id,mesero_id,referencia,abierta_at) VALUES (?,?,?,?)",
-                  (mesa_id, g.user["id"], ref, _ahora().strftime("%Y-%m-%d %H:%M:%S")))
+    corte = _jornada_corte()
+    def hacer(db):
+        ahora = _ahora()
+        # Un cierre hecho mientras se esperaba el turno de escritura tambien se respeta
+        if _cierre_bloquea_en(db, ahora, corte):
+            raise _Rechazo(_MSG_CAJA_CERRADA, 409)
+        ya = db.execute("SELECT id FROM ordenes WHERE mesa_id=? AND estado='abierta'", (mesa_id,)).fetchone()
+        if ya:
+            raise _Rechazo("Mesa ya abierta", 400, orden_id=ya["id"])
+        return db.execute("INSERT INTO ordenes (mesa_id,mesero_id,referencia,abierta_at) VALUES (?,?,?,?)",
+                          (mesa_id, g.user["id"], ref, ahora.strftime("%Y-%m-%d %H:%M:%S"))).lastrowid
+    try:
+        with _tx() as db:
+            oid = hacer(db)
+    except _Rechazo as r:
+        return jsonify({"error": r.msg, **r.extra}), r.status
+    except sqlite3.OperationalError as ex:
+        if _base_ocupada(ex):
+            return jsonify({"error": _MSG_ORDEN_OCUPADA}), 409
+        raise
     mesa = row_to_dict(qone("SELECT nombre FROM mesas WHERE id=?", (mesa_id,)))
     det  = (mesa["nombre"] if mesa else f"Mesa {mesa_id}") + (f' — "{ref}"' if ref else "")
     log_action("Abrió mesa", det)
@@ -2169,8 +2204,11 @@ def add_item(oid):
     except PrecioError as ex:
         return jsonify({"error": str(ex)}), 400
     sector = _sector_de(pid)
+    corte = _jornada_corte()
     def hacer(db):
         _orden_abierta_en(db, oid)
+        if _cierre_bloquea_en(db, _ahora(), corte):
+            raise _Rechazo(_MSG_CAJA_CERRADA, 409)
         # Se suma a un item igual NO enviado: mismo producto, formato, notas y precio
         # (si el precio cambio entre medio, va en otra linea con su propia foto).
         exist = db.execute(
@@ -4587,40 +4625,56 @@ def resumen():
 #     su cobro va a la jornada en que se cobra.
 CONTEO_ESTADOS = {"pendiente": "Pendiente de conteo", "contado_tarde": "Contado tarde", "sin_contar": "Sin contar"}
 
+_MSG_CAJA_OCUPADA = "La caja está ocupada con otra operación: probá de nuevo"
+
 def _auto_cierre(origen=""):
-    """Cierra el turno abierto cuya jornada ya termino. Devuelve el id del cierre o None."""
+    """Cierra el turno abierto cuya jornada ya termino. Devuelve el id del cierre o None.
+    Calculo e INSERT en UNA transaccion (BEGIN IMMEDIATE): un cobro concurrente queda
+    adentro del calculo (confirmo antes) o se hace despues, con la hora de despues (ya
+    es de la jornada nueva). Si la base esta ocupada, no hace nada (se reintenta al
+    proximo pedido que lo evalue)."""
     with _CIERRE_LOCK:
-        ap, c = _turno_actual()
-        if not ap or c:
+        if not _turno_actual()[0]:
             return None
-        ahora = _ahora()
-        tope = fin_jornada(ap["fecha"])
-        if ahora <= tope:
-            return None
-        calc = _calculo_cierre(ap, tope)
-        pend = _mesas_con_consumo(ref=_corte_de(ap["fecha"]), abiertas_hasta=_ts(tope))
-        aviso = ""
-        if pend:
-            n = len(pend)
-            aviso = (f"Quedaron {n} mesa{'s' if n != 1 else ''} abierta{'s' if n != 1 else ''} "
-                     f"({_fmt_plata(sum(m['importe'] for m in pend))}, la más antigua de hace "
-                     f"{_hace(pend[0]['minutos'])}) y pasa{'n' if n != 1 else ''} al turno siguiente")
-        cid = insert("""INSERT INTO cierres_caja (usuario_id,fecha,total_ventas,total_gastos,efectivo,tarjeta,
-                            transferencia,diferencia,observaciones,created_at,efectivo_esperado,ventana_desde,
-                            ventana_hasta,fondo_inicial,version_calculo,efectivo_no_contado,cierre_automatico,
-                            conteo_estado,detectado_at,aviso)
-                            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,1,'pendiente',?,?)""",
-                     (ap["usuario_id"], calc["fecha"], calc["total_ventas"], calc["gastos"], 0,
-                      calc["cobrado"].get("tarjeta", 0), calc["cobrado"].get("transferencia", 0), 0, "",
-                      _ts(tope), calc["efectivo_esperado"], calc["desde"], calc["hasta"], calc["fondo_inicial"],
-                      CIERRE_VERSION_CALCULO, _ts(ahora), aviso))
-    log_action("Cierre automático",
-               f"Turno {calc['fecha']} cerrado por la hora de corte (hasta las {_txt_corte(ap['fecha'])}; detectado "
-               f"{ahora.strftime('%d/%m %H:%M')}{', ' + origen if origen else ''}) — ventas {_fmt_plata(calc['total_ventas'])}"
-               f" — efectivo esperado {_fmt_plata(calc['efectivo_esperado'])}, pendiente de conteo"
-               + (f" — {aviso}" if aviso else ""), nombre="Sistema", color="")
+        res = {}
+        try:
+            with _tx():
+                ap, c = _turno_actual()
+                if not ap or c:
+                    return None
+                ahora = _ahora()
+                tope = fin_jornada(ap["fecha"])
+                if ahora <= tope:
+                    return None
+                calc = _calculo_cierre(ap, tope)
+                pend = _mesas_con_consumo(ref=_corte_de(ap["fecha"]), abiertas_hasta=_ts(tope))
+                aviso = ""
+                if pend:
+                    n = len(pend)
+                    aviso = (f"Quedaron {n} mesa{'s' if n != 1 else ''} abierta{'s' if n != 1 else ''} "
+                             f"({_fmt_plata(sum(m['importe'] for m in pend))}, la más antigua de hace "
+                             f"{_hace(pend[0]['minutos'])}) y pasa{'n' if n != 1 else ''} al turno siguiente")
+                cid = insert("""INSERT INTO cierres_caja (usuario_id,fecha,total_ventas,total_gastos,efectivo,tarjeta,
+                                    transferencia,diferencia,observaciones,created_at,efectivo_esperado,ventana_desde,
+                                    ventana_hasta,fondo_inicial,version_calculo,efectivo_no_contado,cierre_automatico,
+                                    conteo_estado,detectado_at,aviso)
+                                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,1,'pendiente',?,?)""",
+                             (ap["usuario_id"], calc["fecha"], calc["total_ventas"], calc["gastos"], 0,
+                              calc["cobrado"].get("tarjeta", 0), calc["cobrado"].get("transferencia", 0), 0, "",
+                              _ts(tope), calc["efectivo_esperado"], calc["desde"], calc["hasta"], calc["fondo_inicial"],
+                              CIERRE_VERSION_CALCULO, _ts(ahora), aviso))
+                log_action("Cierre automático",
+                           f"Turno {calc['fecha']} cerrado por la hora de corte (hasta las {_txt_corte(ap['fecha'])}; detectado "
+                           f"{ahora.strftime('%d/%m %H:%M')}{', ' + origen if origen else ''}) — ventas {_fmt_plata(calc['total_ventas'])}"
+                           f" — efectivo esperado {_fmt_plata(calc['efectivo_esperado'])}, pendiente de conteo"
+                           + (f" — {aviso}" if aviso else ""), nombre="Sistema", color="")
+                res["cid"] = cid
+        except sqlite3.OperationalError as ex:
+            if _base_ocupada(ex):
+                return None
+            raise
     hacer_respaldo_async("cierre")
-    return cid
+    return res["cid"]
 
 def auto_cierre_al_iniciar():
     """Al arrancar el servidor (fuera de un pedido): cierre automatico si corresponde."""
@@ -4808,16 +4862,28 @@ def cierre_caja():
             return jsonify({"error": "Efectivo contado inválido"}), 400
         if contado < 0:
             return jsonify({"error": "El efectivo contado no puede ser negativo"}), 400
-    with _CIERRE_LOCK:                     # dos pestañas cerrando a la vez: un solo cierre
+    obs = (d.get("observaciones") or "").strip()
+    # Calculo, controles e INSERT en UNA transaccion (BEGIN IMMEDIATE): un cobro total o
+    # parcial concurrente confirma antes (entra en el calculo) o espera y despues ve el
+    # cierre vigente (403). Nunca queda afuera de los dos. _CIERRE_LOCK sigue evitando
+    # dos cierres a la vez desde este proceso.
+    def hacer(db):
+        pend = _mesas_con_consumo()
+        if pend:
+            n = len(pend)
+            raise _Rechazo(f"Hay {n} mesa{'s' if n != 1 else ''} con consumo sin cobrar "
+                           f"({_fmt_plata(sum(m['importe'] for m in pend))}): "
+                           f"{', '.join(m['mesa'] for m in pend)}. Cobralas o anulalas con motivo.", 409,
+                           requiere="mesas_abiertas", mesas=pend)
         est = _estado_caja()
         if not _turno_a_cerrar(est):
-            return jsonify({"error": "No hay un turno abierto para cerrar"}), 409
+            raise _Rechazo("No hay un turno abierto para cerrar", 409)
         ahora = _ahora()
         calc  = _calculo_cierre(_turno_a_cerrar(est), ahora)
         esperado = calc["efectivo_esperado"]
         if vacio and not no_conte:
-            return jsonify({"requiere": "efectivo", "calculo": calc,
-                            "error": "Falta el efectivo contado. Cargalo o confirmá que no lo contaste."}), 409
+            raise _Rechazo("Falta el efectivo contado. Cargalo o confirmá que no lo contaste.", 409,
+                           requiere="efectivo", calculo=calc)
         if vacio:
             dif = 0.0
         else:
@@ -4832,9 +4898,8 @@ def cierre_caja():
                     tipo = "faltante" if dif < 0 else "sobrante"
                     msg = (f"Falta efectivo: {_fmt_plata(abs(dif))}." if dif < 0 else f"Sobra efectivo: {_fmt_plata(dif)}.") + \
                           f" Esperado {_fmt_plata(esperado)}, contado {_fmt_plata(contado)}."
-                    return jsonify({"requiere": "diferencia", "tipo": tipo, "diferencia": dif,
-                                    "efectivo_contado": round(contado, 2), "calculo": calc, "error": msg}), 409
-        obs = (d.get("observaciones") or "").strip()
+                    raise _Rechazo(msg, 409, requiere="diferencia", tipo=tipo, diferencia=dif,
+                                   efectivo_contado=round(contado, 2), calculo=calc)
         # Sin contar: efectivo_no_contado=1. diferencia queda en 0 solo porque la columna
         # es NOT NULL; las pantallas muestran "Sin contar" y no la diferencia.
         uid = insert("""INSERT INTO cierres_caja (usuario_id,fecha,total_ventas,total_gastos,efectivo,tarjeta,
@@ -4845,15 +4910,23 @@ def cierre_caja():
                       calc["cobrado"].get("tarjeta", 0), calc["cobrado"].get("transferencia", 0), dif, obs,
                       _ts(ahora), esperado, calc["desde"], calc["hasta"], calc["fondo_inicial"], CIERRE_VERSION_CALCULO,
                       1 if vacio else 0))
-    det = "efectivo no contado" if vacio else (
-        "sin diferencia" if dif == 0 else ("faltante " if dif < 0 else "sobrante ") + _fmt_plata(abs(dif)))
-    log_action("Cerró caja", f"Turno {calc['fecha']} — ventas {_fmt_plata(calc['total_ventas'])} — {det}")
-    # Respaldo de la base con el cierre ya confirmado (insert() hace commit). En
-    # otro hilo: no demora la respuesta y nunca levanta excepciones.
+        det = "efectivo no contado" if vacio else (
+            "sin diferencia" if dif == 0 else ("faltante " if dif < 0 else "sobrante ") + _fmt_plata(abs(dif)))
+        log_action("Cerró caja", f"Turno {calc['fecha']} — ventas {_fmt_plata(calc['total_ventas'])} — {det}")
+        return {"id": uid, "total_ventas": calc["total_ventas"], "total_gastos": calc["gastos"],
+                "diferencia": dif, "efectivo_esperado": esperado, "no_contado": vacio, "calculo": calc}
+    with _CIERRE_LOCK:                     # dos pestañas cerrando a la vez: un solo cierre
+        r = _en_tx(lambda db: jsonify(hacer(db)), ocupada=_MSG_CAJA_OCUPADA)
+    if isinstance(r, tuple):               # rechazo (409/...) o base ocupada
+        return r
+    out = r.get_json()
+    # Respaldo de la base con el cierre ya confirmado (COMMIT hecho). En otro hilo: no
+    # demora la respuesta y nunca levanta excepciones.
     hacer_respaldo_async("cierre")
-    return jsonify({"id": uid, "deliveries_pendientes": _deliveries_pendientes(),
-                    "total_ventas": calc["total_ventas"], "total_gastos": calc["gastos"],
-                    "diferencia": dif, "efectivo_esperado": esperado, "no_contado": vacio, "calculo": calc})
+    return jsonify({"id": out["id"], "deliveries_pendientes": _deliveries_pendientes(),
+                    "total_ventas": out["total_ventas"], "total_gastos": out["total_gastos"],
+                    "diferencia": out["diferencia"], "efectivo_esperado": out["efectivo_esperado"],
+                    "no_contado": out["no_contado"], "calculo": out["calculo"]})
 
 @app.delete("/api/cierre/<int:cid>")
 @auth_required
