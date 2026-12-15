@@ -31,6 +31,7 @@ Pages.pedido = async function(mesaId, ordenId) {
           <span id="pedido-ref-label">${ref ? UI.fmt.esc(ref) : 'Sin referencia'}</span>
         </button>
         <button class="btn btn-ghost btn-sm" onclick="Pages.pedido.imprimirPreTicket(${orden.id})">${UI.icons.print} Pre-Ticket</button>
+        <button class="btn btn-ghost btn-sm" id="hdr-parcial" style="display:none" onclick="Pages.pedido.cobroParcial(${orden.id})">${UI.icons.split} <span class="hdr-parcial-txt">Cobro parcial</span></button>
         <button class="btn btn-primary btn-sm" onclick="Pages.pedido.cobrar(${orden.id})">${UI.icons.cash} Cobrar</button>
       ` : ''}
     `;
@@ -110,6 +111,10 @@ Pages.pedido = async function(mesaId, ordenId) {
       const desc  = ord.descuento || 0;
       const total = ord.total || 0;
       const pendientes = items.filter(i => !i.enviado_cocina);
+      const parcialOk  = Pages.pedido._puedeParcial(ord);
+      const hdrP = document.getElementById('hdr-parcial');
+      if (hdrP) hdrP.style.display = parcialOk ? '' : 'none';
+      const cobrados = (ord.parciales || []).filter(p => p.estado === 'pagada');
 
       panel.innerHTML = `<div class="orden-panel">
         <div class="orden-header">
@@ -134,12 +139,17 @@ Pages.pedido = async function(mesaId, ordenId) {
             </div>`).join('')}
         </div>
         <div class="orden-footer">
+          ${cobrados.length ? `<div class="pp-cobrados" id="pp-cobrados" title="Cobros parciales de esta mesa">
+              <span class="pp-cobrados-tit">Cobrado:</span>
+              ${cobrados.map(p => `<span class="pp-cobrado">${UI.fmt.esc(p.etiqueta)} <b>${UI.money(p.total, sym)}</b></span>`).join('<span class="pp-sep">·</span>')}
+            </div>` : ''}
           ${desc > 0 ? `<div class="orden-subtotal"><span>Subtotal</span><span>${UI.money(sub,sym)}</span></div>
             <div class="orden-subtotal"><span>Descuento</span><span>- ${UI.money(desc,sym)}</span></div>` : ''}
           <div class="orden-total"><span>Total</span><span>${UI.money(total,sym)}</span></div>
           <div class="orden-actions">
             <button class="btn btn-ghost" onclick="Pages.pedido.imprimirPreTicket(${ord.id})">${UI.icons.print} Pre-Ticket</button>
-            <button class="btn btn-primary" onclick="Pages.pedido.cobrar(${ord.id})">${UI.icons.cash} Cobrar</button>
+            ${parcialOk ? `<button class="btn btn-ghost" id="btn-parcial" onclick="Pages.pedido.cobroParcial(${ord.id})">${UI.icons.split} Cobro parcial</button>` : ''}
+            <button class="btn btn-primary orden-cobrar" onclick="Pages.pedido.cobrar(${ord.id})">${UI.icons.cash} Cobrar</button>
           </div>
           ${Pages.pedido._puedeCancelar(ord) ? `<button class="btn btn-ghost btn-sm" id="btn-cancelar-mesa" style="color:var(--red);margin-top:8px;width:100%"
               onclick="Pages.pedido.cancelarMesa(${ord.id})">Cancelar mesa</button>` : ''}
@@ -273,6 +283,7 @@ Pages.pedido.changeQty = async function(itemId, delta, ordenId, mesaId) {
   try {
     await API.put(`/api/ordenes/item/${itemId}`, { delta });
     const ord = await API.get(`/api/ordenes/mesa/${mesaId}`);
+    Pages.pedido._orden = ord;
     Pages.pedido._renderOrden(ord);
   } catch(e) { UI.toast(e.message,'error'); }
 };
@@ -281,6 +292,7 @@ Pages.pedido.delItem = async function(itemId, ordenId, mesaId) {
   try {
     await API.del(`/api/ordenes/item/${itemId}`);
     const ord = await API.get(`/api/ordenes/mesa/${mesaId}`);
+    Pages.pedido._orden = ord;
     Pages.pedido._renderOrden(ord);
   } catch(e) { UI.toast(e.message,'error'); }
 };
@@ -290,10 +302,17 @@ Pages.pedido.enviarCocina = async function(ordenId) {
     await Pages.pedido.imprimirComanda(ordenId, false);
     await API.post(`/api/ordenes/${ordenId}/enviar-cocina`, {});
     UI.toast('Enviado a cocina');
-    const mesaId = Pages.pedido._mesaId;
-    const ord = await API.get(`/api/ordenes/mesa/${mesaId}`);
-    Pages.pedido._renderOrden(ord);
-  } catch(e) { UI.toast(e.message,'error'); }
+    await Pages.pedido._recargar();
+    return true;
+  } catch(e) { UI.toast(e.message,'error'); return false; }
+};
+
+/* Vuelve a leer la orden de la mesa y redibuja el panel. Devuelve la orden (o null). */
+Pages.pedido._recargar = async function() {
+  const ord = await API.get(`/api/ordenes/mesa/${Pages.pedido._mesaId}`);
+  Pages.pedido._orden = ord;
+  if (Pages.pedido._renderOrden && document.getElementById('orden-panel')) Pages.pedido._renderOrden(ord);
+  return ord;
 };
 
 Pages.pedido.imprimirComanda = async function(ordenId, todos = false) {
@@ -437,4 +456,259 @@ Pages.pedido._confirmarCobro = async function(ordenId) {
     API.post(`/api/ordenes/${ordenId}/imprimir-ticket`).catch(() => {});
     setTimeout(() => App.navigate('mesas'), 500);
   } catch(e) { UI.toast(e.message,'error'); }
+};
+
+/* ── Cobro parcial ─────────────────────────────────────────────────────────────
+   Cobra una parte de la mesa (POST /api/ordenes/<id>/cobrar-parcial) y la mesa sigue
+   abierta con el resto. Lista agrupada por producto+formato+nota+precio (ord.grupos);
+   la clave de cada grupo lleva la cantidad que el servidor vio: si la mesa cambió
+   mientras se elegía, el servidor responde 409 y se recarga sin perder lo elegido
+   (se recuerda por grupo, sin la cantidad). Un solo medio de pago. */
+Pages.pedido._unidades = ord => (ord?.items || []).reduce((s, i) => s + Math.max(0, i.cantidad || 0), 0);
+Pages.pedido._puedeParcial = ord => !!ord && ord.estado === 'abierta' && Pages.pedido._unidades(ord) >= 2;
+Pages.pedido._baseClave = c => String(c || '').split('-')[0];
+
+Pages.pedido.cobroParcial = async function(ordenId) {
+  let ord = Pages.pedido._orden;
+  if (!Pages.pedido._puedeParcial(ord)) { UI.toast('Para un cobro parcial la mesa tiene que tener al menos 2 unidades', 'warn'); return; }
+  // D3: con productos sin enviar a cocina/barra, primero «Enviar y seguir»
+  const pend = (ord.items || []).filter(i => !i.enviado_cocina).reduce((s, i) => s + (i.cantidad || 0), 0);
+  if (pend > 0) return Pages.pedido._ofrecerEnviar(ordenId, pend, null);
+  Pages.pedido._abrirParcial(ordenId, null);
+};
+
+Pages.pedido._ofrecerEnviar = function(ordenId, pend, estado) {
+  const ov = UI.modal({
+    title: 'Hay productos sin enviar', size: 'modal-sm', cierre: 'fuera',
+    body: `<p style="color:var(--text2);line-height:1.5">${pend ? `${pend} unidad${pend !== 1 ? 'es' : ''} todavía no ${pend !== 1 ? 'se enviaron' : 'se envió'} a cocina/barra.` : 'Hay productos elegidos que todavía no se enviaron a cocina/barra.'}
+           Para cobrar una parte de la mesa, primero se envían (sale la comanda como con el botón Cocina).</p>`,
+    footer: `<button class="btn btn-ghost" data-pp="volver">Volver</button>
+             <button class="btn btn-primary" data-pp="enviar">${UI.icons.send} Enviar y seguir</button>`
+  });
+  ov.querySelector('[data-pp="volver"]').onclick = () => UI.closeModal(ov);
+  ov.querySelector('[data-pp="enviar"]').onclick = async e => {
+    e.currentTarget.disabled = true;
+    const ok = await Pages.pedido.enviarCocina(ordenId);
+    UI.closeModal(ov);
+    if (!ok) return;
+    if (!Pages.pedido._puedeParcial(Pages.pedido._orden)) { UI.toast('La mesa cambió: ya no alcanza para un cobro parcial', 'warn'); return; }
+    Pages.pedido._abrirParcial(ordenId, estado);
+  };
+};
+
+/* estado (opcional): lo que ya se había cargado {sel:{base:n}, descuento, medio, nombre, obs} */
+Pages.pedido._abrirParcial = function(ordenId, estado) {
+  const sym = App.config().moneda || '$';
+  const medios = UI.mediosActivos();
+  const st = Object.assign({ sel: {}, descuento: '', medio: medios[0], nombre: '', obs: '' }, estado || {});
+  if (!medios.includes(st.medio)) st.medio = medios[0];
+  const ov = UI.modal({
+    title: 'Cobro parcial', size: 'modal-md pp-modal',
+    body: `
+      <p class="pp-ayuda">Elegí lo que se paga ahora. El resto queda en la mesa.</p>
+      <div class="pp-lista" id="pp-lista"></div>
+      <div class="pp-todo-aviso" id="pp-todo-aviso" style="display:none">Elegiste todo lo que queda en la mesa: se cobra con el cobro normal.</div>
+      <div class="pp-campos">
+        <div class="form-group"><label>Medio de pago</label>
+          <div class="pago-tabs pp-medios">${medios.map(m => `<div class="pago-tab${m === st.medio ? ' active' : ''}" data-pago="${m}">${UI.medioNombre(m)}</div>`).join('')}</div>
+        </div>
+        <div class="form-row">
+          <div class="form-group"><label>Descuento (opcional)</label>
+            <input class="form-control" id="pp-desc" type="number" step="0.01" min="0" placeholder="0.00" value="${UI.fmt.esc(st.descuento)}"></div>
+          <div class="form-group"><label>Nombre (opcional)</label>
+            <input class="form-control" id="pp-nombre" maxlength="60" placeholder="Quién paga, ej.: Raúl" value="${UI.fmt.esc(st.nombre)}"></div>
+        </div>
+        <div class="form-group" style="margin-bottom:0"><label>Observaciones</label>
+          <input class="form-control" id="pp-obs" maxlength="300" placeholder="Opcional" value="${UI.fmt.esc(st.obs)}"></div>
+      </div>`,
+    footer: `<div class="pp-totales">
+               <div class="pp-linea"><span>Subtotal</span><span id="pp-sub">${UI.money(0, sym)}</span></div>
+               <div class="pp-linea" id="pp-desc-l" style="display:none"><span>Descuento</span><span id="pp-desc-v"></span></div>
+               <div class="pp-total"><span>Total</span><span id="pp-total">${UI.money(0, sym)}</span></div>
+             </div>
+             <div class="pp-botones">
+               <button class="btn btn-ghost" data-pp="cancelar">Cancelar</button>
+               <button class="btn btn-success" id="pp-confirmar" disabled>${UI.icons.check} <span id="pp-confirmar-txt">Confirmar cobro parcial</span></button>
+             </div>`
+  });
+  ov._pp = { ordenId, st };
+  ov.querySelector('[data-pp="cancelar"]').onclick = () => UI.closeModal(ov);
+  ov.querySelectorAll('.pp-medios .pago-tab').forEach(t => t.onclick = () => {
+    ov.querySelectorAll('.pp-medios .pago-tab').forEach(x => x.classList.toggle('active', x === t));
+    st.medio = t.dataset.pago;
+  });
+  ov.querySelector('#pp-desc').oninput = () => Pages.pedido._ppTotales(ov);
+  ov.querySelector('#pp-confirmar').onclick = () => Pages.pedido._ppConfirmar(ov);
+  Pages.pedido._ppLista(ov);
+  return ov;
+};
+
+/* Dibuja la lista con los grupos de la orden actual, respetando lo elegido. */
+Pages.pedido._ppLista = function(ov) {
+  const sym = App.config().moneda || '$';
+  const ord = Pages.pedido._orden || {};
+  const st = ov._pp.st;
+  const grupos = ord.grupos || [];
+  const vivos = new Set(grupos.map(g => Pages.pedido._baseClave(g.clave)));
+  for (const b of Object.keys(st.sel)) if (!vivos.has(b)) delete st.sel[b];
+  grupos.forEach(g => { const b = Pages.pedido._baseClave(g.clave); if (st.sel[b] > g.cantidad) st.sel[b] = g.cantidad; });
+  ov._pp.grupos = grupos;
+  ov.querySelector('#pp-lista').innerHTML = grupos.map((g, i) => {
+    const b = Pages.pedido._baseClave(g.clave), n = st.sel[b] || 0;
+    return `<div class="pp-item${n ? ' sel' : ''}" data-i="${i}">
+      <div class="pp-info">
+        <div class="pp-nom">${UI.fmt.esc(g.nombre)}</div>
+        ${g.notas ? `<div class="pp-nota">📝 ${UI.fmt.esc(g.notas)}</div>` : ''}
+        <div class="pp-precio">${UI.money(g.precio, sym)} c/u</div>
+      </div>
+      <div class="pp-ctrl">
+        <button type="button" class="pp-btn" data-acc="-" aria-label="Menos" ${n ? '' : 'disabled'}>−</button>
+        <span class="pp-cant"><b>${n}</b><span class="pp-de"> / ${g.cantidad}</span></span>
+        <button type="button" class="pp-btn" data-acc="+" aria-label="Más" ${n < g.cantidad ? '' : 'disabled'}>+</button>
+        <button type="button" class="pp-btn pp-btn-todo" data-acc="todo" ${n < g.cantidad ? '' : 'disabled'}>Todo</button>
+      </div>
+      <div class="pp-imp">${UI.money(n * g.precio, sym)}</div>
+    </div>`;
+  }).join('') || '<div class="empty-state" style="padding:16px"><p>La mesa no tiene productos</p></div>';
+  ov.querySelectorAll('.pp-item').forEach(row => {
+    const g = grupos[+row.dataset.i], b = Pages.pedido._baseClave(g.clave);
+    row.querySelectorAll('.pp-btn').forEach(btn => btn.onclick = () => {
+      const n = st.sel[b] || 0, acc = btn.dataset.acc;
+      st.sel[b] = acc === '+' ? Math.min(g.cantidad, n + 1) : acc === '-' ? Math.max(0, n - 1) : g.cantidad;
+      if (!st.sel[b]) delete st.sel[b];
+      Pages.pedido._ppLista(ov);
+    });
+  });
+  Pages.pedido._ppTotales(ov);
+};
+
+Pages.pedido._ppCalculo = function(ov) {
+  const st = ov._pp.st, grupos = ov._pp.grupos || [];
+  let sub = 0, uds = 0, total_uds = 0;
+  const items = [];
+  for (const g of grupos) {
+    total_uds += g.cantidad;
+    const n = st.sel[Pages.pedido._baseClave(g.clave)] || 0;
+    if (n > 0) { items.push({ clave: g.clave, cantidad: n }); sub += n * g.precio; uds += n; }
+  }
+  sub = Math.round(sub * 100) / 100;
+  const raw = ov.querySelector('#pp-desc').value;
+  const desc = raw === '' ? 0 : parseFloat(raw);
+  return { items, sub, uds, todo: uds > 0 && uds >= total_uds, desc, total: Math.round(Math.max(0, sub - (desc || 0)) * 100) / 100 };
+};
+
+Pages.pedido._ppTotales = function(ov) {
+  const sym = App.config().moneda || '$';
+  const c = Pages.pedido._ppCalculo(ov);
+  ov.querySelector('#pp-sub').textContent = UI.money(c.sub, sym);
+  const descL = ov.querySelector('#pp-desc-l');
+  descL.style.display = c.desc > 0 ? '' : 'none';
+  ov.querySelector('#pp-desc-v').textContent = '- ' + UI.money(c.desc || 0, sym);
+  ov.querySelector('#pp-total').textContent = UI.money(c.total, sym);
+  // D1: con todo elegido no hay parcial: se ofrece «Cobrar mesa completa» (cobro normal)
+  ov.querySelector('#pp-todo-aviso').style.display = c.todo ? '' : 'none';
+  ov.querySelector('#pp-confirmar-txt').textContent = c.todo ? 'Cobrar mesa completa' : 'Confirmar cobro parcial';
+  ov.querySelector('#pp-confirmar').disabled = c.uds === 0;
+};
+
+Pages.pedido._ppEstado = function(ov) {
+  const st = ov._pp.st;
+  st.descuento = ov.querySelector('#pp-desc').value;
+  st.nombre = ov.querySelector('#pp-nombre').value;
+  st.obs = ov.querySelector('#pp-obs').value;
+  return st;
+};
+
+Pages.pedido._ppConfirmar = async function(ov) {
+  const sym = App.config().moneda || '$';
+  const { ordenId } = ov._pp;
+  const st = Pages.pedido._ppEstado(ov);
+  const c = Pages.pedido._ppCalculo(ov);
+  if (!c.uds) return;
+  if (!(c.desc >= 0) || c.desc > c.sub) {
+    UI.toast(`El descuento tiene que estar entre ${UI.money(0, sym)} y el subtotal elegido (${UI.money(c.sub, sym)})`, 'error'); return;
+  }
+  if (c.todo) return Pages.pedido._cobrarCompletoDesde(ov);
+  const btn = ov.querySelector('#pp-confirmar');
+  btn.disabled = true;
+  try {
+    const r = await API.post(`/api/ordenes/${ordenId}/cobrar-parcial`, {
+      items: c.items, descuento: c.desc || 0, forma_pago: st.medio,
+      nombre: st.nombre.trim(), observaciones: st.obs.trim(), total_visto: c.total });
+    UI.closeModal(ov);
+    UI.toast(`Cobrado ${r.etiqueta}: ${UI.money(r.total, sym)} ✓`, 'ok', 3000);
+    // El ticket del parcial llega en la rama de impresión. Se queda en la mesa con el resto.
+    const ord = await Pages.pedido._recargar();
+    if (!ord) App.navigate('mesas');
+  } catch (e) {
+    btn.disabled = false;
+    const d = e.data || {};
+    if (e.status === 400 && d.todo) {
+      // Otro quitó productos mientras tanto: lo elegido ya es todo lo que queda
+      await Pages.pedido._ppRefrescar(ov, 'Ya no queda nada más en la mesa: podés cobrarla completa');
+      return;
+    }
+    if (e.status === 409 && d.pendientes) {
+      UI.closeModal(ov);
+      Pages.pedido._ofrecerEnviar(ordenId, 0, st);
+      return;
+    }
+    if (e.status === 409 && /probá de nuevo/.test(e.message || '')) { UI.toast(e.message, 'warn'); return; }
+    if (e.status === 409 && /cambió/.test(e.message || '')) {
+      await Pages.pedido._ppRefrescar(ov, 'La mesa cambió mientras elegías: revisá lo elegido');
+      return;
+    }
+    if (e.status === 409 || e.status === 404) {
+      // La mesa ya no está abierta (la cobró o la canceló otro usuario)
+      UI.closeModal(ov);
+      UI.toast(e.message, 'error', 4500);
+      const ord = await Pages.pedido._recargar().catch(() => null);
+      if (!ord) App.navigate('mesas');
+      return;
+    }
+    UI.toast(e.message, 'error');
+  }
+};
+
+/* Recarga los grupos (la mesa cambió) sin perder lo elegido ni lo escrito. */
+Pages.pedido._ppRefrescar = async function(ov, aviso) {
+  Pages.pedido._ppEstado(ov);
+  let ord = null;
+  try { ord = await Pages.pedido._recargar(); } catch (e) { UI.toast(e.message, 'error'); return; }
+  if (!ord) { UI.closeModal(ov); UI.toast('La mesa ya no está abierta', 'error'); App.navigate('mesas'); return; }
+  if (!Pages.pedido._puedeParcial(ord)) { UI.closeModal(ov); UI.toast('La mesa cambió: ya no alcanza para un cobro parcial', 'warn'); return; }
+  Pages.pedido._ppLista(ov);
+  UI.toast(aviso, 'warn', 4000);
+};
+
+/* D1: todo elegido -> cobro normal con lo ya cargado (medio, descuento, observaciones;
+   el nombre pasa a ser la referencia de la mesa). Después, como «Cobrar». */
+Pages.pedido._cobrarCompletoDesde = async function(ov) {
+  const sym = App.config().moneda || '$';
+  const { ordenId } = ov._pp;
+  const st = Pages.pedido._ppEstado(ov);
+  const c = Pages.pedido._ppCalculo(ov);
+  const btn = ov.querySelector('#pp-confirmar');
+  btn.disabled = true;
+  try {
+    const nombre = st.nombre.trim();
+    if (nombre && nombre !== (Pages.pedido._ref || '')) {
+      await API.put(`/api/ordenes/${ordenId}/referencia`, { referencia: nombre });
+      Pages.pedido._ref = nombre;
+    }
+    await API.post(`/api/ordenes/${ordenId}/cobrar`, { descuento: c.desc || 0, forma_pago: st.medio, observaciones: st.obs.trim() });
+    UI.closeAllModals();
+    UI.toast(`Mesa cobrada ✓ ${UI.money(c.total, sym)}`, 'ok', 2500);
+    API.post(`/api/ordenes/${ordenId}/imprimir-ticket`).catch(() => {});
+    setTimeout(() => App.navigate('mesas'), 500);
+  } catch (e) {
+    btn.disabled = false;
+    if (e.status === 409) {
+      UI.closeModal(ov); UI.toast(e.message, 'error', 4500);
+      const ord = await Pages.pedido._recargar().catch(() => null);
+      if (!ord) App.navigate('mesas');
+      return;
+    }
+    UI.toast(e.message, 'error');
+  }
 };

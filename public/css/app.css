@@ -949,3 +949,59 @@ textarea.form-control { resize:vertical; min-height:72px; }
   .pm-modal .modal-footer { flex-wrap:wrap; padding:10px 14px; }
   .pm-motivo { flex-basis:100%; }
 }
+
+/* ── Cobro parcial (pedido) ──────────────────────────────────────────────────
+   Lista agrupada con −/+ y «Todo» (botones de 44 px), totales y botones en el pie de la
+   ventana. En el celular: pantalla completa, la lista scrollea y el pie queda fijo. */
+.orden-actions { flex-wrap:wrap; }
+.orden-actions .orden-cobrar { flex-basis:100%; }
+.pp-cobrados { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 6px; font-size:12px; color:var(--text2);
+               background:color-mix(in srgb, var(--green) 10%, transparent); border:1px solid color-mix(in srgb, var(--green) 35%, transparent);
+               border-radius:var(--radius); padding:6px 8px; margin-bottom:8px; }
+.pp-cobrados-tit { font-weight:700; color:var(--green); }
+.pp-cobrado b { font-family:var(--mono); color:var(--text); }
+.pp-sep { color:var(--text3); }
+.pp-modal .modal-body { display:flex; flex-direction:column; gap:12px; }
+.pp-ayuda { font-size:13px; color:var(--text2); }
+.pp-lista { display:flex; flex-direction:column; border:1px solid var(--border); border-radius:var(--radius); }
+.pp-item { display:grid; grid-template-columns:1fr auto auto; align-items:center; gap:10px; padding:8px 10px; border-top:1px solid var(--border); }
+.pp-item:first-child { border-top:none; }
+.pp-item.sel { background:color-mix(in srgb, var(--amber) 9%, transparent); }
+.pp-info { min-width:0; }
+.pp-nom { font-size:14px; font-weight:600; overflow-wrap:anywhere; }
+.pp-nota { font-size:11px; color:var(--text3); overflow-wrap:anywhere; }
+.pp-precio { font-size:11px; color:var(--text3); font-family:var(--mono); }
+.pp-ctrl { display:flex; align-items:center; gap:6px; }
+.pp-btn { min-width:44px; height:44px; border-radius:var(--radius); background:var(--bg3); border:1.5px solid var(--border2);
+          color:var(--text); font-size:20px; font-weight:700; cursor:pointer; display:inline-flex; align-items:center; justify-content:center;
+          -webkit-tap-highlight-color:transparent; font-family:var(--font); }
+.pp-btn:hover:not(:disabled) { border-color:var(--amber2); }
+.pp-btn:disabled { opacity:.35; cursor:default; }
+.pp-btn-todo { font-size:13px; padding:0 10px; }
+.pp-cant { min-width:54px; text-align:center; font-family:var(--mono); font-size:16px; }
+.pp-de { color:var(--text3); font-size:12px; }
+.pp-imp { font-family:var(--mono); font-weight:700; color:var(--amber); min-width:86px; text-align:right; }
+.pp-todo-aviso { font-size:13px; color:var(--amber); background:color-mix(in srgb,var(--amber) 10%,transparent);
+                 border:1px solid color-mix(in srgb,var(--amber) 35%,transparent); border-radius:var(--radius); padding:8px 10px; }
+.pp-campos .form-group { margin-bottom:10px; }
+.pp-medios { margin-bottom:0; }
+.pp-modal .modal-footer { flex-direction:column; align-items:stretch; gap:10px; }
+.pp-totales { display:flex; flex-direction:column; gap:2px; }
+.pp-linea { display:flex; justify-content:space-between; font-size:12px; color:var(--text2); }
+.pp-total { display:flex; justify-content:space-between; font-size:20px; font-weight:700; font-family:var(--mono); color:var(--amber); }
+.pp-botones { display:flex; gap:8px; justify-content:flex-end; }
+.pp-botones .btn { min-height:44px; }
+@media(max-width:768px) {
+  .pp-modal { max-height:100dvh; height:100dvh; border-radius:0; }
+  .pp-modal .modal-body { padding:12px 14px; }
+  .pp-modal .modal-footer { padding:10px 14px calc(10px + env(safe-area-inset-bottom,0px)); }
+  .pp-item { grid-template-columns:1fr auto; gap:6px 8px; }
+  .pp-imp { grid-column:2; grid-row:1; min-width:0; }
+  .pp-ctrl { grid-column:1 / -1; justify-content:flex-end; }
+  .pp-botones .btn { flex:1; justify-content:center; }
+  /* cabecera del pedido: los botones no entran; se desliza en vez de cortarse */
+  .header-actions { min-width:0; overflow-x:auto; scrollbar-width:none; }
+  .header-actions::-webkit-scrollbar { display:none; }
+  .header-actions .btn { flex-shrink:0; }
+  .hdr-parcial-txt { display:none; }
+}
