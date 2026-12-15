@@ -7498,8 +7498,7 @@ td.c{{text-align:center;padding:2px 4px}}
 <tr class="th"><td>Mesa</td><td class="c">Hora</td><td>Pago</td><td class="r">Total</td></tr>
 {filas_mesas}
 <tr class="sub"><td colspan="3">Subtotal MESAS</td><td class="r">{fmt(total_mesas)}</td></tr>
-{f"<tr><td colspan='4'><small>{_ht(mesas_an_txt)} — no suman</small></td></tr>" if mesas_an_txt else ""}
-{f"<tr><td colspan='4'><small>{_ht(parc_an_txt)} — no suman</small></td></tr>" if parc_an_txt else ""}
+{f"<tr><td colspan='4'><small>{_ht(mesas_an_txt)} — no suman</small></td></tr>" if mesas_an_txt else ""}{f"<tr><td colspan='4'><small>{_ht(parc_an_txt)} — no suman</small></td></tr>" if parc_an_txt else ""}
 </table>
 <hr>
 <div class="sec">DELIVERY</div>
