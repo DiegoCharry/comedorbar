@@ -6517,10 +6517,10 @@ def print_bar_resumen():
     cant  = sum(v["qty"] for v in ventas)
     por_medio = _barra_por_medio(w)
 
-    def fmt(n): return f"{sym}{int(round(float(n or 0))):,}".replace(",",".")
+    def fmt(n): return f"{_ht(sym)}{int(round(float(n or 0))):,}".replace(",",".")
 
     filas = "".join(
-        f"<tr><td>{v['producto_nombre']}</td>"
+        f"<tr><td>{_ht(v['producto_nombre'])}</td>"
         f"<td class='c'>{v['qty']}</td>"
         f"<td class='r'>{fmt(v['precio'])}</td>"
         f"<td class='r'>{fmt(v['subtotal'])}</td></tr>"
@@ -6543,14 +6543,14 @@ td.c{{text-align:center;padding:3px 4px}}
 .th td{{font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;border-bottom:1px solid #000;padding-bottom:3px}}
 .tt td{{border-top:2px solid #000;padding-top:5px;font-weight:700;font-size:16px}}
 </style></head><body>
-{f'<div class="local">{cfg_nombre(cfg)}</div>' if cfg_nombre(cfg) else ""}
+{f'<div class="local">{_ht(cfg_nombre(cfg))}</div>' if cfg_nombre(cfg) else ""}
 <div class="titulo">Resumen BAR — {fecha}</div>
 <hr>
 <table>
 <tr class="th"><td>Producto</td><td class="c">Qty</td><td class="r">P.Unit</td><td class="r">Total</td></tr>
 {filas}
 <tr class="tt"><td colspan="2">TOTAL ({cant} items)</td><td></td><td class="r">{fmt(total)}</td></tr>
-{"".join(f"<tr><td colspan='3'>{_MEDIO_NOMBRE.get(m, m)}</td><td class='r'>{fmt(v)}</td></tr>" for m, v in sorted(por_medio.items()))}
+{"".join(f"<tr><td colspan='3'>{_ht(_MEDIO_NOMBRE.get(m, m))}</td><td class='r'>{fmt(v)}</td></tr>" for m, v in sorted(por_medio.items()))}
 </table>
 <hr>
 <div class="c" style="font-size:11px">{datetime.now().strftime('%d/%m/%Y %H:%M')}</div><br>
@@ -6598,7 +6598,7 @@ def print_reporte():
     for k, v in bar_medio.items():
         fp_tot[k] = fp_tot.get(k, 0) + v
 
-    def fmt(n): return f"{sym}{int(round(float(n or 0))):,}".replace(",",".")
+    def fmt(n): return f"{_ht(sym)}{int(round(float(n or 0))):,}".replace(",",".")
     def fmtt(s):
         if not s: return "—"
         try: return s[11:16]
@@ -6615,7 +6615,7 @@ def print_reporte():
             if ce == "pendiente":
                 partes.append("Pendiente de conteo")
             elif ce == "contado_tarde":
-                partes.append(f"Contado tarde ({cv.get('conteo_por') or ''} {str(cv.get('conteo_at') or '')[8:10]}/{str(cv.get('conteo_at') or '')[5:7]} "
+                partes.append(f"Contado tarde ({_ht(cv.get('conteo_por') or '')} {str(cv.get('conteo_at') or '')[8:10]}/{str(cv.get('conteo_at') or '')[5:7]} "
                               f"{str(cv.get('conteo_at') or '')[11:16]}): dif. {fmt(cv['diferencia'])}")
             elif cv.get("efectivo_no_contado"):
                 partes.append("Sin contar")
@@ -6626,22 +6626,22 @@ def print_reporte():
                 partes.append(f"Reabierto {nre} {'vez' if nre == 1 else 'veces'}")
             cierre_html = f"<div class='titulo'>{' — '.join(partes)}</div>"
             if cv.get("aviso"):
-                cierre_html += f"<div class='titulo'><small>{cv['aviso']}</small></div>"
+                cierre_html += f"<div class='titulo'><small>{_ht(cv['aviso'])}</small></div>"
         else:
             cierre_html = "<div class='titulo'>Sin cierre</div>"
 
     filas_bar = "".join(
-        f"<tr><td>{b['producto_nombre']}</td><td class='c'>{b['qty']}</td>"
+        f"<tr><td>{_ht(b['producto_nombre'])}</td><td class='c'>{b['qty']}</td>"
         f"<td class='r'>{fmt(b['precio'])}</td><td class='r'>{fmt(b['subtotal'])}</td></tr>"
         for b in bar) or "<tr><td colspan='4' class='c' style='color:#888'>Sin ventas</td></tr>"
 
     filas_mesas = "".join(
-        f"<tr><td>{m['mesa']}</td><td class='c'>{fmtt(m['cerrada_at'])}</td>"
-        f"<td>{m['forma_pago'] or '—'}</td><td class='r'>{fmt(m['total'])}</td></tr>"
+        f"<tr><td>{_ht(m['mesa'])}</td><td class='c'>{fmtt(m['cerrada_at'])}</td>"
+        f"<td>{_ht(m['forma_pago'] or '—')}</td><td class='r'>{fmt(m['total'])}</td></tr>"
         for m in mesas) or "<tr><td colspan='4' class='c' style='color:#888'>Sin cobros</td></tr>"
 
     filas_deliv = "".join(
-        f"<tr><td>{d['nombre']}</td><td>{d['forma_pago'] or '—'}</td>"
+        f"<tr><td>{_ht(d['nombre'])}</td><td>{_ht(d['forma_pago'] or '—')}</td>"
         f"<td class='r'>{fmt(d['total'])}</td></tr>"
         for d in deliv) or "<tr><td colspan='3' class='c' style='color:#888'>Sin deliveries</td></tr>"
 
@@ -6673,7 +6673,7 @@ def print_reporte():
             for t in (_txt_anuladas(_fichas_anuladas(wj)), _txt_mesas_anuladas(_mesas_anuladas(wj)),
                       _txt_deliveries_cancelados(_deliveries_cancelados(wj))):
                 if t:
-                    c["_etq"] += f"<br><small>{t}</small>"
+                    c["_etq"] += f"<br><small>{_ht(t)}</small>"
         if cierres_r:
             filas_h = "".join(
                 f"<tr{c['_estilo']}><td>{c['fecha']}{c['_etq']}</td><td class='r'>{fmt(c['total_ventas'])}</td>"
@@ -6709,7 +6709,7 @@ td.c{{text-align:center;padding:2px 4px}}
 .sub td{{border-top:1px dashed #aaa;padding-top:3px;font-weight:700}}
 .tt td{{border-top:2px solid #000;padding-top:5px;font-weight:700;font-size:15px}}
 </style></head><body>
-{f'<div class="local">{cfg_nombre(cfg)}</div>' if cfg_nombre(cfg) else ""}
+{f'<div class="local">{_ht(cfg_nombre(cfg))}</div>' if cfg_nombre(cfg) else ""}
 <div class="titulo">{titulo}</div>
 {cierre_html}
 <hr>
@@ -6718,8 +6718,8 @@ td.c{{text-align:center;padding:2px 4px}}
 <tr class="th"><td>Producto</td><td class="c">Qty</td><td class="r">P.Unit</td><td class="r">Total</td></tr>
 {filas_bar}
 <tr class="sub"><td colspan="2">Subtotal BARRA</td><td></td><td class="r">{fmt(total_bar)}</td></tr>
-{"".join(f"<tr><td colspan='3'>&nbsp;&nbsp;{_MEDIO_NOMBRE.get(k, k)}</td><td class='r'>{fmt(v)}</td></tr>" for k, v in sorted(bar_medio.items()))}
-{f"<tr><td colspan='4'><small>{anuladas_txt} — no suman</small></td></tr>" if anuladas_txt else ""}
+{"".join(f"<tr><td colspan='3'>&nbsp;&nbsp;{_ht(_MEDIO_NOMBRE.get(k, k))}</td><td class='r'>{fmt(v)}</td></tr>" for k, v in sorted(bar_medio.items()))}
+{f"<tr><td colspan='4'><small>{_ht(anuladas_txt)} — no suman</small></td></tr>" if anuladas_txt else ""}
 </table>
 <hr>
 <div class="sec">MESAS</div>
@@ -6727,7 +6727,7 @@ td.c{{text-align:center;padding:2px 4px}}
 <tr class="th"><td>Mesa</td><td class="c">Hora</td><td>Pago</td><td class="r">Total</td></tr>
 {filas_mesas}
 <tr class="sub"><td colspan="3">Subtotal MESAS</td><td class="r">{fmt(total_mesas)}</td></tr>
-{f"<tr><td colspan='4'><small>{mesas_an_txt} — no suman</small></td></tr>" if mesas_an_txt else ""}
+{f"<tr><td colspan='4'><small>{_ht(mesas_an_txt)} — no suman</small></td></tr>" if mesas_an_txt else ""}
 </table>
 <hr>
 <div class="sec">DELIVERY</div>
@@ -6735,7 +6735,7 @@ td.c{{text-align:center;padding:2px 4px}}
 <tr class="th"><td>Cliente</td><td>Pago</td><td class="r">Total</td></tr>
 {filas_deliv}
 <tr class="sub"><td colspan="2">Subtotal DELIVERY</td><td class="r">{fmt(total_delivery)}</td></tr>
-{f"<tr><td colspan='3'><small>{deliv_can_txt} — no suman</small></td></tr>" if deliv_can_txt else ""}
+{f"<tr><td colspan='3'><small>{_ht(deliv_can_txt)} — no suman</small></td></tr>" if deliv_can_txt else ""}
 </table>
 <hr>
 <div class="sec">VENTAS POR SECTOR</div>
@@ -6743,7 +6743,7 @@ td.c{{text-align:center;padding:2px 4px}}
 {historial_html}
 <hr>
 <div class="sec">POR FORMA DE PAGO</div>
-<table>{"".join(f"<tr><td colspan='3'>{_MEDIO_NOMBRE.get(k, k)}</td><td class='r'>{fmt(v)}</td></tr>" for k, v in sorted(fp_tot.items()) if abs(v) > 0.004)}</table>
+<table>{"".join(f"<tr><td colspan='3'>{_ht(_MEDIO_NOMBRE.get(k, k))}</td><td class='r'>{fmt(v)}</td></tr>" for k, v in sorted(fp_tot.items()) if abs(v) > 0.004)}</table>
 <table><tr class="tt"><td colspan="3">TOTAL GENERAL</td><td class="r">{fmt(total_gen)}</td></tr></table>
 <hr>
 <div class="c" style="font-size:10px">{datetime.now().strftime('%d/%m/%Y %H:%M')}</div><br>
@@ -6781,6 +6781,16 @@ def _html_por_sector(v, fmt):
     return "<table>" + "".join(filas) + "</table>"
 
 # ─── IMPRESIÓN ────────────────────────────────────────────────────────────────
+# Las páginas /print/ son HTML armado con f-strings y se abren en una ventana del mismo
+# origen (con la sesión de quien imprime): todo dato escrito por usuarios pasa por acá.
+# En texto alcanza con & < > (comillas y apóstrofes quedan iguales: el HTML con datos
+# normales no cambia); en atributos se escapan también las comillas.
+def _ht(v):
+    return _html.escape(str(v if v is not None else ""), quote=False)
+
+def _ha(v):
+    return _html.escape(str(v if v is not None else ""), quote=True)
+
 def get_config_dict():
     return {r["clave"]: r["valor"] for r in q("SELECT clave,valor FROM config")}
 
@@ -6820,7 +6830,7 @@ def print_ticket(oid):
     cfg   = get_config_dict()
     sym   = cfg.get("moneda","$")
 
-    def fmt(n): return f"{sym}{float(n or 0):,.2f}"
+    def fmt(n): return f"{_ht(sym)}{float(n or 0):,.2f}"
     def fdt(s):
         if not s: return ""
         try: d = datetime.fromisoformat(s); return d.strftime("%d/%m/%Y %H:%M")
@@ -6841,17 +6851,17 @@ def print_ticket(oid):
     rows_html = ""
     for it in merged.values():
         tot  = it["cantidad"] * it["precio"]
-        nota = f'<span class="nota">({it["notas"]})</span>' if it["notas"] else ""
-        rows_html += f"<tr><td>{it['nombre']}{nota}</td><td class='c'>{it['cantidad']}</td><td class='r'>{fmt(tot)}</td></tr>"
+        nota = f'<span class="nota">({_ht(it["notas"])})</span>' if it["notas"] else ""
+        rows_html += f"<tr><td>{_ht(it['nombre'])}{nota}</td><td class='c'>{it['cantidad']}</td><td class='r'>{fmt(tot)}</td></tr>"
 
     desc_row = f"<tr><td colspan='2'>Descuento</td><td style='text-align:right'>-{fmt(orden['descuento'])}</td></tr>" if float(orden.get("descuento",0))>0 else ""
     logo_src = cfg.get("logo_ticket") or cfg.get("logo") or ""
-    logo_tag = f'<img src="{logo_src}" style="max-height:60px;max-width:64mm;display:block;margin:0 auto 6px" alt="logo">' if logo_src else ""
+    logo_tag = f'<img src="{_ha(logo_src)}" style="max-height:60px;max-width:64mm;display:block;margin:0 auto 6px" alt="logo">' if logo_src else ""
 
     # Sin forma de pago es el PRE-ticket: así se titula y no lleva la línea «Pago:».
     # Con forma de pago el HTML queda exactamente como antes.
     tipo_txt  = "Ticket" if orden.get("forma_pago") else "Pre-ticket"
-    pago_html = f'<div class="pago">Pago: <b>{orden.get("forma_pago","—")}</b></div>\n<hr>\n' if orden.get("forma_pago") else ""
+    pago_html = f'<div class="pago">Pago: <b>{_ht(orden.get("forma_pago","—"))}</b></div>\n<hr>\n' if orden.get("forma_pago") else ""
     alias_html = ""
     if not orden.get("forma_pago"):          # misma condición que el pre-ticket ESC/POS
         lineas = _alias_pre_ticket(cfg)
@@ -6880,11 +6890,11 @@ td.c{{text-align:center;white-space:nowrap;padding:3px 4px}}
 .pago{{font-size:13px;margin:2px 0}}.pie{{font-size:12px;margin-top:4px}}
 </style></head><body>
 {logo_tag}
-{f'<div class="c local">{cfg_nombre(cfg)}</div>' if cfg_nombre(cfg) else ""}
-{f'<div class="c sub">{cfg["direccion"]}</div>' if cfg.get("direccion") else ""}
-{f'<div class="c sub">Tel: {cfg["telefono"]}</div>' if cfg.get("telefono") else ""}
+{f'<div class="c local">{_ht(cfg_nombre(cfg))}</div>' if cfg_nombre(cfg) else ""}
+{f'<div class="c sub">{_ht(cfg["direccion"])}</div>' if cfg.get("direccion") else ""}
+{f'<div class="c sub">Tel: {_ht(cfg["telefono"])}</div>' if cfg.get("telefono") else ""}
 <hr>
-<div class="c mesa">{mesa["nombre"]} &mdash; {tipo_txt} #{oid}</div>
+<div class="c mesa">{_ht(mesa["nombre"])} &mdash; {tipo_txt} #{oid}</div>
 <div class="c fecha">{fdt(orden.get("cerrada_at") or datetime.now().isoformat())}</div>
 <hr>
 <table>
@@ -6893,7 +6903,7 @@ td.c{{text-align:center;white-space:nowrap;padding:3px 4px}}
 <tr class="tt"><td colspan="2">TOTAL</td><td class="r">{fmt(orden["total"])}</td></tr>
 </table>
 <hr>
-{alias_html}{pago_html}<div class="c pie">{cfg.get("ticket_pie","!Gracias por su visita!")}</div><br>
+{alias_html}{pago_html}<div class="c pie">{_ht(cfg.get("ticket_pie","!Gracias por su visita!"))}</div><br>
 <script>window.onload=()=>{{window.print()}}</script></body></html>"""
     return html, 200, {"Content-Type":"text/html;charset=utf-8"}
 
@@ -7145,8 +7155,8 @@ def print_comanda(oid):
             cli_html = f'<div class="c b cli">Cliente: {_html.escape(nombre)}</div>'
 
     rows_html = "".join(
-        f'<div class="item"><span class="ctd">{it["cantidad"]}x</span> {it["nombre_snapshot"]}'
-        f'{"<div class=nota>→ "+it["notas"]+"</div>" if it.get("notas") else ""}</div>'
+        f'<div class="item"><span class="ctd">{it["cantidad"]}x</span> {_ht(it["nombre_snapshot"])}'
+        f'{"<div class=nota>→ "+_ht(it["notas"])+"</div>" if it.get("notas") else ""}</div>'
         for it in items
     ) or '<div style="text-align:center">Sin items pendientes</div>'
 
@@ -7155,7 +7165,7 @@ def print_comanda(oid):
 .c{{text-align:center}}.b{{font-weight:bold}}.xl{{font-size:22px}}hr{{border:none;border-top:2px solid #000;margin:5px 0}}
 .item{{margin:3px 0}}.nota{{font-size:11px;margin-left:12px}}.ctd{{font-size:18px;font-weight:bold}}{_CSS_CLI_COMANDA if cli_html else ""}</style></head><body>
 <div class="c b">─── COMANDA ───</div>
-<div class="c xl b">{mesa["nombre"]}</div>
+<div class="c xl b">{_ht(mesa["nombre"])}</div>
 <div class="c b">{hora} — #{oid}</div>{cli_html}<hr>{rows_html}<hr>
 <script>window.onload=()=>{{window.print()}}</script></body></html>"""
     return html, 200, {"Content-Type":"text/html;charset=utf-8"}
