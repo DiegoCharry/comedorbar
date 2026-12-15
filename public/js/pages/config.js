@@ -131,7 +131,7 @@ Pages.config = async function() {
                   style="width:72px;height:72px;object-fit:contain;border-radius:8px;border:1px solid var(--border);background:var(--bg3)"
                   onerror="this.src='/img/no-image.svg'">
                 <div>
-                  <input type="file" id="file-logo" accept="image/*" style="display:none"
+                  <input type="file" id="file-logo" accept="image/png,image/jpeg,image/webp,image/gif" style="display:none"
                     onchange="Pages.config._uploadLogo('logo')">
                   <button class="btn btn-ghost btn-sm" onclick="document.getElementById('file-logo').click()">Seleccionar logo</button>
                 </div>
@@ -144,7 +144,7 @@ Pages.config = async function() {
                   style="width:72px;height:72px;object-fit:contain;border-radius:8px;border:1px solid var(--border);background:var(--bg3)"
                   onerror="this.src='/img/no-image.svg'">
                 <div>
-                  <input type="file" id="file-logo-ticket" accept="image/*" style="display:none"
+                  <input type="file" id="file-logo-ticket" accept="image/png,image/jpeg,image/webp,image/gif" style="display:none"
                     onchange="Pages.config._uploadLogo('logo_ticket')">
                   <button class="btn btn-ghost btn-sm" onclick="document.getElementById('file-logo-ticket').click()">Seleccionar logo</button>
                   <p style="font-size:11px;color:var(--text3);margin-top:6px;line-height:1.4">

@@ -2332,6 +2332,46 @@ def delete_cat(cid):
             q("DELETE FROM formatos WHERE id=?", (f["id"],))
     return jsonify({"ok":True})
 
+# ─── Imágenes subidas (logos y productos) ─────────────────────────────────────
+# Se sirven desde el mismo origen que la app: no se confía en el nombre del archivo ni
+# en el content_type que manda el navegador. Pillow abre la imagen y la extensión sale
+# del formato REAL (un «logo.html» que dice ser image/png no puede quedar como .html).
+# Se guardan los bytes originales (sin recomprimir).
+import io as _io
+_IMG_FORMATOS   = {"PNG": ".png", "JPEG": ".jpg", "WEBP": ".webp", "GIF": ".gif"}
+_IMG_MAX_LADO   = 4000                      # píxeles por lado
+_LOGO_MAX_BYTES = 2 * 1024 * 1024           # 2 MB (el límite general del pedido es 4 MB)
+
+class ImagenError(ValueError):
+    """Imagen subida que no sirve: 400 con este mensaje."""
+
+def _imagen_valida(file, que="La imagen", max_bytes=None):
+    """(bytes, extensión según el formato real) o ImagenError."""
+    datos = file.read()
+    if not datos:
+        raise ImagenError(f"{que}: el archivo está vacío.")
+    if max_bytes and len(datos) > max_bytes:
+        raise ImagenError(f"{que}: hasta {max_bytes // (1024 * 1024)} MB (el archivo tiene {len(datos) / 1048576:.1f} MB).")
+    no_sirve = f"{que} tiene que ser una imagen PNG, JPG, WEBP o GIF."
+    try:
+        from PIL import Image
+        with Image.open(_io.BytesIO(datos)) as im:
+            fmt, (w, h) = im.format, im.size
+            im.verify()
+    except Exception as ex:
+        if type(ex).__name__ == "DecompressionBombError":
+            raise ImagenError(f"{que}: hasta {_IMG_MAX_LADO}×{_IMG_MAX_LADO} píxeles.")
+        raise ImagenError(no_sirve)
+    if fmt not in _IMG_FORMATOS:
+        raise ImagenError(no_sirve)
+    if w > _IMG_MAX_LADO or h > _IMG_MAX_LADO:
+        raise ImagenError(f"{que}: hasta {_IMG_MAX_LADO}×{_IMG_MAX_LADO} píxeles (tiene {w}×{h}).")
+    return datos, _IMG_FORMATOS[fmt]
+
+@app.errorhandler(413)
+def _demasiado_grande(_e):
+    return jsonify({"error": f"El archivo es demasiado grande (hasta {app.config['MAX_CONTENT_LENGTH'] // (1024 * 1024)} MB)."}), 413
+
 # ─── PRODUCTOS ────────────────────────────────────────────────────────────────
 ALLOWED_IMG = {"image/jpeg","image/png","image/webp","image/gif"}
 
@@ -3179,11 +3219,14 @@ def upload_logo():
     if g.user["rol"] not in ("admin","owner"): return jsonify({"error":"Sin permiso"}), 403
     f = request.files.get("logo")
     if not f: return jsonify({"error":"Sin archivo"}), 400
-    ext   = Path(f.filename).suffix or ".png"
+    try:
+        datos, ext = _imagen_valida(f, "El logo", _LOGO_MAX_BYTES)
+    except ImagenError as ex:
+        return jsonify({"error": str(ex)}), 400        # el logo anterior queda como estaba
     fname = f"logo{ext}"
     for old in IMG_LOGO.glob("logo.*"):
         old.unlink(missing_ok=True)
-    f.save(IMG_LOGO / fname)
+    (IMG_LOGO / fname).write_bytes(datos)
     ruta = f"/img/logos/{fname}"
     q("UPDATE config SET valor=? WHERE clave='logo'", (ruta,))
     return jsonify({"ok":True,"ruta":ruta})
@@ -3194,11 +3237,14 @@ def upload_logo_ticket():
     if g.user["rol"] not in ("admin","owner"): return jsonify({"error":"Sin permiso"}), 403
     f = request.files.get("logo")
     if not f: return jsonify({"error":"Sin archivo"}), 400
-    ext   = Path(f.filename).suffix or ".png"
+    try:
+        datos, ext = _imagen_valida(f, "El logo del ticket", _LOGO_MAX_BYTES)
+    except ImagenError as ex:
+        return jsonify({"error": str(ex)}), 400
     fname = f"logo_ticket{ext}"
     for old in IMG_LOGO.glob("logo_ticket.*"):
         old.unlink(missing_ok=True)
-    f.save(IMG_LOGO / fname)
+    (IMG_LOGO / fname).write_bytes(datos)
     ruta = f"/img/logos/{fname}"
     q("INSERT OR IGNORE INTO config (clave,valor) VALUES ('logo_ticket','')", ())
     q("UPDATE config SET valor=? WHERE clave='logo_ticket'", (ruta,))
