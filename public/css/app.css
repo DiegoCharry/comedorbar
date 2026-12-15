@@ -961,6 +961,8 @@ textarea.form-control { resize:vertical; min-height:72px; }
 .pp-cobrados-tit { font-weight:700; color:var(--green); }
 .pp-cobrado b { font-family:var(--mono); color:var(--text); }
 .pp-sep { color:var(--text3); }
+.pp-cobrados-todos { display:contents; }
+.pp-cobrados-corto { display:none; }
 .pp-modal .modal-body { display:flex; flex-direction:column; gap:12px; }
 .pp-ayuda { font-size:13px; color:var(--text2); }
 .pp-lista { display:flex; flex-direction:column; border:1px solid var(--border); border-radius:var(--radius); }
@@ -1004,4 +1006,16 @@ textarea.form-control { resize:vertical; min-height:72px; }
   .header-actions::-webkit-scrollbar { display:none; }
   .header-actions .btn { flex-shrink:0; }
   .hdr-parcial-txt { display:none; }
+  /* franja «Cobrado» en una sola linea: el primero con elipsis y «+N» si hay mas */
+  .pp-cobrados { flex-wrap:nowrap; padding:4px 8px; margin-bottom:6px; }
+  .pp-cobrados-todos { display:none; }
+  .pp-cobrados-corto { display:flex; align-items:baseline; gap:6px; min-width:0; flex:1; }
+  .pp-corto-txt { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .pp-corto-mas { flex-shrink:0; font-weight:700; color:var(--text); }
+  /* pie del pedido: los tres botones en una fila (la lista recupera el alto) */
+  .orden-footer { padding:10px 12px; }
+  .orden-actions { flex-wrap:nowrap; gap:6px; margin-top:8px; }
+  .orden-actions .orden-cobrar { flex-basis:auto; }
+  .orden-actions .btn { padding-left:6px; padding-right:6px; white-space:nowrap; }
+  .orden-actions .btn-ghost svg { display:none; }
 }
