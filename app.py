@@ -642,6 +642,15 @@ def init_db():
     # Migración: hora del pre-ticket emitido (NULL = sin pre-ticket vigente)
     if "preticket_at" not in [r[1] for r in db.execute("PRAGMA table_info(ordenes)").fetchall()]:
         db.execute("ALTER TABLE ordenes ADD COLUMN preticket_at TEXT DEFAULT NULL")
+    # Migración: cobro parcial. parcial_de = orden original de la que se separó un cobro
+    # parcial (NULL = orden normal); cobrado_por = usuario que cobró (también el cobro
+    # total); anulada_at = hora de anulación de un parcial (cerrada_at sigue siendo la
+    # hora del cobro). Solo columnas nuevas, sin tocar el CHECK de estado.
+    _ocols = [r[1] for r in db.execute("PRAGMA table_info(ordenes)").fetchall()]
+    for _col, _decl in (("parcial_de", "INTEGER"), ("cobrado_por", "TEXT"), ("anulada_at", "TEXT")):
+        if _col not in _ocols:
+            db.execute(f"ALTER TABLE ordenes ADD COLUMN {_col} {_decl}")
+    db.commit()
     # Migración: tabla activity_log
     db.execute("""CREATE TABLE IF NOT EXISTS activity_log (
         id             INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1975,6 +1984,9 @@ def get_orden_mesa(mesa_id):
                               LEFT JOIN productos p ON p.id=oi.producto_id
                               WHERE oi.orden_id=? ORDER BY oi.created_at""", (orden["id"],)))
     orden["items"] = items
+    db = get_db()
+    orden["grupos"] = _grupos_publicos(_grupos_en(db, orden["id"]))      # para el cobro parcial
+    orden["parciales"] = _parciales_en(db, orden["id"])
     return jsonify(orden)
 
 # Con un cierre vigente en la jornada actual no se abren mesas ni se cargan, cambian o
@@ -2006,10 +2018,24 @@ def _ref_cliente(v):
 
 # ─── Cambios de una orden: solo con la orden ABIERTA y en una transaccion ─────
 # q()/insert() hacen commit en cada sentencia. Los cambios de items, referencia, envio a
-# cocina y el cobro se hacen dentro de _tx() (BEGIN IMMEDIATE: un solo escritor a la vez):
-# se vuelve a leer el estado de la orden adentro, asi dos usuarios sobre la misma mesa no
-# pisan un cobro ni agregan productos a una orden que otro acaba de cobrar.
-# Adentro de _tx() no se usa q()/insert()/log_action() (harian commit a mitad).
+# cocina, el cobro y el cobro parcial se hacen dentro de _tx() (BEGIN IMMEDIATE: un solo
+# escritor a la vez): se vuelve a leer el estado de la orden adentro, asi dos usuarios
+# sobre la misma mesa no pisan un cobro ni agregan productos a una orden que otro acaba
+# de cobrar.
+#
+# PATRON (todo o nada):
+#   1. AFUERA de la transaccion: leer lo que usa q()/config (get_config_dict, moneda,
+#      _jornada_corte, medios_activos, _estado_caja) y validar el cuerpo del pedido.
+#   2. def hacer(db): ... con SOLO db.execute(...). Volver a leer la orden ahi
+#      (_orden_abierta_en) y validar contra lo que hay AHORA. Para cortar: raise
+#      _Rechazo(msg, status) -> rollback y {"error": msg}. El log va adentro con
+#      _log_en(db, ...) para que quede o no quede junto con el cambio.
+#   3. return _en_tx(hacer): BEGIN IMMEDIATE ... COMMIT; cualquier excepcion = ROLLBACK.
+#      Base ocupada mas de 5 s (timeout de sqlite3) -> 409 "probá de nuevo".
+# Adentro NO: q(), qone(), insert(), log_action(), get_config_dict(), _estado_caja(),
+# jornada_de() sin corte, medios_activos(), _fmt_plata() sin sym (todos hacen commit y
+# cerrarian la transaccion a mitad). Ayudantes que reciben db: _orden_abierta_en,
+# _recalc_en, _sin_preticket_en, _cierre_bloquea_en, _grupos_en, _separar_items, _log_en.
 from contextlib import contextmanager as _contextmanager
 
 _MSG_ORDEN_NO_ABIERTA = "La mesa ya no está abierta (se cobró o se canceló): actualizá la pantalla"
@@ -2076,6 +2102,25 @@ def _cantidad_valida(v, nombre="La cantidad"):
 def _json_obj():
     d = request.get_json(silent=True)
     return d if isinstance(d, dict) else {}
+
+def _log_en(db, accion, detalle=""):
+    """log_action dentro de una _tx(): mismo registro, sin commit propio (si la
+    transaccion se deshace, el registro tampoco queda)."""
+    u = g.user if hasattr(g, "user") else {}
+    db.execute("INSERT INTO activity_log (usuario_nombre,usuario_color,accion,detalle) VALUES (?,?,?,?)",
+               (u.get("nombre", "") or "", u.get("color", "") or "", accion, detalle or ""))
+
+def _cierre_bloquea_en(db, ahora, corte):
+    """Lo mismo que _estado_caja()["cierre"] is not None (cierre vigente en la jornada
+    actual), leido dentro de la transaccion: un cierre hecho mientras se esperaba el
+    turno de escritura tambien se respeta."""
+    hoy = jornada_de(ahora, corte).isoformat()
+    ap = db.execute("SELECT created_at FROM aperturas_caja ORDER BY id DESC LIMIT 1").fetchone()
+    if ap is None:
+        return db.execute("SELECT 1 FROM cierres_caja WHERE fecha=? AND reabierta=0 LIMIT 1", (hoy,)).fetchone() is not None
+    c = db.execute("SELECT fecha FROM cierres_caja WHERE reabierta=0 AND julianday(created_at) >= julianday(?) "
+                   "ORDER BY id DESC LIMIT 1", (ap["created_at"],)).fetchone()
+    return c is not None and c["fecha"] == hoy
 
 @app.post("/api/ordenes/abrir/<int:mesa_id>")
 @auth_required
@@ -2236,7 +2281,7 @@ def enviar_cocina(oid):
         log_action("Envió a cocina", f"{orden['mesa'] if orden else 'Mesa'} — {n} item{'s' if n!=1 else ''}")
     return r
 
-def _descuento_valido(v, subtotal, sym="$"):
+def _descuento_valido(v, subtotal, sym="$", de="de la mesa"):
     """Descuento como numero 0 <= desc <= subtotal (vacio = 0). _Rechazo 400 si no."""
     if v in (None, ""):
         return 0.0
@@ -2248,7 +2293,7 @@ def _descuento_valido(v, subtotal, sym="$"):
         raise _Rechazo("Descuento inválido", 400)
     desc = round(desc, 2)
     if desc < 0 or desc > round(float(subtotal or 0), 2):
-        raise _Rechazo(f"El descuento tiene que estar entre {_fmt_plata(0, sym)} y el subtotal de la mesa "
+        raise _Rechazo(f"El descuento tiene que estar entre {_fmt_plata(0, sym)} y el subtotal {de} "
                        f"({_fmt_plata(subtotal or 0, sym)})", 400)
     return desc
 
@@ -2276,35 +2321,231 @@ def cobrar(oid):
     if err: return jsonify({"error": err}), 400
     obs = d.get("observaciones", "")
     sym = get_config_dict().get("moneda", "$")
-    res = {}
+    corte = _jornada_corte()
     def hacer(db):
         o = _orden_abierta_en(db, oid)
+        ahora = _ahora()
+        if _cierre_bloquea_en(db, ahora, corte):
+            raise _Rechazo(_MSG_CAJA_CERRADA, 403)
         # Una mesa sin productos no se cobra (seria una venta de $0): se libera.
         if not db.execute("SELECT 1 FROM orden_items WHERE orden_id=? AND cantidad>0 LIMIT 1", (oid,)).fetchone():
             raise _Rechazo("La mesa no tiene productos: liberala", 400)
         subtotal = float(o["subtotal"] or 0)
         desc  = _descuento_valido(d.get("descuento", 0), subtotal, sym)
         total = max(0, subtotal - desc)
-        now   = _ahora().isoformat()
         cur = db.execute("UPDATE ordenes SET estado='pagada',cerrada_at=?,descuento=?,total=?,forma_pago=?,forma_pago2=?,"
-                         "monto_pago2=?,observaciones=?,preticket_at=NULL WHERE id=? AND estado='abierta'",
-                         (now, desc, total, fp1, fp2, mp2, obs, oid))
+                         "monto_pago2=?,observaciones=?,preticket_at=NULL,cobrado_por=? WHERE id=? AND estado='abierta'",
+                         (ahora.isoformat(), desc, total, fp1, fp2, mp2, obs, g.user.get("nombre", "") or "", oid))
         if cur.rowcount != 1:
             raise _Rechazo(_MSG_ORDEN_NO_ABIERTA, 409)
-        res["pend"] = db.execute("SELECT COUNT(*) FROM orden_items WHERE orden_id=? AND enviado_cocina=0", (oid,)).fetchone()[0] or 0
+        pend = db.execute("SELECT COUNT(*) FROM orden_items WHERE orden_id=? AND enviado_cocina=0", (oid,)).fetchone()[0] or 0
         db.execute("UPDATE orden_items SET enviado_cocina=1,enviado_at=? WHERE orden_id=? AND enviado_cocina=0",
                    (datetime.now().isoformat(), oid))
-        res["total"], res["mesa_id"] = total, o["mesa_id"]
+        mesa = db.execute("SELECT nombre FROM mesas WHERE id=?", (o["mesa_id"],)).fetchone()
+        nom  = mesa["nombre"] if mesa else "Mesa"
+        # Saldo de una mesa con cobros parciales: el log dice cuanto se cobro antes
+        np_, tp_ = db.execute("SELECT COUNT(*), COALESCE(SUM(total),0) FROM ordenes WHERE parcial_de=? AND estado='pagada'",
+                              (oid,)).fetchone()
+        antes = (f" (antes: {np_} parcial{'es' if np_ != 1 else ''}, {_fmt_plata(tp_, sym)})" if np_ else "")
+        _log_en(db, "Cobró mesa", f"{nom} — {sym}{int(total):,}".replace(",", ".") + antes)
+        if pend:
+            _log_en(db, "Envió a cocina", f"{nom} — {pend} item{'s' if pend != 1 else ''}")
         return jsonify({"ok":True,"total":total})
-    r = _en_tx(hacer)
-    if "total" in res:
-        mesa = row_to_dict(qone("SELECT nombre FROM mesas WHERE id=?", (res["mesa_id"],)))
-        nom  = mesa['nombre'] if mesa else 'Mesa'
-        log_action("Cobró mesa", f"{nom} — {sym}{int(res['total']):,}".replace(",","."))
-        if res["pend"]:
-            n = res["pend"]
-            log_action("Envió a cocina", f"{nom} — {n} item{'s' if n!=1 else ''}")
-    return r
+    return _en_tx(hacer)
+
+# ─── Cobro parcial ────────────────────────────────────────────────────────────
+# Se separan productos de una mesa ABIERTA a una orden nueva ya 'pagada' (parcial_de =
+# la original, mismos mesa_id/mesero_id/abierta_at, referencia = nombre de quien paga).
+# Los items se MUEVEN (fila entera) o se PARTEN (la fila original baja y la hija recibe
+# una copia con los mismos snapshots): nunca se copian ni se recalculan precios, asi
+# caja, cierre, reportes y top productos suman cada unidad una sola vez.
+#
+# Grupo (clave): producto + formato + notas + precio. "Cerveza x6" puede estar en tres
+# filas (2+2+2 enviadas en momentos distintos) y se elige como un solo grupo. La clave
+# lleva tambien la cantidad que el grupo tenia: si el grupo cambio (otro cobro parcial,
+# un agregado o quitado, el segundo toque de un doble clic) el pedido es viejo y se
+# responde 409 "La mesa cambió" sin tocar nada.
+_MSG_MESA_CAMBIO   = "La mesa cambió mientras elegías: revisá el cobro parcial"
+_MSG_PARCIAL_TODO  = "Elegiste todo lo que queda en la mesa: para cobrar todo usá Cobrar"
+_MSG_PARCIAL_PEND  = "Hay productos elegidos sin enviar a cocina/barra: enviá primero"
+_OBS_MAX = 300
+
+def _clave_grupo(it, cantidad):
+    base = json.dumps([it["producto_id"], it["presentacion_id"], it["notas"] or "",
+                       round(float(it["precio_snapshot"] or 0), 2)], ensure_ascii=False)
+    return hashlib.sha1(base.encode("utf-8")).hexdigest()[:16] + "-" + str(int(cantidad))
+
+def _grupos_en(db, oid):
+    """Items de la orden agrupados por producto+formato+notas+precio, en el orden en que
+    se cargaron. Cada grupo: clave, nombre, precio, notas, formato, cantidad, pendientes
+    (sin enviar a cocina/barra) y filas (Row, de la mas vieja a la mas nueva)."""
+    filas = db.execute("SELECT * FROM orden_items WHERE orden_id=? AND cantidad>0 ORDER BY created_at, id", (oid,)).fetchall()
+    grupos, orden = {}, []
+    for f in filas:
+        k = (f["producto_id"], f["presentacion_id"], f["notas"] or "", round(float(f["precio_snapshot"] or 0), 2))
+        if k not in grupos:
+            grupos[k] = {"nombre": f["nombre_snapshot"], "precio": round(float(f["precio_snapshot"] or 0), 2),
+                         "notas": f["notas"] or "", "formato": f["presentacion_nombre"] or "",
+                         "producto_id": f["producto_id"], "cantidad": 0, "pendientes": 0, "filas": []}
+            orden.append(k)
+        gr = grupos[k]
+        gr["cantidad"] += int(f["cantidad"]); gr["filas"].append(f)
+        if not f["enviado_cocina"]:
+            gr["pendientes"] += int(f["cantidad"])
+    out = []
+    for k in orden:
+        gr = grupos[k]; gr["clave"] = _clave_grupo(gr["filas"][0], gr["cantidad"]); out.append(gr)
+    return out
+
+def _grupos_publicos(grupos):
+    return [{k: v for k, v in gr.items() if k != "filas"} for gr in grupos]
+
+def _separar_items(db, origen, destino, seleccion):
+    """Motor de particion (reutilizable: cobro parcial; despues, pasar items entre mesas).
+    seleccion = {clave: cantidad}. Valida TODO contra los items actuales de `origen`
+    antes de tocar nada (_Rechazo 409 si una clave no existe o no alcanza) y despues
+    mueve filas enteras a `destino` (de la mas vieja a la mas nueva) o parte la ultima:
+    la original baja su cantidad y `destino` recibe una copia de TODAS sus columnas
+    (snapshots, sector, formato, envio a cocina, hora) con la cantidad separada.
+    Devuelve [(grupo, cantidad)]. No recalcula totales ni valida estados: eso es del
+    llamador, dentro de la misma _tx()."""
+    grupos = {gr["clave"]: gr for gr in _grupos_en(db, origen)}
+    for clave, cant in seleccion.items():
+        gr = grupos.get(clave)
+        if gr is None or not (1 <= cant <= gr["cantidad"]):
+            raise _Rechazo(_MSG_MESA_CAMBIO, 409)
+    cols = ",".join(r[1] for r in db.execute("PRAGMA table_info(orden_items)").fetchall()
+                    if r[1] not in ("id", "orden_id", "cantidad"))
+    hecho = []
+    for clave, cant in seleccion.items():
+        falta = cant
+        for f in grupos[clave]["filas"]:
+            if falta <= 0:
+                break
+            if f["cantidad"] <= falta:
+                db.execute("UPDATE orden_items SET orden_id=? WHERE id=? AND orden_id=?", (destino, f["id"], origen))
+                falta -= f["cantidad"]
+            else:
+                db.execute("UPDATE orden_items SET cantidad=cantidad-? WHERE id=? AND orden_id=?", (falta, f["id"], origen))
+                db.execute(f"INSERT INTO orden_items (orden_id,cantidad,{cols}) SELECT ?,?,{cols} FROM orden_items WHERE id=?",
+                           (destino, falta, f["id"]))
+                falta = 0
+        hecho.append((grupos[clave], cant))
+    return hecho
+
+def _etiqueta_parcial(k, nombre=""):
+    """«Parcial 2 (Raúl)» o «Parcial 2»."""
+    return f"Parcial {k}" + (f" ({nombre})" if nombre else "")
+
+def _parciales_en(db, oid):
+    """Cobros parciales de la orden original oid, numerados k = 1, 2... por orden de
+    creacion (los anulados cuentan: un numero nunca se reusa)."""
+    out = []
+    for k, r in enumerate(db.execute("SELECT id, referencia, total, forma_pago, cerrada_at, estado, anulada_at, cobrado_por "
+                                     "FROM ordenes WHERE parcial_de=? ORDER BY id", (oid,)).fetchall(), 1):
+        out.append({"id": r["id"], "parcial_k": k, "etiqueta": _etiqueta_parcial(k, r["referencia"] or ""),
+                    "nombre": r["referencia"] or "", "total": r["total"], "forma_pago": r["forma_pago"],
+                    "cerrada_at": r["cerrada_at"], "estado": r["estado"], "anulada_at": r["anulada_at"],
+                    "cobrado_por": r["cobrado_por"] or ""})
+    return out
+
+def _parcial_k_en(db, hija):
+    """(k, original) del parcial `hija`; (None, None) si no es un parcial."""
+    r = db.execute("SELECT parcial_de FROM ordenes WHERE id=?", (hija,)).fetchone()
+    if not r or r["parcial_de"] is None:
+        return None, None
+    k = db.execute("SELECT COUNT(*) FROM ordenes WHERE parcial_de=? AND id<=?", (r["parcial_de"], hija)).fetchone()[0]
+    return int(k), r["parcial_de"]
+
+def _numero_finito(v):
+    if isinstance(v, (bool, list, dict)) or v in (None, ""):
+        return None
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return None
+    return x if x == x and abs(x) != float("inf") else None
+
+@app.post("/api/ordenes/<int:oid>/cobrar-parcial")
+@auth_required
+def cobrar_parcial(oid):
+    """Cobra una parte de una mesa abierta. Cuerpo: {items: [{clave, cantidad}],
+    descuento, forma_pago, nombre, observaciones, total_visto}. Todo en una transaccion:
+    o se crea la orden pagada con sus items, se descuenta de la mesa y queda el log, o
+    no cambia nada. Mismos permisos y misma regla de caja que Cobrar."""
+    d = _json_obj()
+    if not qone("SELECT 1 FROM ordenes WHERE id=?", (oid,)):
+        return jsonify({"error": "Orden no encontrada"}), 404
+    if _estado_caja()["cierre"]:
+        return jsonify({"error": _MSG_CAJA_CERRADA}), 403
+    sel_raw = d.get("items")
+    if not isinstance(sel_raw, list) or not sel_raw:
+        return jsonify({"error": "Elegí al menos un producto para el cobro parcial"}), 400
+    sel = {}
+    for x in sel_raw:
+        if not isinstance(x, dict) or not isinstance(x.get("clave"), str) or not x["clave"].strip():
+            return jsonify({"error": "Selección inválida"}), 400
+        try:
+            cant = _cantidad_valida(x.get("cantidad"))
+        except _Rechazo as r:
+            return jsonify({"error": r.msg}), r.status
+        sel[x["clave"].strip()] = sel.get(x["clave"].strip(), 0) + cant
+    # Un solo medio por parcial (sin pago dividido)
+    if str(d.get("forma_pago2") or "").strip() or (_numero_finito(d.get("monto_pago2")) or 0) != 0:
+        return jsonify({"error": "El cobro parcial se paga con un solo medio de pago"}), 400
+    fp = str(d.get("forma_pago") or medios_activos()[0]).strip()
+    err = _medio_rechazado(fp)
+    if err:
+        return jsonify({"error": err}), 400
+    total_visto = _numero_finito(d.get("total_visto"))
+    if total_visto is None:
+        return jsonify({"error": "Falta el total que se ve en pantalla (total_visto)"}), 400
+    nombre = _ref_cliente(d.get("nombre", ""))
+    obs = " ".join(_sin_control(d.get("observaciones", "") or "").split())[:_OBS_MAX]
+    sym, corte = get_config_dict().get("moneda", "$"), _jornada_corte()
+    medio_txt = _MEDIO_NOMBRE.get(fp.lower(), fp)
+    def hacer(db):
+        o = _orden_abierta_en(db, oid)
+        ahora = _ahora()
+        if _cierre_bloquea_en(db, ahora, corte):
+            raise _Rechazo(_MSG_CAJA_CERRADA, 403)
+        grupos = {gr["clave"]: gr for gr in _grupos_en(db, oid)}
+        for clave, cant in sel.items():
+            if clave not in grupos or cant > grupos[clave]["cantidad"]:
+                raise _Rechazo(_MSG_MESA_CAMBIO, 409)
+        if any(grupos[c]["pendientes"] for c in sel):
+            raise _Rechazo(_MSG_PARCIAL_PEND, 409, pendientes=True)
+        if sum(sel.values()) >= sum(gr["cantidad"] for gr in grupos.values()):
+            raise _Rechazo(_MSG_PARCIAL_TODO, 400, todo=True)
+        subtotal = round(sum(grupos[c]["precio"] * n for c, n in sel.items()), 2)
+        desc  = _descuento_valido(d.get("descuento", 0), subtotal, sym, "del cobro parcial")
+        total = round(max(0, subtotal - desc), 2)
+        if abs(total - round(total_visto, 2)) > 0.005:
+            raise _Rechazo(_MSG_MESA_CAMBIO, 409, total=total)
+        cur = db.execute(
+            "INSERT INTO ordenes (mesa_id,mesero_id,estado,abierta_at,cerrada_at,subtotal,descuento,total,forma_pago,"
+            "forma_pago2,monto_pago2,observaciones,referencia,parcial_de,cobrado_por) "
+            "VALUES (?,?,'pagada',?,?,0,?,0,?,'',0,?,?,?,?)",
+            (o["mesa_id"], o["mesero_id"], o["abierta_at"], ahora.isoformat(), desc, fp, obs, nombre, oid,
+             g.user.get("nombre", "") or ""))
+        hija = cur.lastrowid
+        hecho = _separar_items(db, oid, hija, sel)
+        if abs(_recalc_en(db, hija) - subtotal) > 0.005:      # no deberia pasar nunca
+            raise _Rechazo(_MSG_MESA_CAMBIO, 409)
+        _recalc_en(db, oid)
+        _sin_preticket_en(db, oid)
+        k, _ = _parcial_k_en(db, hija)
+        etq  = _etiqueta_parcial(k, nombre)
+        mesa = db.execute("SELECT nombre FROM mesas WHERE id=?", (o["mesa_id"],)).fetchone()
+        nom  = mesa["nombre"] if mesa else "Mesa"
+        det  = ", ".join(f"{n}x {gr['nombre']}" for gr, n in hecho)
+        _log_en(db, "Cobró parcial",
+                f"{nom} · {etq} — {det} — subtotal {_fmt_plata(subtotal, sym)}, descuento {_fmt_plata(desc, sym)}, "
+                f"total {_fmt_plata(total, sym)} — {medio_txt} — orden #{hija} (de #{oid})")
+        resto = db.execute("SELECT subtotal FROM ordenes WHERE id=?", (oid,)).fetchone()[0]
+        return jsonify({"ok": True, "orden_id": hija, "parcial_de": oid, "parcial_k": k, "etiqueta": etq,
+                        "subtotal": subtotal, "descuento": desc, "total": total, "resto": resto})
+    return _en_tx(hacer)
 
 @app.put("/api/ordenes/<int:oid>/pago")
 @auth_required
@@ -3525,16 +3766,17 @@ def _jornada_corte():
         h, m = (int(x) for x in JORNADA_CORTE_DEFAULT.split(":"))
     return _td_jornada(hours=h, minutes=m)
 
-def jornada_de(fecha_hora):
+def jornada_de(fecha_hora, corte=None):
     """Fecha (date) de la jornada a la que pertenece un instante. Acepta datetime o
-    texto ('2026-12-03 02:00:00', '2026-12-03T02:00:00.123456')."""
+    texto ('2026-12-03 02:00:00', '2026-12-03T02:00:00.123456'). corte: el de
+    _jornada_corte() ya leido (adentro de _tx() no se lee config)."""
     if isinstance(fecha_hora, str):
         fecha_hora = datetime.fromisoformat(fecha_hora.strip().replace(" ", "T")[:26])
     # Redondeo al milisegundo como julianday() de SQLite: 07:59:59.9997 es 08:00:00.000
     # tambien aca, asi jornada_de() y los filtros SQL nunca discrepan en el borde.
     us = fecha_hora.microsecond + 500
     fecha_hora = fecha_hora.replace(microsecond=0) + _td_jornada(microseconds=us - us % 1000)
-    return (fecha_hora - _jornada_corte()).date()
+    return (fecha_hora - (corte if corte is not None else _jornada_corte())).date()
 
 def inicio_jornada(dia):
     """Primer instante de la jornada `dia` (date o 'YYYY-MM-DD')."""
