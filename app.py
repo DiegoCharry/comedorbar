@@ -2246,11 +2246,20 @@ def _recalc(oid):
 def get_cats():
     return jsonify(rows_to_list(q("SELECT * FROM categorias WHERE activa=1 ORDER BY orden,nombre")))
 
+_RE_COLOR_CAT = _re_red.compile(r"#[0-9A-Fa-f]{6}")
+_MSG_COLOR_CAT = "El color tiene que ser #rrggbb (por ejemplo #1a3a5c). No se guardó ningún cambio."
+
+def _color_cat_valido(color, guardado=None):
+    """#rrggbb. Un color ya guardado que no cambia se acepta aunque no cumpla (bases viejas)."""
+    return (guardado is not None and color == guardado) or (isinstance(color, str) and bool(_RE_COLOR_CAT.fullmatch(color)))
+
 @app.post("/api/productos/categorias")
 @auth_required
 @role(*_ROLES_ADMIN, msg=_MSG_ESTRUCTURA)
 def create_cat():
     d   = request.json or {}
+    if "color" in d and not _color_cat_valido(d["color"]):
+        return jsonify({"error": _MSG_COLOR_CAT}), 400
     uid = insert("INSERT INTO categorias (nombre,orden,color,sector) VALUES (?,?,?,?)",
                  (d["nombre"], d.get("orden",0), d.get("color","#1a3a5c"), d.get("sector","cocina")))
     return jsonify({"id":uid,"nombre":d["nombre"]})
@@ -2260,6 +2269,10 @@ def create_cat():
 @role(*_ROLES_ADMIN, msg=_MSG_ESTRUCTURA)
 def update_cat(cid):
     d = request.json or {}
+    if "color" in d:
+        prev = qone("SELECT color FROM categorias WHERE id=?", (cid,))
+        if not _color_cat_valido(d["color"], prev["color"] if prev else None):
+            return jsonify({"error": _MSG_COLOR_CAT}), 400
     q("UPDATE categorias SET nombre=?,orden=?,color=?,activa=?,sector=? WHERE id=?",
       (d["nombre"],d.get("orden",0),d.get("color","#1a3a5c"),d.get("activa",1),d.get("sector","cocina"),cid))
     return jsonify({"ok":True})
