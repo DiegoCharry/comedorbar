@@ -1992,10 +1992,90 @@ def _caja_cerrada_para_mesa(oid=None):
 
 _REF_MAX = 60
 
+_RE_CONTROL = _re_red.compile(r"[\x00-\x1f\x7f]")
+
+def _sin_control(v):
+    """Texto escrito por usuarios sin caracteres de control (ESC, GS, saltos, tabs...):
+    cada uno pasa a ser un espacio. Asi no pueden llegar como comandos a la impresora."""
+    return _RE_CONTROL.sub(" ", str(v if v is not None else ""))
+
 def _ref_cliente(v):
     """Nombre/referencia de la mesa como se guarda: texto en una linea, sin espacios de
-    mas, hasta _REF_MAX caracteres."""
-    return " ".join(str(v if v is not None else "").split())[:_REF_MAX]
+    mas ni caracteres de control, hasta _REF_MAX caracteres."""
+    return " ".join(_sin_control(v).split())[:_REF_MAX]
+
+# ─── Cambios de una orden: solo con la orden ABIERTA y en una transaccion ─────
+# q()/insert() hacen commit en cada sentencia. Los cambios de items, referencia, envio a
+# cocina y el cobro se hacen dentro de _tx() (BEGIN IMMEDIATE: un solo escritor a la vez):
+# se vuelve a leer el estado de la orden adentro, asi dos usuarios sobre la misma mesa no
+# pisan un cobro ni agregan productos a una orden que otro acaba de cobrar.
+# Adentro de _tx() no se usa q()/insert()/log_action() (harian commit a mitad).
+from contextlib import contextmanager as _contextmanager
+
+_MSG_ORDEN_NO_ABIERTA = "La mesa ya no está abierta (se cobró o se canceló): actualizá la pantalla"
+_MSG_ORDEN_OCUPADA    = "Otro usuario está modificando esta mesa: probá de nuevo"
+_CANT_MAX = 999
+
+class _Rechazo(Exception):
+    """Corta una transaccion (rollback) y se responde {"error": msg} con ese status."""
+    def __init__(self, msg, status=409, **extra):
+        super().__init__(msg); self.msg, self.status, self.extra = msg, status, extra
+
+@_contextmanager
+def _tx():
+    db = get_db()
+    if db.in_transaction:
+        db.commit()
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        yield db
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
+
+def _en_tx(fn):
+    """Corre fn(db) en _tx(). _Rechazo -> (respuesta, status); base ocupada -> 409."""
+    try:
+        with _tx() as db:
+            return fn(db)
+    except _Rechazo as r:
+        return jsonify({"error": r.msg, **r.extra}), r.status
+    except sqlite3.OperationalError as ex:
+        if "locked" in str(ex).lower() or "busy" in str(ex).lower():
+            return jsonify({"error": _MSG_ORDEN_OCUPADA}), 409
+        raise
+
+def _orden_abierta_en(db, oid):
+    """La orden (Row) si existe y esta abierta; si no, _Rechazo 404/409."""
+    o = db.execute("SELECT * FROM ordenes WHERE id=?", (oid,)).fetchone()
+    if not o:
+        raise _Rechazo("Orden no encontrada", 404)
+    if o["estado"] != "abierta":
+        raise _Rechazo(_MSG_ORDEN_NO_ABIERTA, 409)
+    return o
+
+def _recalc_en(db, oid):
+    s = db.execute("SELECT COALESCE(SUM(cantidad*precio_snapshot),0) FROM orden_items WHERE orden_id=?", (oid,)).fetchone()[0] or 0
+    db.execute("UPDATE ordenes SET subtotal=?,total=MAX(0,?-descuento) WHERE id=?", (s, s, oid))
+    return s
+
+def _sin_preticket_en(db, oid):
+    db.execute("UPDATE ordenes SET preticket_at=NULL WHERE id=? AND preticket_at IS NOT NULL", (oid,))
+
+def _cantidad_valida(v, nombre="La cantidad"):
+    """Entero 1.._CANT_MAX (acepta 3 o "3"; no 2.5, true ni negativos)."""
+    if isinstance(v, bool):
+        raise _Rechazo(f"{nombre} tiene que ser un número entero de 1 a {_CANT_MAX}", 400)
+    if isinstance(v, str) and v.strip().isdigit():
+        v = int(v.strip())
+    if not isinstance(v, int) or not (1 <= v <= _CANT_MAX):
+        raise _Rechazo(f"{nombre} tiene que ser un número entero de 1 a {_CANT_MAX}", 400)
+    return v
+
+def _json_obj():
+    d = request.get_json(silent=True)
+    return d if isinstance(d, dict) else {}
 
 @app.post("/api/ordenes/abrir/<int:mesa_id>")
 @auth_required
@@ -2015,60 +2095,91 @@ def abrir_mesa(mesa_id):
 @app.put("/api/ordenes/<int:oid>/referencia")
 @auth_required
 def set_referencia(oid):
-    ref = _ref_cliente((request.json or {}).get("referencia", ""))
-    q("UPDATE ordenes SET referencia=? WHERE id=?", (ref, oid))
-    return jsonify({"ok": True})
+    ref = _ref_cliente(_json_obj().get("referencia", ""))
+    def hacer(db):
+        _orden_abierta_en(db, oid)
+        db.execute("UPDATE ordenes SET referencia=? WHERE id=?", (ref, oid))
+        return jsonify({"ok": True})
+    return _en_tx(hacer)
 
 @app.post("/api/ordenes/<int:oid>/item")
 @auth_required
 def add_item(oid):
     if _orden_cerrada(oid): return jsonify({"error": _MSG_JORNADA_CERRADA}), 409
     if _caja_cerrada_para_mesa(oid): return jsonify({"error": _MSG_CAJA_CERRADA}), 409
-    d    = request.json or {}
+    d    = _json_obj()
+    try:
+        cant = _cantidad_valida(d.get("cantidad", 1))
+    except _Rechazo as r:
+        return jsonify({"error": r.msg}), r.status
+    if d.get("producto_id") in (None, "") or isinstance(d.get("producto_id"), (bool, dict, list)):
+        return jsonify({"error": "Falta el producto"}), 400
     prod = row_to_dict(qone("SELECT * FROM productos WHERE id=? AND activo=1", (d["producto_id"],)))
     if not prod: return jsonify({"error":"Producto no encontrado"}), 404
-    cant  = int(d.get("cantidad",1))
-    notas = d.get("notas","")
+    pid   = prod["id"]
+    notas = _sin_control(d.get("notas", "") or "")
     # Precio y foto calculados en el servidor (el precio que mande el cliente se ignora)
     try:
         v = _precio_venta(prod, d.get("formato_id"))
     except PrecioError as ex:
         return jsonify({"error": str(ex)}), 400
-    # Se suma a un item igual NO enviado: mismo producto, formato, notas y precio
-    # (si el precio cambio entre medio, va en otra linea con su propia foto).
-    exist = row_to_dict(qone(
-        "SELECT * FROM orden_items WHERE orden_id=? AND producto_id=? AND notas=? AND enviado_cocina=0 "
-        "AND presentacion_id IS ? AND precio_snapshot=?",
-        (oid, d["producto_id"], notas, v["presentacion_id"], v["precio"])))
-    if exist:
-        q("UPDATE orden_items SET cantidad=cantidad+? WHERE id=?", (cant, exist["id"]))
-    else:
-        insert("INSERT INTO orden_items (orden_id,producto_id,nombre_snapshot,precio_snapshot,cantidad,notas,sector,"
-               "presentacion_id,presentacion_nombre) VALUES (?,?,?,?,?,?,?,?,?)",
-               (oid, d["producto_id"], v["nombre_snapshot"], v["precio"], cant, notas, _sector_de(d["producto_id"]),
-                v["presentacion_id"], v["presentacion_nombre"]))
-    _recalc(oid)
-    _sin_preticket(oid)
-    return jsonify({"ok":True})
+    sector = _sector_de(pid)
+    def hacer(db):
+        _orden_abierta_en(db, oid)
+        # Se suma a un item igual NO enviado: mismo producto, formato, notas y precio
+        # (si el precio cambio entre medio, va en otra linea con su propia foto).
+        exist = db.execute(
+            "SELECT * FROM orden_items WHERE orden_id=? AND producto_id=? AND notas=? AND enviado_cocina=0 "
+            "AND presentacion_id IS ? AND precio_snapshot=?",
+            (oid, pid, notas, v["presentacion_id"], v["precio"])).fetchone()
+        if exist:
+            if exist["cantidad"] + cant > _CANT_MAX:
+                raise _Rechazo(f"Hasta {_CANT_MAX} unidades por línea", 400)
+            db.execute("UPDATE orden_items SET cantidad=cantidad+? WHERE id=?", (cant, exist["id"]))
+        else:
+            db.execute("INSERT INTO orden_items (orden_id,producto_id,nombre_snapshot,precio_snapshot,cantidad,notas,sector,"
+                       "presentacion_id,presentacion_nombre) VALUES (?,?,?,?,?,?,?,?,?)",
+                       (oid, pid, v["nombre_snapshot"], v["precio"], cant, notas, sector,
+                        v["presentacion_id"], v["presentacion_nombre"]))
+        _recalc_en(db, oid)
+        _sin_preticket_en(db, oid)
+        return jsonify({"ok":True})
+    return _en_tx(hacer)
 
 @app.put("/api/ordenes/item/<int:item_id>")
 @auth_required
 def update_item(item_id):
-    d    = request.json or {}
+    d    = _json_obj()
     item = row_to_dict(qone("SELECT * FROM orden_items WHERE id=?", (item_id,)))
     if not item: return jsonify({"error":"Item no encontrado"}), 404
     if _orden_cerrada(item["orden_id"]): return jsonify({"error": _MSG_JORNADA_CERRADA}), 409
     if _caja_cerrada_para_mesa(item["orden_id"]): return jsonify({"error": _MSG_CAJA_CERRADA}), 409
-    nueva = max(0, item["cantidad"] + int(d.get("delta",0)))
-    if nueva != item["cantidad"] or d.get("notas", item["notas"]) != item["notas"]:
-        _sin_preticket(item["orden_id"])
-    if nueva == 0:
-        q("DELETE FROM orden_items WHERE id=?", (item_id,))
-    else:
-        q("UPDATE orden_items SET cantidad=?,notas=? WHERE id=?",
-          (nueva, d.get("notas", item["notas"]), item_id))
-    _recalc(item["orden_id"])
-    return jsonify({"ok":True})
+    delta = d.get("delta", 0)
+    if isinstance(delta, str) and delta.strip().lstrip("+-").isdigit():
+        delta = int(delta.strip())
+    if isinstance(delta, bool) or not isinstance(delta, int):
+        return jsonify({"error": "El cambio de cantidad tiene que ser un número entero"}), 400
+    hay_notas = "notas" in d
+    notas_n = _sin_control(d.get("notas") or "") if hay_notas else None
+    def hacer(db):
+        it = db.execute("SELECT * FROM orden_items WHERE id=?", (item_id,)).fetchone()
+        if not it:
+            raise _Rechazo("Item no encontrado", 404)
+        oid = it["orden_id"]
+        _orden_abierta_en(db, oid)
+        nueva = max(0, it["cantidad"] + delta)
+        if nueva > _CANT_MAX:
+            raise _Rechazo(f"Hasta {_CANT_MAX} unidades por línea", 400)
+        notas = notas_n if hay_notas else it["notas"]
+        if nueva != it["cantidad"] or notas != it["notas"]:
+            _sin_preticket_en(db, oid)
+        if nueva == 0:
+            db.execute("DELETE FROM orden_items WHERE id=?", (item_id,))
+        else:
+            db.execute("UPDATE orden_items SET cantidad=?,notas=? WHERE id=?", (nueva, notas, item_id))
+        _recalc_en(db, oid)
+        return jsonify({"ok":True})
+    return _en_tx(hacer)
 
 @app.delete("/api/ordenes/item/<int:item_id>")
 @auth_required
@@ -2077,55 +2188,123 @@ def del_item(item_id):
     if not item: return jsonify({"error":"No encontrado"}), 404
     if _orden_cerrada(item["orden_id"]): return jsonify({"error": _MSG_JORNADA_CERRADA}), 409
     if _caja_cerrada_para_mesa(item["orden_id"]): return jsonify({"error": _MSG_CAJA_CERRADA}), 409
-    q("DELETE FROM orden_items WHERE id=?", (item_id,))
-    _recalc(item["orden_id"])
-    _sin_preticket(item["orden_id"])
-    return jsonify({"ok":True})
+    def hacer(db):
+        it = db.execute("SELECT orden_id FROM orden_items WHERE id=?", (item_id,)).fetchone()
+        if not it:
+            raise _Rechazo("No encontrado", 404)
+        _orden_abierta_en(db, it["orden_id"])
+        db.execute("DELETE FROM orden_items WHERE id=?", (item_id,))
+        _recalc_en(db, it["orden_id"])
+        _sin_preticket_en(db, it["orden_id"])
+        return jsonify({"ok":True})
+    return _en_tx(hacer)
 
 @app.post("/api/ordenes/<int:oid>/enviar-cocina")
 @auth_required
 def enviar_cocina(oid):
+    """Marca enviados los items pendientes (todos, o los itemIds de ESTA orden). Solo con la
+    orden abierta. Una orden ya cobrada/cancelada sin nada pendiente responde ok sin
+    cambios: la pantalla de 1.0.16 (en cache del navegador) lo pide justo despues de
+    cobrar, y el cobro ya los marco."""
     now  = datetime.now().isoformat()
-    ids  = (request.json or {}).get("itemIds", [])
-    cnt  = qone("SELECT COUNT(*) AS n FROM orden_items WHERE orden_id=? AND enviado_cocina=0", (oid,))
-    n    = cnt["n"] if cnt else 0
-    if ids:
-        for i in ids:
-            q("UPDATE orden_items SET enviado_cocina=1,enviado_at=? WHERE id=? AND enviado_cocina=0", (now,i))
-    else:
-        q("UPDATE orden_items SET enviado_cocina=1,enviado_at=? WHERE orden_id=? AND enviado_cocina=0", (now,oid))
-    if n > 0:
+    ids  = _json_obj().get("itemIds", [])
+    if not isinstance(ids, list):
+        ids = []
+    ids = [i for i in ids if isinstance(i, int) and not isinstance(i, bool)]
+    res = {}
+    def hacer(db):
+        o = db.execute("SELECT estado FROM ordenes WHERE id=?", (oid,)).fetchone()
+        if not o:
+            raise _Rechazo("Orden no encontrada", 404)
+        n = db.execute("SELECT COUNT(*) FROM orden_items WHERE orden_id=? AND enviado_cocina=0", (oid,)).fetchone()[0] or 0
+        if o["estado"] != "abierta":
+            if n == 0:
+                return jsonify({"ok": True, "sin_cambios": True})
+            raise _Rechazo(_MSG_ORDEN_NO_ABIERTA, 409)
+        if ids:
+            for i in ids:
+                db.execute("UPDATE orden_items SET enviado_cocina=1,enviado_at=? WHERE id=? AND orden_id=? AND enviado_cocina=0",
+                           (now, i, oid))
+        else:
+            db.execute("UPDATE orden_items SET enviado_cocina=1,enviado_at=? WHERE orden_id=? AND enviado_cocina=0", (now, oid))
+        res["n"] = n
+        return jsonify({"ok":True})
+    r = _en_tx(hacer)
+    if res.get("n"):
+        n = res["n"]
         orden = row_to_dict(qone("SELECT o.id, m.nombre AS mesa FROM ordenes o JOIN mesas m ON m.id=o.mesa_id WHERE o.id=?", (oid,)))
         log_action("Envió a cocina", f"{orden['mesa'] if orden else 'Mesa'} — {n} item{'s' if n!=1 else ''}")
-    return jsonify({"ok":True})
+    return r
+
+def _descuento_valido(v, subtotal, sym="$"):
+    """Descuento como numero 0 <= desc <= subtotal (vacio = 0). _Rechazo 400 si no."""
+    if v in (None, ""):
+        return 0.0
+    try:
+        assert not isinstance(v, (bool, list, dict))
+        desc = float(v)
+        assert desc == desc and abs(desc) != float("inf")
+    except Exception:
+        raise _Rechazo("Descuento inválido", 400)
+    desc = round(desc, 2)
+    if desc < 0 or desc > round(float(subtotal or 0), 2):
+        raise _Rechazo(f"El descuento tiene que estar entre {_fmt_plata(0, sym)} y el subtotal de la mesa "
+                       f"({_fmt_plata(subtotal or 0, sym)})", 400)
+    return desc
 
 @app.post("/api/ordenes/<int:oid>/cobrar")
 @auth_required
 def cobrar(oid):
-    d     = request.json or {}
-    orden = row_to_dict(qone("SELECT * FROM ordenes WHERE id=?", (oid,)))
-    if not orden: return jsonify({"error":"Orden no encontrada"}), 404
+    """Cobro de la mesa. Atomico: en una transaccion se vuelve a leer la orden; si ya no
+    esta abierta (otro la cobro o cancelo) -> 409 y no cambia nada. Los items pendientes
+    quedan marcados como enviados en el mismo paso (antes lo hacia la pantalla con un
+    pedido aparte despues de cobrar)."""
+    d     = _json_obj()
+    if not qone("SELECT 1 FROM ordenes WHERE id=?", (oid,)):
+        return jsonify({"error":"Orden no encontrada"}), 404
     # Con un cierre vigente en esta jornada el cobro no entraria en ningun cierre.
     # Con turno vencido o sin caja abierta NO se rechaza (lo toma la jornada nueva).
     if _estado_caja()["cierre"]:
         return jsonify({"error": _MSG_CAJA_CERRADA}), 403
-    # Una mesa sin productos no se cobra (seria una venta de $0): se libera.
-    if not qone("SELECT 1 FROM orden_items WHERE orden_id=? AND cantidad>0 LIMIT 1", (oid,)):
-        return jsonify({"error": "La mesa no tiene productos: liberala"}), 400
-    desc  = float(d.get("descuento",0) or 0)
-    total = max(0, float(orden["subtotal"]) - desc)
-    now   = _ahora().isoformat()
     fp1 = d.get("forma_pago") or medios_activos()[0]
     fp2 = d.get("forma_pago2") or ""
-    mp2 = float(d.get("monto_pago2",0) or 0)
+    try:
+        mp2 = float(d.get("monto_pago2",0) or 0)
+    except (TypeError, ValueError):
+        return jsonify({"error": "Monto inválido"}), 400
     err = _medio_rechazado(fp1) or (_medio_rechazado(fp2) if fp2 and mp2 > 0 else None)
     if err: return jsonify({"error": err}), 400
-    q("UPDATE ordenes SET estado='pagada',cerrada_at=?,descuento=?,total=?,forma_pago=?,forma_pago2=?,monto_pago2=?,observaciones=?,preticket_at=NULL WHERE id=?",
-      (now, desc, total, fp1, fp2, mp2, d.get("observaciones",""), oid))
-    mesa = row_to_dict(qone("SELECT nombre FROM mesas WHERE id=?", (orden["mesa_id"],)))
-    sym  = get_config_dict().get("moneda","$")
-    log_action("Cobró mesa", f"{mesa['nombre'] if mesa else 'Mesa'} — {sym}{int(total):,}".replace(",","."))
-    return jsonify({"ok":True,"total":total})
+    obs = d.get("observaciones", "")
+    sym = get_config_dict().get("moneda", "$")
+    res = {}
+    def hacer(db):
+        o = _orden_abierta_en(db, oid)
+        # Una mesa sin productos no se cobra (seria una venta de $0): se libera.
+        if not db.execute("SELECT 1 FROM orden_items WHERE orden_id=? AND cantidad>0 LIMIT 1", (oid,)).fetchone():
+            raise _Rechazo("La mesa no tiene productos: liberala", 400)
+        subtotal = float(o["subtotal"] or 0)
+        desc  = _descuento_valido(d.get("descuento", 0), subtotal, sym)
+        total = max(0, subtotal - desc)
+        now   = _ahora().isoformat()
+        cur = db.execute("UPDATE ordenes SET estado='pagada',cerrada_at=?,descuento=?,total=?,forma_pago=?,forma_pago2=?,"
+                         "monto_pago2=?,observaciones=?,preticket_at=NULL WHERE id=? AND estado='abierta'",
+                         (now, desc, total, fp1, fp2, mp2, obs, oid))
+        if cur.rowcount != 1:
+            raise _Rechazo(_MSG_ORDEN_NO_ABIERTA, 409)
+        res["pend"] = db.execute("SELECT COUNT(*) FROM orden_items WHERE orden_id=? AND enviado_cocina=0", (oid,)).fetchone()[0] or 0
+        db.execute("UPDATE orden_items SET enviado_cocina=1,enviado_at=? WHERE orden_id=? AND enviado_cocina=0",
+                   (datetime.now().isoformat(), oid))
+        res["total"], res["mesa_id"] = total, o["mesa_id"]
+        return jsonify({"ok":True,"total":total})
+    r = _en_tx(hacer)
+    if "total" in res:
+        mesa = row_to_dict(qone("SELECT nombre FROM mesas WHERE id=?", (res["mesa_id"],)))
+        nom  = mesa['nombre'] if mesa else 'Mesa'
+        log_action("Cobró mesa", f"{nom} — {sym}{int(res['total']):,}".replace(",","."))
+        if res["pend"]:
+            n = res["pend"]
+            log_action("Envió a cocina", f"{nom} — {n} item{'s' if n!=1 else ''}")
+    return r
 
 @app.put("/api/ordenes/<int:oid>/pago")
 @auth_required
@@ -3744,10 +3923,11 @@ def _txt_corte(dia):
     c = _corte_de(dia)
     return f"{c.strftime('%d/%m')} {c.strftime('%H:%M')}"
 
-def _fmt_plata(x):
+def _fmt_plata(x, sym=None):
     """$1.234,50 (con signo menos si es negativo: el esperado puede serlo si los gastos
-    superan al efectivo)."""
-    sym = get_config_dict().get("moneda", "$")
+    superan al efectivo). sym: la moneda ya leida (adentro de _tx() no se lee config)."""
+    if sym is None:
+        sym = get_config_dict().get("moneda", "$")
     s = f"{abs(float(x)):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
     return f"{'-' if float(x) < 0 else ''}{sym}{s}"
 
@@ -3853,14 +4033,14 @@ def _item_delivery(it):
             raise LookupError(prod_id)
         v = _precio_venta(prod, it.get("formato_id"))
         return {"producto_id": prod_id, "nombre_snapshot": v["nombre_snapshot"], "precio": v["precio"],
-                "cantidad": cant, "notas": it.get("notas", ""), "presentacion_id": v["presentacion_id"],
+                "cantidad": cant, "notas": _sin_control(it.get("notas", "") or ""), "presentacion_id": v["presentacion_id"],
                 "presentacion_nombre": v["presentacion_nombre"]}
     try:
         precio = float(it.get("precio_snapshot", 0) or 0)
     except (TypeError, ValueError):
         raise PrecioError("Precio inválido")
     return {"producto_id": None, "nombre_snapshot": str(it.get("nombre_snapshot") or "").strip(), "precio": precio,
-            "cantidad": cant, "notas": it.get("notas", ""), "presentacion_id": None, "presentacion_nombre": None}
+            "cantidad": cant, "notas": _sin_control(it.get("notas", "") or ""), "presentacion_id": None, "presentacion_nombre": None}
 
 def _insert_item_delivery(pedido_id, it):
     insert("INSERT INTO pedido_delivery_items (pedido_id,producto_id,nombre_snapshot,precio_snapshot,cantidad,notas,sector,"
@@ -6239,9 +6419,15 @@ class ESCPOS:
     # Con la tabla PC850 pedida al iniciar, ¡ (0xAD) y ¿ (0xA8) salen bien: solo los guiones
     _NORMALIZE_PC850 = str.maketrans({'–': '-', '—': '-'})
 
+    # Caracteres de control (ESC, GS, FS, DLE...) en un texto: la impresora los tomaria como
+    # comandos. Se quitan todos menos el salto de linea; el tab pasa a espacio. Un texto sin
+    # caracteres de control sale byte por byte igual que antes.
+    _CONTROL = {c: None for c in list(range(0, 32)) + [127] if c not in (9, 10)}
+    _CONTROL[9] = ' '
+
     def text(self, s):
         tr = self._NORMALIZE_PC850 if self._tabla == "pc850" else self._NORMALIZE
-        self._buf += s.translate(tr).encode('cp850', errors='replace'); return self
+        self._buf += str(s).translate(self._CONTROL).translate(tr).encode('cp850', errors='replace'); return self
 
     def lf(self, n=1):
         self._buf += b'\n' * n; return self

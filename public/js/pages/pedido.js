@@ -335,7 +335,7 @@ Pages.pedido.cobrar = function(ordenId) {
         </div>
         <div id="cobro-vuelto" style="font-size:15px;color:var(--green);font-weight:600;display:none">Vuelto: <span id="vuelto-val"></span></div>
         <div class="form-group"><label>Descuento (opcional)</label>
-          <input class="form-control" id="cobro-desc" type="number" step="0.01" placeholder="0.00" oninput="calcDesc()">
+          <input class="form-control" id="cobro-desc" type="number" step="0.01" min="0" placeholder="0.00" oninput="calcDesc()">
         </div>
         <div id="cobro-total-final" style="font-size:13px;color:var(--text2)"></div>
       </div>
@@ -414,6 +414,11 @@ Pages.pedido._confirmarCobro = async function(ordenId) {
   const descuento = parseFloat(document.getElementById('cobro-desc').value) || 0;
   const obs       = document.getElementById('cobro-obs').value;
   const split     = document.getElementById('cobro-split')?.checked;
+  const subtotal  = Pages.pedido._orden?.subtotal || 0;
+  if (descuento < 0 || descuento > subtotal) {
+    UI.toast(`El descuento tiene que estar entre ${UI.money(0, App.config().moneda || '$')} y el subtotal (${UI.money(subtotal, App.config().moneda || '$')})`, 'error');
+    return;
+  }
   let   fp2 = '', mp2 = 0;
   if (split) {
     fp2 = document.getElementById('cobro-m2')?.value || '';
@@ -425,8 +430,8 @@ Pages.pedido._confirmarCobro = async function(ordenId) {
     if (fp2 === formaPago) { UI.toast('Los dos métodos deben ser diferentes', 'error'); return; }
   }
   try {
+    // El servidor cobra y marca enviados los pendientes en el mismo paso (atómico).
     await API.post(`/api/ordenes/${ordenId}/cobrar`, { descuento, forma_pago: formaPago, forma_pago2: fp2, monto_pago2: mp2, observaciones: obs });
-    await API.post(`/api/ordenes/${ordenId}/enviar-cocina`, {});
     UI.closeAllModals();
     UI.toast('Mesa cobrada ✓', 'ok', 2500);
     API.post(`/api/ordenes/${ordenId}/imprimir-ticket`).catch(() => {});
