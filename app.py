@@ -4704,6 +4704,13 @@ def resumen():
                    {_SQL_COLS_PARCIAL}
                    FROM ordenes o JOIN mesas m ON m.id=o.mesa_id
                    WHERE o.estado='pagada' AND {_sql_en('o.cerrada_at', w)} ORDER BY o.cerrada_at""", W))
+    # Parciales: si la mesa original sigue abierta (Caja muestra «Anular» solo en ese caso)
+    _origs = {d["parcial_de"] for d in detalle if d["parcial_de"] is not None}
+    if _origs:
+        _abiertas = {r[0] for r in q(f"SELECT id FROM ordenes WHERE estado='abierta' AND id IN ({','.join('?' * len(_origs))})", tuple(_origs))}
+        for d in detalle:
+            if d["parcial_de"] is not None:
+                d["parcial_abierta"] = d["parcial_de"] in _abiertas
     detalle_del = q(f"""SELECT id, nombre AS mesa, entregado_at AS cerrada_at, total, forma_pago, hora_entrega, 0 AS descuento, 1 AS es_delivery
                    FROM pedidos_delivery WHERE estado='entregado' AND {_sql_en('entregado_at', w)} ORDER BY entregado_at""", W)
     bar_medio = _barra_por_medio(w)

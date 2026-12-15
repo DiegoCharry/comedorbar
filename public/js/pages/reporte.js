@@ -64,7 +64,6 @@ Pages.reporte._load = async function() {
     const mesasAnTxt = ma => ma && ma.cantidad ? `Mesas anuladas: ${ma.cantidad} (${UI.money(ma.total, sym)})` : '';
     const mesasAnRep = mesasAnTxt(rep.mesas_anuladas);
     const parcAnTxt = pa => pa && pa.cantidad ? `Parciales anulados: ${pa.cantidad} (${UI.money(pa.total, sym)})` : '';
-    const parcAnRep = parcAnTxt(rep.parciales_anulados);
     const delivCanTxt = dc => dc && dc.cantidad ? `Deliveries cancelados: ${dc.cantidad} (${UI.money(dc.total, sym)})` : '';
     const delivCanRep = delivCanTxt(rep.deliveries_cancelados);
     const dvList        = delivery || [];
@@ -88,7 +87,6 @@ Pages.reporte._load = async function() {
              ${cierre.veces_reabierto ? `<div class="stat-sub" style="color:var(--amber)">Reabierto ${cierre.veces_reabierto} ${cierre.veces_reabierto === 1 ? 'vez' : 'veces'}</div>` : ''}
              ${anuladasRep ? `<div class="stat-sub" style="color:var(--amber)" id="rep-anuladas-cierre">${anuladasRep}</div>` : ''}
              ${mesasAnRep ? `<div class="stat-sub" style="color:var(--amber)" id="rep-mesas-anuladas">${mesasAnRep}</div>` : ''}
-             ${parcAnRep ? `<div class="stat-sub" style="color:var(--amber)" id="rep-parciales-anulados">${parcAnRep}</div>` : ''}
              ${delivCanRep ? `<div class="stat-sub" style="color:var(--amber)" id="rep-deliv-cancelados">${delivCanRep}</div>` : ''}
            </div>`
         : `<div class="stat-card" style="border-left:3px solid var(--amber)">
@@ -96,7 +94,6 @@ Pages.reporte._load = async function() {
              <div class="stat-value" style="color:var(--amber);font-size:15px">Sin cierre</div>
              ${anuladasRep ? `<div class="stat-sub" style="color:var(--amber)">${anuladasRep}</div>` : ''}
              ${mesasAnRep ? `<div class="stat-sub" style="color:var(--amber)">${mesasAnRep}</div>` : ''}
-             ${parcAnRep ? `<div class="stat-sub" style="color:var(--amber)" id="rep-parciales-anulados">${parcAnRep}</div>` : ''}
              ${delivCanRep ? `<div class="stat-sub" style="color:var(--amber)">${delivCanRep}</div>` : ''}
            </div>`;
     }
@@ -299,6 +296,12 @@ Pages.reporte._load = async function() {
           <div class="stat-value" style="color:${totalNeto>=0?'var(--green)':'var(--red)'}">${UI.money(totalNeto, sym)}</div>
         </div>
         ${cierreHtml}
+        ${rep.parciales_anulados && rep.parciales_anulados.cantidad ? `
+        <div class="stat-card" id="rep-parciales-anulados-card" title="Cobros parciales anulados: no suman en ventas (motivo en el log)">
+          <div class="stat-label">Parciales anulados</div>
+          <div class="stat-value" style="color:var(--amber)">${UI.money(rep.parciales_anulados.total, sym)}</div>
+          <div class="stat-sub" id="rep-parciales-anulados">${rep.parciales_anulados.cantidad} parcial${rep.parciales_anulados.cantidad !== 1 ? 'es' : ''} · no suman</div>
+        </div>` : ''}
       </div>
 
       <!-- ② Formas de pago -->

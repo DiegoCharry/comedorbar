@@ -133,7 +133,8 @@ Pages.caja = async function() {
                         const badge = fp2
                           ? `<span class="badge badge-green">${d.forma_pago}</span> <span style="color:var(--text3);font-size:11px">+</span> <span class="badge badge-green">${d.forma_pago2}</span>`
                           : `<span class="badge badge-green">${d.forma_pago || '—'}</span>`;
-                        const anular = d.parcial_de && Pages.caja._puedeAnularParcial()
+                        // «Anular» solo si la mesa original sigue abierta (con el saldo cobrado el servidor igual responde 409)
+                        const anular = d.parcial_de && d.parcial_abierta && Pages.caja._puedeAnularParcial()
                           ? ` <button class="btn btn-ghost btn-sm caja-anular-parcial" data-parcial="${d.id}" title="Anular este cobro parcial: los productos vuelven a la mesa"
                                 onclick="event.stopPropagation(); Pages.caja._anularParcial(${d.id})">Anular</button>` : '';
                         return `<tr style="cursor:pointer" title="Clic para editar pago"
@@ -724,15 +725,20 @@ Pages.caja._anularParcial = function(id) {
            <p class="anp-aviso" style="color:var(--text2);margin-bottom:10px;line-height:1.5">Los productos de este parcial <b>vuelven a la mesa</b>, que sigue abierta,
              y el cobro deja de contar en la caja (queda en «Parciales anulados» con el motivo).
              Si la mesa ya se cobró completa, no se puede anular.</p>
-           <div class="form-group" style="margin-bottom:0"><label>Motivo *</label><input class="form-control" id="anp-motivo" maxlength="300"
-             placeholder="Ej.: se cobró a la persona equivocada"></div>`,
+           <div class="form-group" style="margin-bottom:0"><label for="anp-motivo">Motivo *</label><input class="form-control" id="anp-motivo" maxlength="300"
+             placeholder="Ej.: se cobró a la persona equivocada" aria-describedby="anp-motivo-error">
+             <div class="anp-motivo-error" id="anp-motivo-error" role="alert" style="display:none;color:var(--red);font-size:12px;margin-top:4px">Indicá el motivo</div></div>`,
     footer: `<button class="btn btn-ghost" data-anp="volver">Volver</button>
              <button class="btn btn-danger" data-anp="anular">Anular parcial</button>`
   });
   ov.querySelector('[data-anp="volver"]').onclick = () => UI.closeModal(ov);
+  ov.querySelector('#anp-motivo').oninput = () => { ov.querySelector('#anp-motivo-error').style.display = 'none'; };
   ov.querySelector('[data-anp="anular"]').onclick = async e => {
     const motivo = String(ov.querySelector('#anp-motivo').value || '').trim();
-    if (!motivo) return UI.toast('Indicá el motivo', 'warn');
+    // aviso debajo del campo (no un toast: en el celular el toast tapaba el campo del modal)
+    const errMot = ov.querySelector('#anp-motivo-error');
+    if (!motivo) { errMot.style.display = ''; ov.querySelector('#anp-motivo').focus(); return; }
+    errMot.style.display = 'none';
     const btn = e.currentTarget; btn.disabled = true;
     try {
       const r = await API.post(`/api/ordenes/${id}/anular-parcial`, { motivo });
