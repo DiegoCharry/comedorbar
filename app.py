@@ -5753,6 +5753,10 @@ def _tipo_json(v):
     return {bool: "verdadero/falso", int: "un número", float: "un número", list: "una lista",
             dict: "un objeto", type(None): "vacío (null)"}.get(type(v), type(v).__name__)
 
+# La moneda se pega en cientos de lugares (pantallas, tickets, reportes) junto a los importes:
+# sin caracteres de HTML. Un valor ya guardado que no cambia se acepta igual (ver abajo).
+_MONEDA_PROHIBIDOS = ("<", ">", '"', "'", "&")
+
 def _validar_config_put(d, guardado):
     """Devuelve (error, cambios): error = (mensaje, clave) o None; cambios = solo lo que cambia,
     ya normalizado. No toca la base."""
@@ -5778,6 +5782,9 @@ def _validar_config_put(d, guardado):
                 return (f"Revisá {nom}: no puede quedar vacío. No se guardó ningún cambio.", k), None
             if len(v) > mx:
                 return (f"Revisá {nom}: hasta {mx} caracteres (tiene {len(v)}). No se guardó ningún cambio.", k), None
+            if k == "moneda" and any(c in v for c in _MONEDA_PROHIBIDOS):
+                return (f"Revisá {nom}: no puede tener {' '.join(_MONEDA_PROHIBIDOS)} (usá por ejemplo $, US$ o €). "
+                        f"No se guardó ningún cambio.", k), None
         elif k in _CFG_IP:
             v = v.strip()
             if v and not _RE_CFG_IP.fullmatch(v):
