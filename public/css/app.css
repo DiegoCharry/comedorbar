@@ -760,8 +760,11 @@ textarea.form-control { resize:vertical; min-height:72px; }
   .bar-btn-name { font-size:13px; }
   .bar-btn-img { width:calc(100% + 16px); height:65px; margin:-12px -8px 6px; }
 
-  /* Pedido stacks */
-  .pedido-layout { grid-template-columns:1fr; height:auto; }
+  /* Pedido stacks. La pantalla pone padding:0 en #content (para el alto completo) y eso
+     sacaba el lugar de la barra de abajo: el pie del pedido (Cobrar) quedaba tapado.
+     El lugar de la barra va en el propio layout (gana al estilo en linea de 24px). */
+  .pedido-layout { grid-template-columns:1fr; height:auto;
+                   padding-bottom:calc(66px + env(safe-area-inset-bottom,0px)) !important; }
 
   /* Forms */
   .form-row { grid-template-columns:1fr; }
