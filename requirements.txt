@@ -1,9 +1,6 @@
 ﻿flask>=3.0
 flask-cors>=4.0
 pywin32>=306; sys_platform == "win32"
-# Pillow: logos, fotos de producto y logo impreso en los tickets (desde 1.0.16 la subida de
-# imagenes lo necesita). Al cambiar este archivo, el actualizador corre pip install -r: instala
-# solo lo que falte (sin --upgrade), asi una PC sin Pillow lo recibe con la actualizacion.
 Pillow>=10.0
 openpyxl>=3.1
 certifi>=2024.2.2
