@@ -424,19 +424,15 @@ def check_pw_legacy(pw, hsh):
 def auth_required(f):
     @wraps(f)
     def wrapper(*a, **kw):
-        token = request.headers.get("Authorization","").replace("Bearer ","")
-        if not token:
-            token = request.cookies.get("token","")
-        if not token:
-            token = request.args.get("token","")
+        token = _token_de_request()
         user = verify_token(token)
-        if not user or _token_revocado(token): return jsonify({"error":"No autenticado"}), 401
+        if not user or _token_revocado(token): return _no_autenticado()
         g.user = user
         _purgar_tokens_vencidos()
         row = qone("SELECT sesiones_desde, debe_cambiar_clave FROM usuarios WHERE id=?", (user["id"],))
         # Se cambió la contraseña después de emitido este token: sesión cerrada.
         if row and row["sesiones_desde"] and _emitido(user) < float(row["sesiones_desde"]):
-            return jsonify({"error":"No autenticado"}), 401
+            return _no_autenticado()
         g.debe_cambiar_clave = bool(row and row["debe_cambiar_clave"])
         if g.debe_cambiar_clave and request.endpoint not in _ENDPOINTS_SIN_CAMBIO_CLAVE:
             return jsonify({"error": _MSG_DEBE_CAMBIAR, "must_change_password": True}), 403
@@ -895,9 +891,23 @@ def _token_revocado(token):
     return qone("SELECT 1 FROM tokens_revocados WHERE huella=?", (_huella_token(token),)) is not None
 
 def _token_de_request():
-    """El token como lo lee auth_required: cabecera, cookie o ?token=."""
+    """El token como lo lee auth_required: cabecera Authorization o cookie «token».
+    Ya no se acepta ?token= en la URL: quedaba en el historial del navegador y en el
+    log de peticiones. Las ventanas de impresión son del mismo origen y mandan la cookie."""
     token = request.headers.get("Authorization", "").replace("Bearer ", "")
-    return token or request.cookies.get("token", "") or request.args.get("token", "")
+    return token or request.cookies.get("token", "")
+
+_HTML_SIN_SESION = """<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8"><title>Sesión vencida</title>
+<style>body{font-family:sans-serif;padding:24px;text-align:center;color:#333}</style></head>
+<body data-sin-sesion="1"><p><b>La sesión de esta ventana venció.</b></p>
+<p>Volvé a iniciar sesión en ComedorBar y probá de nuevo.</p></body></html>"""
+
+def _no_autenticado():
+    """401. Las páginas /print/ se abren en una ventana aparte: ahí va una página legible
+    (con data-sin-sesion para que printWindow no la mande a la impresora); el resto, JSON."""
+    if request.path.startswith("/print/"):
+        return Response(_HTML_SIN_SESION, status=401, mimetype="text/html")
+    return jsonify({"error": "No autenticado"}), 401
 
 class OrdenError(ValueError):
     """Orden de producto invalido: 400."""

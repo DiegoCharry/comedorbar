@@ -263,12 +263,15 @@ const UI = {
 };
 
 /* ── Impresión ──────────────────────────────────────────── */
+/* La ventana es del mismo origen: el servidor la autentica con la cookie de sesión (sin
+   ?token= en la URL, que quedaba en el historial y en el log). Si la cookie falta o venció,
+   el servidor devuelve una página con data-sin-sesion: no se imprime y se avisa. */
 function printWindow(url) {
-  const token = API.getToken();
-  const sep   = url.includes('?') ? '&' : '?';
-  const full  = token ? `${url}${sep}token=${encodeURIComponent(token)}` : url;
-  const w     = window.open(full, '_blank', 'width=400,height=600,toolbar=0,menubar=0');
-  w?.addEventListener('load', () => { w.focus(); w.print(); });
+  const w = window.open(url, '_blank', 'width=400,height=600,toolbar=0,menubar=0');
+  w?.addEventListener('load', () => {
+    if (w.document.body?.dataset.sinSesion) { UI.toast('La sesión venció: volvé a iniciar sesión para imprimir', 'warn'); return; }
+    w.focus(); w.print();
+  });
 }
 
 /* ── Formatos de venta (porción / media / completa, media pinta / pinta…) ────────
