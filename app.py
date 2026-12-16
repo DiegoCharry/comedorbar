@@ -656,6 +656,13 @@ def init_db():
     for _col, _decl in (("parcial_de", "INTEGER"), ("cobrado_por", "TEXT"), ("anulada_at", "TEXT")):
         if _col not in _ocols:
             db.execute(f"ALTER TABLE ordenes ADD COLUMN {_col} {_decl}")
+    # Migración: cuentas individuales. mesas.tipo = 'mesa' (las de siempre) o 'individual'
+    # (cuentas de una persona, ver _ind_sincronizar_en); ordenes.mesa_ref = «Mesa» opcional
+    # de la individual (texto libre corto). Solo columnas nuevas con valor por defecto.
+    if "tipo" not in [r[1] for r in db.execute("PRAGMA table_info(mesas)").fetchall()]:
+        db.execute("ALTER TABLE mesas ADD COLUMN tipo TEXT NOT NULL DEFAULT 'mesa'")
+    if "mesa_ref" not in _ocols:
+        db.execute("ALTER TABLE ordenes ADD COLUMN mesa_ref TEXT DEFAULT ''")
     db.commit()
     # Migración: tabla activity_log
     db.execute("""CREATE TABLE IF NOT EXISTS activity_log (
@@ -1888,6 +1895,8 @@ def delete_user(uid):
 @app.get("/api/mesas")
 @auth_required
 def get_mesas():
+    """Mesas reales (como siempre). Con ?con_individuales=1 agrega al final las individuales
+    activas (solo si la función está prendida), con tipo='individual' y orden_mesa_ref."""
     rows = q("""
         SELECT m.*,
           o.id           AS orden_id,
@@ -1903,10 +1912,34 @@ def get_mesas():
         LEFT JOIN ordenes o ON o.mesa_id=m.id AND o.estado='abierta'
         LEFT JOIN usuarios u ON u.id=o.mesero_id
         LEFT JOIN orden_items oi ON oi.orden_id=o.id
-        WHERE m.activa=1
+        WHERE m.activa=1 AND m.tipo='mesa'
         GROUP BY m.id ORDER BY m.zona, m.numero
     """)
-    return jsonify(rows_to_list(rows))
+    filas = rows_to_list(rows)
+    if request.args.get("con_individuales") != "1" or not _ind_config()["activas"]:
+        for f in filas:
+            f.pop("tipo", None)                 # la respuesta de siempre, igual que antes
+        return jsonify(filas)
+    filas += rows_to_list(q("""
+        SELECT m.*,
+          o.id           AS orden_id,
+          o.abierta_at,
+          o.total        AS orden_total,
+          o.mesero_id,
+          o.referencia   AS orden_referencia,
+          o.mesa_ref     AS orden_mesa_ref,
+          o.preticket_at AS orden_preticket_at,
+          u.nombre       AS mesero_nombre,
+          COUNT(oi.id)   AS cant_items,
+          SUM(CASE WHEN oi.enviado_cocina=0 THEN 1 ELSE 0 END) AS items_pendientes
+        FROM mesas m
+        LEFT JOIN ordenes o ON o.mesa_id=m.id AND o.estado='abierta'
+        LEFT JOIN usuarios u ON u.id=o.mesero_id
+        LEFT JOIN orden_items oi ON oi.orden_id=o.id
+        WHERE m.activa=1 AND m.tipo='individual'
+        GROUP BY m.id ORDER BY m.numero
+        """))
+    return jsonify(filas)
 
 @app.post("/api/mesas")
 @auth_required
@@ -1921,6 +1954,7 @@ def create_mesa():
 @auth_required
 @role(*_ROLES_ADMIN, msg=_MSG_ESTRUCTURA)
 def update_mesa(mid):
+    if _es_individual(mid): return jsonify({"error": _MSG_IND_NO_MESA}), 400
     d = request.json or {}
     q("UPDATE mesas SET numero=?,nombre=?,capacidad=?,zona=?,activa=? WHERE id=?",
       (d["numero"],d["nombre"],d.get("capacidad",4),d.get("zona","Salon"),d.get("activa",1),mid))
@@ -1930,6 +1964,7 @@ def update_mesa(mid):
 @auth_required
 @role(*_ROLES_ADMIN, msg=_MSG_ESTRUCTURA)
 def delete_mesa(mid):
+    if _es_individual(mid): return jsonify({"error": _MSG_IND_NO_MESA}), 400
     if qone("SELECT id FROM ordenes WHERE mesa_id=? AND estado='abierta'", (mid,)):
         return jsonify({"error":"Mesa con orden abierta"}), 400
     q("UPDATE mesas SET activa=0 WHERE id=?", (mid,))
@@ -2022,6 +2057,101 @@ def _ref_cliente(v):
     mas ni caracteres de control, hasta _REF_MAX caracteres. Se cuenta sobre el texto en NFC
     (_nfc): con la tilde suelta, «Óscar» ocupaba 6 y el corte a 60 se comía letras."""
     return " ".join(_nfc(_sin_control(v)).split())[:_REF_MAX]
+
+# ─── CUENTAS INDIVIDUALES ─────────────────────────────────────────────────────
+# Cuentas de una persona dentro de un grupo grande: filas de `mesas` con tipo='individual'
+# (numero 1..N, nombre «Individual N», sin zona). Todo el circuito de órdenes (cargar, enviar,
+# cobrar, cobro parcial, pre-ticket, cierre) es el de las mesas; lo propio es:
+#   - config individuales_activas (0/1) e individuales_cantidad (1..30), por PUT /api/config,
+#     que sincroniza las filas en la misma transacción (_ind_sincronizar_en);
+#   - el nombre (ordenes.referencia) es obligatorio al abrir y nunca queda vacío (D15, D19);
+#   - «Mesa» opcional: ordenes.mesa_ref, hasta 10 caracteres (D14);
+#   - /api/mesas solo las devuelve con ?con_individuales=1; no se reservan (D18) ni se
+#     editan como mesas.
+_IND_MAX, _IND_DEFECTO, _MESA_REF_MAX = 30, 10, 10
+_MSG_IND_NO_MESA = "Las individuales no se editan como mesas: se manejan con «Activar individuales» en Mesas → Administrar"
+_MSG_IND_NOMBRE = "Indicá el nombre: en una cuenta individual es obligatorio"
+_MSG_IND_APAGADAS = "Las cuentas individuales están desactivadas o esta ya no está disponible: actualizá la pantalla"
+
+def _mesa_ref(v):
+    """«Mesa» de una individual como se guarda: una línea, sin control, NFC, hasta 10."""
+    return " ".join(_nfc(_sin_control(v)).split())[:_MESA_REF_MAX]
+
+def _es_individual(mid):
+    r = qone("SELECT tipo FROM mesas WHERE id=?", (mid,))
+    return bool(r) and r["tipo"] == "individual"
+
+def _ind_leer(valores):
+    act = str(valores.get("individuales_activas") or "0").strip() == "1"
+    try:
+        n = int(str(valores.get("individuales_cantidad") or "").strip())
+        assert 1 <= n <= _IND_MAX
+    except Exception:
+        n = _IND_DEFECTO
+    return {"activas": act, "cantidad": n}
+
+def _ind_config():
+    return _ind_leer(get_config_dict())
+
+def _ind_config_en(db):
+    return _ind_leer({r[0]: r[1] for r in db.execute(
+        "SELECT clave, valor FROM config WHERE clave IN ('individuales_activas','individuales_cantidad')").fetchall()})
+
+def _ind_abiertas_en(db):
+    """Individuales con una orden abierta: [(id, numero)]."""
+    return [(r[0], r[1]) for r in db.execute(
+        "SELECT m.id, m.numero FROM mesas m JOIN ordenes o ON o.mesa_id=m.id AND o.estado='abierta' "
+        "WHERE m.tipo='individual' GROUP BY m.id ORDER BY m.numero").fetchall()]
+
+def _plural_ind(n):
+    return f"{n} individual{'es' if n != 1 else ''} abierta{'s' if n != 1 else ''}"
+
+def _ind_rechazo(abiertas, activas, n):
+    """_Rechazo (sin lanzar) si la config pedida deja afuera individuales abiertas (D13)."""
+    if not activas and abiertas:
+        return _Rechazo(f"No se pueden desactivar las cuentas individuales: hay {_plural_ind(len(abiertas))} "
+                        f"(n.º {', '.join(str(x[1]) for x in abiertas)}). Cobralas o cancelalas primero. "
+                        f"No se guardó ningún cambio.", 409, clave="individuales_activas")
+    if activas and len(abiertas) > n:
+        return _Rechazo(f"No se puede bajar a {n}: hay {_plural_ind(len(abiertas))}. El mínimo ahora es "
+                        f"{len(abiertas)}. No se guardó ningún cambio.", 409, clave="individuales_cantidad",
+                        minimo=len(abiertas))
+    return None
+
+def _ind_pedido(antes, d):
+    """(activas, cantidad) que resultan de aplicar el PUT d sobre la config `antes`."""
+    act = d["individuales_activas"] == "1" if "individuales_activas" in d else antes["activas"]
+    n = int(d["individuales_cantidad"]) if "individuales_cantidad" in d else antes["cantidad"]
+    return act, n
+
+def _ind_sincronizar_en(db, activas, n):
+    """Deja las filas de individuales de acuerdo con la config, dentro de la transacción.
+    Prendida: exactamente n activas = las abiertas + las de número más bajo; si faltan filas
+    se crean con el número siguiente (ids y números nunca se reusan para otra cosa). Las que
+    sobran se ocultan (activa=0), nunca se borran. Apagada: todas ocultas.
+    Rechaza (D13) bajar por debajo de las abiertas y apagar con abiertas."""
+    abiertas = _ind_abiertas_en(db)
+    r = _ind_rechazo(abiertas, activas, n)
+    if r:
+        raise r
+    if not activas:
+        db.execute("UPDATE mesas SET activa=0 WHERE tipo='individual' AND activa=1")
+        return
+    filas = db.execute("SELECT id, numero, activa FROM mesas WHERE tipo='individual' ORDER BY numero, id").fetchall()
+    quedan = {x[0] for x in abiertas}
+    for r in filas:
+        if len(quedan) >= n:
+            break
+        quedan.add(r["id"])
+    prox = max((r["numero"] for r in filas), default=0) + 1
+    while len(quedan) < n:
+        quedan.add(db.execute("INSERT INTO mesas (numero,nombre,capacidad,zona,tipo) VALUES (?,?,1,NULL,'individual')",
+                              (prox, f"Individual {prox}")).lastrowid)
+        prox += 1
+    for r in filas:
+        nueva = 1 if r["id"] in quedan else 0
+        if r["activa"] != nueva:
+            db.execute("UPDATE mesas SET activa=? WHERE id=?", (nueva, r["id"]))
 
 # ─── Cambios de una orden: solo con la orden ABIERTA y en una transaccion ─────
 # q()/insert() hacen commit en cada sentencia. Los cambios de items, referencia, envio a
@@ -2148,6 +2278,10 @@ def abrir_mesa(mesa_id):
     if ya: return jsonify({"error":"Mesa ya abierta","orden_id":ya["id"]}), 400
     d    = request.json or {}
     ref  = _ref_cliente(d.get("referencia", ""))
+    es_ind = _es_individual(mesa_id)
+    mref = _mesa_ref(d.get("mesa_ref", "")) if es_ind else ""
+    if es_ind and not ref:
+        return jsonify({"error": _MSG_IND_NOMBRE}), 400
     corte = _jornada_corte()
     def hacer(db):
         ahora = _ahora()
@@ -2157,6 +2291,13 @@ def abrir_mesa(mesa_id):
         ya = db.execute("SELECT id FROM ordenes WHERE mesa_id=? AND estado='abierta'", (mesa_id,)).fetchone()
         if ya:
             raise _Rechazo("Mesa ya abierta", 400, orden_id=ya["id"])
+        if es_ind:
+            # Activar/bajar la cantidad/apagar pudo pasar mientras se esperaba el turno
+            act = db.execute("SELECT activa FROM mesas WHERE id=?", (mesa_id,)).fetchone()
+            if not _ind_config_en(db)["activas"] or not act or act[0] != 1:
+                raise _Rechazo(_MSG_IND_APAGADAS, 409)
+            return db.execute("INSERT INTO ordenes (mesa_id,mesero_id,referencia,mesa_ref,abierta_at) VALUES (?,?,?,?,?)",
+                              (mesa_id, g.user["id"], ref, mref, ahora.strftime("%Y-%m-%d %H:%M:%S"))).lastrowid
         return db.execute("INSERT INTO ordenes (mesa_id,mesero_id,referencia,abierta_at) VALUES (?,?,?,?)",
                           (mesa_id, g.user["id"], ref, ahora.strftime("%Y-%m-%d %H:%M:%S"))).lastrowid
     try:
@@ -2169,19 +2310,35 @@ def abrir_mesa(mesa_id):
             return jsonify({"error": _MSG_ORDEN_OCUPADA}), 409
         raise
     mesa = row_to_dict(qone("SELECT nombre FROM mesas WHERE id=?", (mesa_id,)))
-    det  = (mesa["nombre"] if mesa else f"Mesa {mesa_id}") + (f' — "{ref}"' if ref else "")
-    log_action("Abrió mesa", det)
+    det  = (mesa["nombre"] if mesa else f"Mesa {mesa_id}") + (f' — "{ref}"' if ref else "") + (f" (Mesa {mref})" if mref else "")
+    log_action("Abrió individual" if es_ind else "Abrió mesa", det)
     return jsonify({"id":oid})
 
 @app.put("/api/ordenes/<int:oid>/referencia")
 @auth_required
 def set_referencia(oid):
-    ref = _ref_cliente(_json_obj().get("referencia", ""))
+    d   = _json_obj()
+    ref = _ref_cliente(d.get("referencia", ""))
     def hacer(db):
-        _orden_abierta_en(db, oid)
+        o = _orden_abierta_en(db, oid)
+        m = db.execute("SELECT nombre, tipo FROM mesas WHERE id=?", (o["mesa_id"],)).fetchone()
+        if m and m["tipo"] == "individual":
+            # Individual (D19): el nombre se puede cambiar, nunca dejar vacío; «Mesa» opcional
+            nuevo = ref if "referencia" in d else (o["referencia"] or "")
+            mref  = _mesa_ref(d["mesa_ref"]) if "mesa_ref" in d else (o["mesa_ref"] or "")
+            if not nuevo:
+                raise _Rechazo(_MSG_IND_NOMBRE, 400)
+            if nuevo != (o["referencia"] or "") or mref != (o["mesa_ref"] or ""):
+                db.execute("UPDATE ordenes SET referencia=?, mesa_ref=? WHERE id=?", (nuevo, mref, oid))
+                _log_en(db, "Cambió el nombre de la individual",
+                        f"{m['nombre']}: «{_ind_txt(o['referencia'], o['mesa_ref'])}» → «{_ind_txt(nuevo, mref)}»")
+            return jsonify({"ok": True})
         db.execute("UPDATE ordenes SET referencia=? WHERE id=?", (ref, oid))
         return jsonify({"ok": True})
     return _en_tx(hacer)
+
+def _ind_txt(nombre, mref):
+    return f"{nombre or ''}" + (f" (Mesa {mref})" if mref else "")
 
 @app.post("/api/ordenes/<int:oid>/item")
 @auth_required
@@ -2599,10 +2756,10 @@ def cobrar_parcial(oid):
             raise _Rechazo(_MSG_MESA_CAMBIO, 409, total=total)
         cur = db.execute(
             "INSERT INTO ordenes (mesa_id,mesero_id,estado,abierta_at,cerrada_at,subtotal,descuento,total,forma_pago,"
-            "forma_pago2,monto_pago2,observaciones,referencia,parcial_de,cobrado_por) "
-            "VALUES (?,?,'pagada',?,?,0,?,0,?,'',0,?,?,?,?)",
+            "forma_pago2,monto_pago2,observaciones,referencia,parcial_de,cobrado_por,mesa_ref) "
+            "VALUES (?,?,'pagada',?,?,0,?,0,?,'',0,?,?,?,?,?)",
             (o["mesa_id"], o["mesero_id"], o["abierta_at"], ahora.isoformat(), desc, fp, obs, nombre, oid,
-             g.user.get("nombre", "") or ""))
+             g.user.get("nombre", "") or "", o["mesa_ref"] or ""))
         hija = cur.lastrowid
         hecho = _separar_items(db, oid, hija, sel)
         if abs(_recalc_en(db, hija) - subtotal) > 0.005:      # no deberia pasar nunca
@@ -6506,9 +6663,10 @@ _CFG_TEXTO = {   # clave: (mínimo, máximo, cómo se nombra en el mensaje)
 }
 _CFG_IP = {"printer_ip": "la IP de la impresora de cocina", "printer_ip_barra": "la IP de la impresora de barra"}
 _CFG_SI_NO = ("mostrar_nombre", "mostrar_orden", "mostrar_alias_pre_ticket", "cocina_activa", "barra_activa",
-              "comanda_cliente_cocina", "comanda_cliente_barra")
+              "comanda_cliente_cocina", "comanda_cliente_barra", "individuales_activas")
 _CFG_PROPIAS = ("alias_transferencia", "titular_transferencia", "medios_pago", "impresora_tabla",
-                "redondeo_precios", "jornada_corte")          # validadas más abajo, como antes
+                "redondeo_precios", "jornada_corte",          # validadas más abajo, como antes
+                "individuales_cantidad")                     # 1.._IND_MAX, ver set_config
 _CONFIG_PUT = frozenset(_CFG_TEXTO) | frozenset(_CFG_IP) | frozenset(_CFG_SI_NO) | frozenset(_CFG_PROPIAS)
 _RE_CFG_IP = _re_red.compile(r"[A-Za-z0-9.\-]{1,64}")
 _CFG_NO_PUT = {"logo": "el logo se cambia subiendo la imagen",
@@ -6583,6 +6741,19 @@ def set_config():
     err, d = _validar_config_put(d, get_config_dict())
     if err:
         return jsonify({"error": err[0], "clave": err[1]}), 400
+    # Cuentas individuales: se validan ANTES que el resto (un rechazo no deja ningún registro
+    # de otros cambios) y se vuelven a validar dentro de la transacción que las guarda.
+    ind = [k for k in ("individuales_activas", "individuales_cantidad") if k in d]
+    if "individuales_cantidad" in d:
+        v = d["individuales_cantidad"].strip()
+        if not _re_red.fullmatch(r"[0-9]{1,2}", v) or not (1 <= int(v) <= _IND_MAX):
+            return jsonify({"error": f"La cantidad de individuales tiene que ser un número de 1 a {_IND_MAX}. "
+                                     f"No se guardó ningún cambio.", "clave": "individuales_cantidad"}), 400
+        d["individuales_cantidad"] = str(int(v))
+    if ind:
+        r = _ind_rechazo(_ind_abiertas_en(get_db()), *_ind_pedido(_ind_config(), d))
+        if r:
+            return jsonify({"error": r.msg, **r.extra}), r.status
     redondeo_log = None
     for k, sector in (("comanda_cliente_cocina", "cocina"), ("comanda_cliente_barra", "barra")):
         if k in d:
@@ -6689,8 +6860,34 @@ def set_config():
         d["mostrar_alias_pre_ticket"] = v
         if v != antes:
             alias_logs.append(("Cambió mostrar el alias en el pre-ticket", f"{'sí' if antes == '1' else 'no'} → {'sí' if v == '1' else 'no'}"))
-    for k, v in d.items():
-        q("INSERT OR REPLACE INTO config (clave,valor) VALUES (?,?)", (k, v))
+    if ind:
+        # Las filas de individuales y TODAS las claves del pedido en una sola transacción:
+        # una apertura de individual simultánea espera su turno y ve la config ya guardada.
+        def escribir(db):
+            antes = _ind_config_en(db)
+            act, n = _ind_pedido(antes, d)
+            _ind_sincronizar_en(db, act, n)
+            if act and "individuales_cantidad" not in d:
+                d["individuales_cantidad"] = str(n)         # queda guardada la cantidad con que se prendió
+            for k, v in d.items():
+                db.execute("INSERT OR REPLACE INTO config (clave,valor) VALUES (?,?)", (k, v))
+            if act != antes["activas"]:
+                _log_en(db, "Cambió las cuentas individuales",
+                        f"{'sí' if antes['activas'] else 'no'} → {'sí' if act else 'no'}" + (f" ({n})" if act else ""))
+            elif n != antes["cantidad"]:
+                _log_en(db, "Cambió la cantidad de cuentas individuales", f"{antes['cantidad']} → {n}")
+        try:
+            with _tx() as db:
+                escribir(db)
+        except _Rechazo as r:
+            return jsonify({"error": r.msg, **r.extra}), r.status
+        except sqlite3.OperationalError as ex:
+            if _base_ocupada(ex):
+                return jsonify({"error": "Otro usuario está guardando cambios: probá de nuevo. No se guardó ningún cambio."}), 409
+            raise
+    else:
+        for k, v in d.items():
+            q("INSERT OR REPLACE INTO config (clave,valor) VALUES (?,?)", (k, v))
     for accion, detalle in alias_logs:
         log_action(accion, detalle)
     if redondeo_log:
@@ -6787,6 +6984,14 @@ def create_shortcut():
     return jsonify({"ok": True, "path": lnk_path})
 
 # ─── RESERVAS ─────────────────────────────────────────────────────────────────
+_MSG_IND_RESERVA = "Las cuentas individuales no se reservan: elegí una mesa"
+
+def _reserva_a_individual(d):
+    """Las individuales quedan fuera de reservas (D18)."""
+    mid = d.get("mesa_id") if isinstance(d, dict) else None
+    if mid in (None, "") or isinstance(mid, (bool, list, dict)):
+        return False
+    return bool(qone("SELECT 1 FROM mesas WHERE id=? AND tipo='individual'", (mid,)))
 @app.get("/api/reservas")
 @auth_required
 def get_reservas():
@@ -6805,6 +7010,7 @@ def get_reservas():
 @auth_required
 def create_reserva():
     d = request.json or {}
+    if _reserva_a_individual(d): return jsonify({"error": _MSG_IND_RESERVA}), 400
     uid = insert("INSERT INTO reservas (nombre,telefono,pax,fecha,hora,mesa_id,notas) VALUES (?,?,?,?,?,?,?)",
                  (d["nombre"],d.get("telefono",""),int(d.get("pax",2)),d["fecha"],d["hora"],d.get("mesa_id"),d.get("notas","")))
     return jsonify({"id":uid})
@@ -6813,6 +7019,7 @@ def create_reserva():
 @auth_required
 def update_reserva(rid):
     d = request.json or {}
+    if _reserva_a_individual(d): return jsonify({"error": _MSG_IND_RESERVA}), 400
     q("UPDATE reservas SET nombre=?,telefono=?,pax=?,fecha=?,hora=?,mesa_id=?,estado=?,notas=? WHERE id=?",
       (d["nombre"],d.get("telefono",""),int(d.get("pax",2)),d["fecha"],d["hora"],
        d.get("mesa_id"),d.get("estado","pendiente"),d.get("notas",""),rid))
