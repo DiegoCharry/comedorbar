@@ -142,7 +142,7 @@ Pages.pedido = async function(mesaId, ordenId) {
           ${cobrados.length ? `<div class="pp-cobrados" id="pp-cobrados" title="Cobros parciales de esta mesa">
               <span class="pp-cobrados-tit">Cobrado:</span>
               <span class="pp-cobrados-todos">${cobrados.map(p => `<span class="pp-cobrado">${UI.fmt.esc(p.etiqueta)} <b>${UI.money(p.total, sym)}</b></span>`).join('<span class="pp-sep">·</span>')}</span>
-              <span class="pp-cobrados-corto"><span class="pp-corto-txt">${UI.fmt.esc(cobrados[0].etiqueta)} <b>${UI.money(cobrados[0].total, sym)}</b></span>${cobrados.length > 1 ? `<span class="pp-corto-mas">+${cobrados.length - 1}</span>` : ''}</span>
+              <span class="pp-cobrados-corto"><span class="pp-corto-txt">${UI.fmt.esc(cobrados[0].etiqueta)}</span> <b class="pp-corto-imp">${UI.money(cobrados[0].total, sym)}</b>${cobrados.length > 1 ? `<span class="pp-corto-mas">+${cobrados.length - 1}</span>` : ''}</span>
             </div>` : ''}
           ${desc > 0 ? `<div class="orden-subtotal"><span>Subtotal</span><span>${UI.money(sub,sym)}</span></div>
             <div class="orden-subtotal"><span>Descuento</span><span>- ${UI.money(desc,sym)}</span></div>` : ''}

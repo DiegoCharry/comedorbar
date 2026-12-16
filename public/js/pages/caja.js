@@ -139,7 +139,7 @@ Pages.caja = async function() {
                                 onclick="event.stopPropagation(); Pages.caja._anularParcial(${d.id})">Anular</button>` : '';
                         return `<tr style="cursor:pointer" title="Clic para editar pago"
                                      onclick="Pages.caja._editPago(${d.id},'${sym}')">
-                          <td>${UI.fmt.esc(d.mesa)}${anular}</td>
+                          <td class="td-nombre">${UI.fmt.esc(d.mesa)}${anular}</td>
                           <td class="text-muted">${UI.fmtTime(d.cerrada_at)}</td>
                           <td>${badge}</td>
                           <td class="font-mono" style="color:var(--amber);font-weight:700;text-align:right">${UI.money(d.total, sym)}</td>
@@ -167,7 +167,7 @@ Pages.caja = async function() {
                     ? '<tr><td colspan="6" style="text-align:center;color:var(--text3);padding:24px">Sin deliveries entregados</td></tr>'
                     : (res.detalle_delivery||[]).map(d => `<tr>
                         <td class="text-muted">#${d.id}</td>
-                        <td style="font-weight:600">${UI.fmt.esc(d.mesa)}</td>
+                        <td class="td-nombre" style="font-weight:600">${UI.fmt.esc(d.mesa)}</td>
                         <td class="text-muted">${d.hora_entrega || '—'}</td>
                         <td class="text-muted">${UI.fmtTime(d.cerrada_at)}</td>
                         <td><span class="badge badge-green">${d.forma_pago || '—'}</span></td>
@@ -473,7 +473,7 @@ Pages.caja._filaFicha = function(v, sym) {
   if (!medios.includes(medio)) medios.unshift(medio);
   if (v.anulada_at) {
     return `<tr style="opacity:.5" title="Anulada por ${esc(v.anulada_por)}: ${esc(v.anulada_motivo)}">
-      <td class="text-muted">${UI.fmtTime(v.created_at)}</td><td><s>${esc(v.producto_nombre)}</s></td>
+      <td class="text-muted">${UI.fmtTime(v.created_at)}</td><td class="td-nombre"><s>${esc(v.producto_nombre)}</s></td>
       <td style="font-size:11px">${UI.medioNombre(medio)}</td><td class="text-muted" style="font-size:11px">${esc(v.usuario_nombre) || '—'}</td>
       <td class="font-mono" style="text-align:right"><s>${UI.money(v.precio, sym)}</s></td>
       <td style="font-size:10px;color:var(--red)">Anulada</td></tr>`;
@@ -485,7 +485,7 @@ Pages.caja._filaFicha = function(v, sym) {
     : UI.medioNombre(medio);
   return `<tr>
     <td class="text-muted">${UI.fmtTime(v.created_at)}</td>
-    <td>${esc(v.producto_nombre)}</td>
+    <td class="td-nombre">${esc(v.producto_nombre)}</td>
     <td style="font-size:11px">${celdaMedio}</td>
     <td class="text-muted" style="font-size:11px">${esc(v.usuario_nombre) || '—'}</td>
     <td class="font-mono" style="color:var(--blue);font-weight:700;text-align:right">${UI.money(v.precio, sym)}</td>

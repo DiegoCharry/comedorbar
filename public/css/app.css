@@ -335,6 +335,11 @@ ul { list-style:none; }
 .orden-item:hover { background:var(--bg3); border-radius:6px; }
 .oi-name  { flex:1; font-size:13px; }
 .oi-nota  { font-size:10px; color:var(--text3); }
+/* Nombre o nota larga sin espacios («CAZUELA: QUESO/SALAM/…»): se parte; −/+, importe y borrar no se achican */
+.orden-item > .flex-1 { min-width:0; }
+.oi-name, .oi-nota { overflow-wrap:anywhere; }
+.oi-qty, .oi-price, .oi-del { flex-shrink:0; }
+.oi-price { white-space:nowrap; }
 .oi-qty   { display:flex; align-items:center; gap:6px; }
 .qty-btn  { width:22px; height:22px; border-radius:6px; background:var(--bg3); border:1px solid var(--border); color:var(--text); font-size:14px; font-weight:700; display:flex; align-items:center; justify-content:center; cursor:pointer; transition:all var(--transition); }
 .qty-btn:hover { background:var(--border2); }
@@ -355,6 +360,10 @@ ul { list-style:none; }
 .orden-actions .btn { flex:1; justify-content:center; }
 
 /* ── Tables ──────────────────────────────────────────────── */
+/* Nombres largos sin espacios en tablas (producto, «Mesa · Parcial k (nombre)»): la celda del nombre se parte;
+   los importes (td.font-mono) nunca. Solo en las celdas de nombre: las fechas y medios siguen como antes. */
+.td-nombre { overflow-wrap:anywhere; min-width:9ch; }
+.table-wrap td.font-mono { white-space:nowrap; }
 .table-wrap { overflow-x:auto; border-radius:var(--radius-lg); border:1px solid var(--border); }
 table  { width:100%; border-collapse:collapse; }
 thead th { background:var(--bg3); padding:10px 14px; text-align:left; font-size:11px; font-weight:600; color:var(--text3); text-transform:uppercase; letter-spacing:.7px; }
@@ -469,6 +478,9 @@ textarea.form-control { resize:vertical; min-height:72px; }
 
 /* ── Split pedidos ───────────────────────────────────────── */
 .pedido-layout { display:grid; grid-template-columns:1fr 340px; gap:16px; height:100%; }
+/* Las columnas no crecen con un texto que no se parte (nombre largo sin espacios): sin esto, en el
+   celular el panel del pedido quedaba más ancho que la pantalla y los −/+, importes y el total se salían */
+.pedido-layout > * { min-width:0; }
 @media(max-width:900px) { .pedido-layout { grid-template-columns:1fr; } }
 
 /* ── Loading ─────────────────────────────────────────────── */
@@ -785,6 +797,10 @@ textarea.form-control { resize:vertical; min-height:72px; }
 
   /* Caja main grid responsive */
   .caja-layout { display:flex !important; flex-direction:column !important; }
+  /* Las columnas y tarjetas de Caja no se estiran con la tabla más ancha: cada tabla se ajusta a la pantalla
+     (o se desplaza dentro de su recuadro); antes «Mesas cobradas» quedaba más ancha que el celular y el Total se cortaba */
+  .caja-layout > *, .caja-layout > * > * { min-width:0; max-width:100%; }
+  .caja-layout tbody td, .caja-layout thead th { padding-left:6px; padding-right:6px; }
   .caja-sticky { position:relative !important; top:auto !important; }
 
   /* Delivery columns */
@@ -959,7 +975,8 @@ textarea.form-control { resize:vertical; min-height:72px; }
                background:color-mix(in srgb, var(--green) 10%, transparent); border:1px solid color-mix(in srgb, var(--green) 35%, transparent);
                border-radius:var(--radius); padding:6px 8px; margin-bottom:8px; }
 .pp-cobrados-tit { font-weight:700; color:var(--green); }
-.pp-cobrado b { font-family:var(--mono); color:var(--text); }
+.pp-cobrado { min-width:0; overflow-wrap:anywhere; }
+.pp-cobrado b, .pp-corto-imp { font-family:var(--mono); color:var(--text); white-space:nowrap; }
 .pp-sep { color:var(--text3); }
 .pp-cobrados-todos { display:contents; }
 .pp-cobrados-corto { display:none; }
@@ -1011,6 +1028,7 @@ textarea.form-control { resize:vertical; min-height:72px; }
   .pp-cobrados-todos { display:none; }
   .pp-cobrados-corto { display:flex; align-items:baseline; gap:6px; min-width:0; flex:1; }
   .pp-corto-txt { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .pp-corto-imp { flex-shrink:0; }
   .pp-corto-mas { flex-shrink:0; font-weight:700; color:var(--text); }
   /* pie del pedido: los tres botones en una fila (la lista recupera el alto) */
   .orden-footer { padding:10px 12px; }

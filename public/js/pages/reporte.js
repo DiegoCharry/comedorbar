@@ -187,7 +187,7 @@ Pages.reporte._load = async function() {
           return `<tr ${pres.length ? `style="cursor:pointer" title="Ver por formato"
               onclick="const d=document.getElementById('top-desg-${i}');d.style.display=d.style.display==='none'?'':'none'"` : ''}>
             <td style="width:28px;font-size:13px;text-align:center">${medal}</td>
-            <td>
+            <td class="td-nombre">
               <div style="font-size:13px;font-weight:600;margin-bottom:3px">${UI.fmt.esc(p.nombre)}${pres.length ? ` <span class="pres-cant">▾ ${pres.length} formato${pres.length === 1 ? '' : 's'}</span>` : ''}</div>
               <div style="background:var(--bg3);height:4px;border-radius:2px">
                 <div style="width:${pct}%;background:var(--amber);height:4px;border-radius:2px"></div>
@@ -382,7 +382,7 @@ Pages.reporte._load = async function() {
                 ${bar.length === 0
                   ? '<tr><td colspan="4" style="text-align:center;color:var(--text3);padding:24px">Sin ventas de barra en el período</td></tr>'
                   : bar.map(b => `<tr>
-                      <td>${UI.fmt.esc(b.producto_nombre)}</td>
+                      <td class="td-nombre">${UI.fmt.esc(b.producto_nombre)}</td>
                       <td class="font-mono" style="text-align:center;font-weight:700">${b.qty}</td>
                       <td class="font-mono" style="text-align:right;color:var(--text2)">${UI.money(b.precio_prom, sym)}</td>
                       <td class="font-mono" style="text-align:right;color:var(--blue);font-weight:700">${UI.money(b.subtotal, sym)}</td>
@@ -455,7 +455,7 @@ Pages.reporte._load = async function() {
                         ? `<span class="badge badge-green">${m.forma_pago}</span> <span style="font-size:10px;color:var(--text3)">+</span> <span class="badge badge-green">${m.forma_pago2}</span>`
                         : `<span class="badge badge-green">${m.forma_pago || '—'}</span>`;
                       return `<tr>
-                        <td>${UI.fmt.esc(m.mesa)}</td>
+                        <td class="td-nombre">${UI.fmt.esc(m.mesa)}</td>
                         <td class="text-muted">${UI.fmtTime(m.cerrada_at)}</td>
                         <td>${badge}</td>
                         <td class="font-mono" style="color:var(--amber);font-weight:700;text-align:right">${UI.money(m.total, sym)}</td>
@@ -521,7 +521,7 @@ Pages.reporte._porSector = function(v, sym) {
   if (!v) return '';
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const nom = s => ({ cocina: 'Cocina', barra: 'Barra' }[s] || (s ? s.charAt(0).toUpperCase() + s.slice(1) : '—'));
-  const tr = (a, u, imp, st = '') => `<tr style="${st}"><td>${a}</td><td class="font-mono" style="text-align:center">${u}</td>
+  const tr = (a, u, imp, st = '') => `<tr style="${st}"><td class="td-nombre">${a}</td><td class="font-mono" style="text-align:center">${u}</td>
     <td class="font-mono" style="text-align:right">${imp}</td></tr>`;
   const filas = v.sectores.map(s => {
     let h = `<tr><td colspan="3" style="padding-top:10px;font-weight:700;color:var(--amber)">${esc(nom(s.sector))}</td></tr>`;
@@ -534,7 +534,7 @@ Pages.reporte._porSector = function(v, sym) {
     h += tr(`Subtotal ${esc(nom(s.sector))}`, s.unidades, UI.money(s.importe, sym), 'font-weight:700;border-top:1px dashed var(--border)');
     if (s.por_producto && s.mostrador) {
       h += `<tr><td colspan="3" style="font-size:11px;color:var(--text3);padding-top:6px">Unidades por producto (órdenes + mostrador)</td></tr>`
-        + s.por_producto.map(p => `<tr style="font-size:11px;color:var(--text2)"><td style="padding-left:14px">${esc(p.producto)}</td>
+        + s.por_producto.map(p => `<tr style="font-size:11px;color:var(--text2)"><td class="td-nombre" style="padding-left:14px">${esc(p.producto)}</td>
             <td class="font-mono" style="text-align:center">${p.ordenes} + ${p.mostrador}</td><td class="font-mono" style="text-align:right">${p.unidades}</td></tr>`).join('');
     }
     return h;

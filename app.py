@@ -7611,6 +7611,17 @@ def cfg_nombre(cfg):
         return cfg.get("nombre_local", "Comedor & Bar")
     return ""
 
+_PALABRA_LARGA = 18      # caracteres: en 80 mm, la columna del producto no da para más sin partir
+def _partir_palabras_largas(html):
+    """Ticket en pantalla (80 mm): si algún nombre, nota o etiqueta trae una palabra más larga que
+    _PALABRA_LARGA («SUPERCALIFRAGILISTICO…», «CAZUELA: QUESO/SALAM/…»), agrega la regla que la parte para
+    que nada salga del ancho; los importes (td.r, sin cortes) no se parten. Sin palabras largas el HTML no
+    cambia (byte por byte igual a 1.0.16)."""
+    cuerpo = _html.unescape(_re_red.sub(r"<[^>]+>", " ", html.split("</style>", 1)[-1].split("<script>", 1)[0]))
+    if any(len(w) > _PALABRA_LARGA for w in cuerpo.split()):
+        return html.replace("</style>", "td,.mesa,.nota,.pago,.local,.sub{overflow-wrap:anywhere}\n</style>", 1)
+    return html
+
 @app.get("/print/ticket/<int:oid>")
 @auth_required
 def print_ticket(oid):
@@ -7716,7 +7727,7 @@ td.c{{text-align:center;white-space:nowrap;padding:3px 4px}}
 <hr>
 {parciales_html}{alias_html}{pago_html}<div class="c pie">{_ht(cfg.get("ticket_pie","!Gracias por su visita!"))}</div><br>
 <script>window.onload=()=>{{window.print()}}</script></body></html>"""
-    return html, 200, {"Content-Type":"text/html;charset=utf-8"}
+    return _partir_palabras_largas(html), 200, {"Content-Type":"text/html;charset=utf-8"}
 
 _COMANDA_W = 32          # columnas de la comanda (ancho de los separadores "====")
 
