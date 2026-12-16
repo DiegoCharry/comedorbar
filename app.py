@@ -2019,8 +2019,9 @@ def _sin_control(v):
 
 def _ref_cliente(v):
     """Nombre/referencia de la mesa como se guarda: texto en una linea, sin espacios de
-    mas ni caracteres de control, hasta _REF_MAX caracteres."""
-    return " ".join(_sin_control(v).split())[:_REF_MAX]
+    mas ni caracteres de control, hasta _REF_MAX caracteres. Se cuenta sobre el texto en NFC
+    (_nfc): con la tilde suelta, «Óscar» ocupaba 6 y el corte a 60 se comía letras."""
+    return " ".join(_nfc(_sin_control(v)).split())[:_REF_MAX]
 
 # ─── Cambios de una orden: solo con la orden ABIERTA y en una transaccion ─────
 # q()/insert() hacen commit en cada sentencia. Los cambios de items, referencia, envio a
@@ -4621,6 +4622,7 @@ def delivery_imprimir_ticket(pid):
     LW     = 42
     def fmt(n): return f"{sym}{float(n or 0):,.2f}"
     def row(l, r, w=LW):
+        l, r = _nfc(l), _nfc(r)
         ml = w - len(r) - 1
         if len(l) > ml: l = l[:ml-1] + "."
         return l + " " * max(1, w-len(l)-len(r)) + r + "\n"
@@ -6832,6 +6834,15 @@ def tabla_impresora(cfg):
     v = str((cfg or {}).get("impresora_tabla") or "").strip()
     return v if v in TABLAS_IMPRESORA else TABLA_IMPRESORA_DEFECTO
 
+import unicodedata as _unicodedata
+
+def _nfc(s):
+    """Tilde suelta -> letra compuesta: «Sofi\u0301a» (i + acento combinante, como mandan algunos teclados
+    o textos pegados) pasa a «Sofía». Es el único normalizador de la impresión: ESCPOS.text lo aplica antes de
+    codificar a PC850 (si no, el acento suelto sale como «?») y los cálculos de ancho de columnas lo usan
+    para medir lo mismo que se imprime. Un texto ya normal (NFC) no cambia: bytes idénticos."""
+    return _unicodedata.normalize("NFC", str(s))
+
 class ESCPOS:
     ESC = b'\x1b'; GS = b'\x1d'; FS = b'\x1c'
 
@@ -6872,7 +6883,7 @@ class ESCPOS:
 
     def text(self, s):
         tr = self._NORMALIZE_PC850 if self._tabla == "pc850" else self._NORMALIZE
-        self._buf += str(s).translate(self._CONTROL).translate(tr).encode('cp850', errors='replace'); return self
+        self._buf += _nfc(s).translate(self._CONTROL).translate(tr).encode('cp850', errors='replace'); return self
 
     def lf(self, n=1):
         self._buf += b'\n' * n; return self
@@ -7113,8 +7124,8 @@ def bar_imprimir():
     precio     = int(round(float(v['precio'])))
     precio_str = f"{sym}{precio:,}".replace(',', '.')
     hora_str   = datetime.now().strftime('%d/%m/%Y %H:%M')
-    nombre     = v['nombre_snapshot']          # "Rubia – Pinta" con formatos
-    desc       = prod.get('descripcion') or ''
+    nombre     = _nfc(v['nombre_snapshot'])    # "Rubia – Pinta" con formatos; NFC: el vale se dibuja como imagen
+    desc       = _nfc(prod.get('descripcion') or '')
 
     e = ESCPOS().init(cfg)
 
@@ -7564,10 +7575,10 @@ def _html_por_sector(v, fmt):
 # En texto alcanza con & < > (comillas y apóstrofes quedan iguales: el HTML con datos
 # normales no cambia); en atributos se escapan también las comillas.
 def _ht(v):
-    return _html.escape(str(v if v is not None else ""), quote=False)
+    return _html.escape(_nfc(v if v is not None else ""), quote=False)
 
 def _ha(v):
-    return _html.escape(str(v if v is not None else ""), quote=True)
+    return _html.escape(_nfc(v if v is not None else ""), quote=True)
 
 def get_config_dict():
     return {r["clave"]: r["valor"] for r in q("SELECT clave,valor FROM config")}
@@ -7714,7 +7725,7 @@ def _lineas_cliente_comanda(cfg, sector, referencia, ancho=_COMANDA_W, max_linea
     (cp850 no tiene «…»). ESCPOS.text limpia despues los caracteres raros."""
     if cfg.get(f"comanda_cliente_{sector}") != "1":
         return []
-    nombre = " ".join(str(referencia or "").split())
+    nombre = _nfc(" ".join(str(referencia or "").split()))
     if not nombre:
         return []
     lineas = textwrap.wrap("Cliente: " + nombre, ancho, break_on_hyphens=False) or []
@@ -7865,7 +7876,7 @@ def imprimir_ticket_escpos(oid):
     ctx = _ctx_ticket(orden)
     if ctx and ctx["titulo"]:
         e.bold(True).text(f"{mesa_nombre}  --  {tipo_label}\n")
-        for parte in textwrap.wrap(" ".join(ctx["titulo"].split()), 42, break_on_hyphens=False) or [""]:
+        for parte in textwrap.wrap(_nfc(" ".join(ctx["titulo"].split())), 42, break_on_hyphens=False) or [""]:
             e.text(parte + "\n")
         e.bold(False)
     else:
@@ -7876,6 +7887,7 @@ def imprimir_ticket_escpos(oid):
     # Items
     LINE_W = 42
     def ticket_row(left, right, width=LINE_W):
+        left, right = _nfc(left), _nfc(right)
         max_left = width - len(right) - 1
         if len(left) > max_left:
             left = left[:max_left - 1] + "."
@@ -7916,7 +7928,7 @@ def imprimir_ticket_escpos(oid):
     if es_preticket:
         lineas = _alias_pre_ticket(cfg)
         for etiqueta, valor in lineas:
-            for parte in textwrap.wrap(etiqueta + valor, LINE_W, break_on_hyphens=False) or [""]:
+            for parte in textwrap.wrap(_nfc(etiqueta + valor), LINE_W, break_on_hyphens=False) or [""]:
                 e.bold(etiqueta.startswith("Transf")).text(parte + "\n").bold(False)
         if lineas:
             e.text("------------------------------------------\n")
