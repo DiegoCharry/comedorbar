@@ -4364,8 +4364,9 @@ def _parciales_anulados(w):
                   f"AND estado='cancelada' AND anulada_at IS NOT NULL AND {_sql_en('cerrada_at', w)}", _sql_args(w))
     return {"cantidad": int(n or 0), "total": float(tot or 0)}
 
-def _txt_parciales_anulados(pa):
-    return f"Parciales anulados: {pa['cantidad']} ({_fmt_plata(pa['total'])})" if pa["cantidad"] else ""
+def _txt_parciales_anulados(pa, fmt=None):
+    """fmt: el formato de importes de quien lo muestra (el reporte impreso usa $11.000, sin decimales)."""
+    return f"Parciales anulados: {pa['cantidad']} ({(fmt or _fmt_plata)(pa['total'])})" if pa["cantidad"] else ""
 
 def _deliveries_cancelados(w):
     """{cantidad, total} de los deliveries cancelados con motivo en la ventana w (por
@@ -7373,7 +7374,8 @@ def print_reporte():
     bar_medio      = _barra_por_medio(w)
     anuladas_txt   = _txt_anuladas(_fichas_anuladas(w))
     mesas_an_txt   = _txt_mesas_anuladas(_mesas_anuladas(w))
-    parc_an_txt    = _txt_parciales_anulados(_parciales_anulados(w))
+    def fmt_txt(n): return f"{sym}{int(round(float(n or 0))):,}".replace(",", ".")   # como fmt, sin escapar (se escapa al armar)
+    parc_an_txt    = _txt_parciales_anulados(_parciales_anulados(w), fmt_txt)
     deliv_can_txt  = _txt_deliveries_cancelados(_deliveries_cancelados(w))
     vps            = _ventas_por_sector(w)
     fp_tot = {}                      # por medio: mesas (con pago dividido) + delivery + barra
@@ -7459,7 +7461,7 @@ def print_reporte():
             if c["_mod"]:
                 c["_etq"] += "<br><small>Pago modificado después del cierre</small>"
             for t in (_txt_anuladas(_fichas_anuladas(wj)), _txt_mesas_anuladas(_mesas_anuladas(wj)),
-                      _txt_parciales_anulados(_parciales_anulados(wj)),
+                      _txt_parciales_anulados(_parciales_anulados(wj), fmt_txt),
                       _txt_deliveries_cancelados(_deliveries_cancelados(wj))):
                 if t:
                     c["_etq"] += f"<br><small>{_ht(t)}</small>"
