@@ -1939,6 +1939,12 @@ def get_mesas():
         WHERE m.activa=1 AND m.tipo='individual'
         GROUP BY m.id ORDER BY m.numero
         """))
+    for f in filas:
+        if f.get("tipo") == "individual":       # textos ya armados (una sola regla, _rotulo_individual)
+            ab = bool(f["orden_id"])
+            f["rotulo"] = _rotulo_individual(f["numero"], f["orden_referencia"] if ab else "",
+                                             f["orden_mesa_ref"] if ab else "")
+            f["rotulo_mesa"] = _rotulo_mesa_ref(f["orden_mesa_ref"]) if ab else ""
     return jsonify(filas)
 
 @app.post("/api/mesas")
@@ -2076,6 +2082,25 @@ _MSG_IND_APAGADAS = "Las cuentas individuales están desactivadas o esta ya no e
 def _mesa_ref(v):
     """«Mesa» de una individual como se guarda: una línea, sin control, NFC, hasta 10."""
     return " ".join(_nfc(_sin_control(v)).split())[:_MESA_REF_MAX]
+
+def _rotulo_mesa_ref(mesa_ref):
+    """La «Mesa» de una individual como se muestra: «4» -> «Mesa 4»; si ya empieza con «mesa»
+    (sin distinguir mayúsculas: «Mesa 4», «mesa 4», «MESA 4») va tal cual; vacía -> ""."""
+    t = " ".join(str(mesa_ref or "").split())
+    if not t:
+        return ""
+    return t if t.casefold().startswith("mesa") else f"Mesa {t}"
+
+def _rotulo_individual(numero, nombre, mesa_ref):
+    """Rótulo único de una cuenta individual: «Individual n · Nombre (Mesa X)». Sin nombre
+    queda «Individual n»; sin «Mesa», sin el paréntesis. Lo usan el log, /api/mesas (la
+    cabecera y las tarjetas) y, desde la rama de impresión, Caja, Reporte e impresos."""
+    t = f"Individual {numero}"
+    nombre = " ".join(str(nombre or "").split())
+    if nombre:
+        t += f" · {nombre}"
+    mr = _rotulo_mesa_ref(mesa_ref)
+    return t + (f" ({mr})" if mr else "")
 
 def _es_individual(mid):
     r = qone("SELECT tipo FROM mesas WHERE id=?", (mid,))
@@ -2309,9 +2334,11 @@ def abrir_mesa(mesa_id):
         if _base_ocupada(ex):
             return jsonify({"error": _MSG_ORDEN_OCUPADA}), 409
         raise
-    mesa = row_to_dict(qone("SELECT nombre FROM mesas WHERE id=?", (mesa_id,)))
-    det  = (mesa["nombre"] if mesa else f"Mesa {mesa_id}") + (f' — "{ref}"' if ref else "") + (f" (Mesa {mref})" if mref else "")
-    log_action("Abrió individual" if es_ind else "Abrió mesa", det)
+    mesa = row_to_dict(qone("SELECT nombre, numero FROM mesas WHERE id=?", (mesa_id,)))
+    if es_ind:
+        log_action("Abrió individual", _rotulo_individual(mesa["numero"], ref, mref))
+    else:
+        log_action("Abrió mesa", (mesa["nombre"] if mesa else f"Mesa {mesa_id}") + (f' — "{ref}"' if ref else ""))
     return jsonify({"id":oid})
 
 @app.put("/api/ordenes/<int:oid>/referencia")
@@ -2321,7 +2348,7 @@ def set_referencia(oid):
     ref = _ref_cliente(d.get("referencia", ""))
     def hacer(db):
         o = _orden_abierta_en(db, oid)
-        m = db.execute("SELECT nombre, tipo FROM mesas WHERE id=?", (o["mesa_id"],)).fetchone()
+        m = db.execute("SELECT nombre, numero, tipo FROM mesas WHERE id=?", (o["mesa_id"],)).fetchone()
         if m and m["tipo"] == "individual":
             # Individual (D19): el nombre se puede cambiar, nunca dejar vacío; «Mesa» opcional
             nuevo = ref if "referencia" in d else (o["referencia"] or "")
@@ -2331,14 +2358,13 @@ def set_referencia(oid):
             if nuevo != (o["referencia"] or "") or mref != (o["mesa_ref"] or ""):
                 db.execute("UPDATE ordenes SET referencia=?, mesa_ref=? WHERE id=?", (nuevo, mref, oid))
                 _log_en(db, "Cambió el nombre de la individual",
-                        f"{m['nombre']}: «{_ind_txt(o['referencia'], o['mesa_ref'])}» → «{_ind_txt(nuevo, mref)}»")
-            return jsonify({"ok": True})
+                        f"«{_rotulo_individual(m['numero'], o['referencia'], o['mesa_ref'])}» → "
+                        f"«{_rotulo_individual(m['numero'], nuevo, mref)}»")
+            return jsonify({"ok": True, "referencia": nuevo, "mesa_ref": mref,
+                            "rotulo": _rotulo_individual(m["numero"], nuevo, mref)})
         db.execute("UPDATE ordenes SET referencia=? WHERE id=?", (ref, oid))
         return jsonify({"ok": True})
     return _en_tx(hacer)
-
-def _ind_txt(nombre, mref):
-    return f"{nombre or ''}" + (f" (Mesa {mref})" if mref else "")
 
 @app.post("/api/ordenes/<int:oid>/item")
 @auth_required
