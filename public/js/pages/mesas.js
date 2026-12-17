@@ -34,7 +34,7 @@ Pages.mesas = async function() {
   const hoy = new Date().toLocaleDateString('sv');
   try {
     const [mesas, reservas, delivery] = await Promise.all([
-      API.get('/api/mesas'),
+      API.get('/api/mesas?con_individuales=1'),
       API.get(`/api/reservas?fecha=${hoy}`),
       App.veDelivery() ? API.get('/api/delivery').catch(() => []) : []
     ]);
@@ -162,7 +162,183 @@ Pages.mesas._renderCard = function(m, sym, adminMode, reserva) {
     </div>`;
 };
 
-Pages.mesas._render = function(mesas, reservas, delivery) {
+/* Tarjeta de una cuenta individual: más liviana que la de una mesa. Número, «Individual»
+   (y la Mesa si la cargaron), el nombre, total, pre-ticket y mozo. Textos del servidor
+   (rotulo, rotulo_mesa: una sola regla, _rotulo_individual) y todo escapado. */
+Pages.mesas._renderInd = function(m, sym, adminMode) {
+  const ab     = !!m.orden_id;
+  const est    = ab ? 'abierta' : 'libre';
+  const tit    = UI.fmt.esc(m.rotulo || `Individual ${m.numero}`);
+  const sub    = `Individual${m.rotulo_mesa ? ` · ${UI.fmt.esc(m.rotulo_mesa)}` : ''}`;
+  if (adminMode) {
+    return `
+      <div class="mesa-card ind ${est} ind-admin" data-zona="__ind__" data-mesa="${m.id}" title="${tit}">
+        <div class="mesa-num">${m.numero}</div>
+        <div class="mesa-zona">${sub}</div>
+        <div class="mesa-estado">${ab ? 'Abierta' : 'Libre'}</div>
+      </div>`;
+  }
+  const ptHora = ab && m.orden_preticket_at ? String(m.orden_preticket_at).slice(11, 16) : '';
+  const tiempo = m.abierta_at ? UI.elapsed(m.abierta_at) : '';
+  return `
+    <div class="mesa-card ind ${est}${ptHora ? ' preticket' : ''}" data-zona="__ind__" data-mesa="${m.id}" title="${tit}"
+         onclick="Pages.mesas.abrirMesa(${m.id},${m.orden_id || 'null'})">
+      ${m.items_pendientes > 0 ? `<span class="mesa-items">${m.items_pendientes} nuevo${m.items_pendientes > 1 ? 's' : ''}</span>` : ''}
+      <div class="mesa-num">${m.numero}</div>
+      <div class="mesa-zona">${sub}</div>
+      ${ab ? `<div class="mesa-ref">${UI.fmt.esc(m.orden_referencia || '')}</div>` : `<div class="mesa-estado">Libre</div>`}
+      ${ab ? `
+        <div class="mesa-total">${UI.money(m.orden_total, sym)}</div>
+        ${ptHora ? `<div class="mesa-pt" title="Pre-ticket emitido a las ${ptHora}">${UI.icons.ticket}<span>Pre-ticket</span> <b>${ptHora}</b></div>` : ''}
+        <div class="mesa-mozo">${UI.fmt.esc(m.mesero_nombre || '')} · ${tiempo}</div>` : ''}
+    </div>`;
+};
+
+/* ── Franja «Cuentas individuales» (Mesas → Administrar; solo admin/owner) ──
+   Se arma al entrar en Administrar con la config leída en ese momento y no la toca el
+   poll (D12): el interruptor se guarda al tocarlo; la cantidad (1-30) con «Aplicar», que
+   se habilita al cambiarla. Si hay individuales abiertas que lo impiden (D13), el aviso
+   dice cuáles y cada una es un toque que lleva a esa cuenta. */
+Pages.mesas._franjaSync = function() {
+  const fr = document.getElementById('ind-franja');
+  if (!fr) return;
+  const quiero = Pages.mesas._adminMode && ['admin', 'owner'].includes(App.user()?.rol);
+  if (quiero && !fr.dataset.on) { fr.dataset.on = '1'; Pages.mesas._franjaAbrir(fr); }
+  else if (!quiero && fr.dataset.on) { delete fr.dataset.on; fr.innerHTML = ''; }
+};
+
+Pages.mesas._franjaAbrir = async function(fr) {
+  fr.innerHTML = `<div class="ind-franja">${UI.spin ? UI.spin() : ''}</div>`;
+  let cfg = {};
+  try { cfg = await API.get('/api/config'); }
+  catch (e) { if (fr.dataset.on) fr.innerHTML = `<div class="ind-franja"><span class="text-red">${UI.fmt.esc(e.message)}</span></div>`; return; }
+  if (!fr.dataset.on) return;                       // salió de Administrar mientras cargaba
+  const act  = String(cfg.individuales_activas || '0') === '1';
+  let cant   = parseInt(cfg.individuales_cantidad, 10);
+  if (!(cant >= 1 && cant <= 30)) cant = 10;
+  Pages.mesas._franjaGuardado = { act, cant };
+  fr.innerHTML = `
+    <div class="ind-franja" role="group" aria-label="Cuentas individuales">
+      <label class="cfg-toggle" title="Activar cuentas individuales">
+        <input type="checkbox" id="ind-act" ${act ? 'checked' : ''} onchange="Pages.mesas._franjaInterruptor()" aria-label="Activar cuentas individuales">
+        <span class="cfg-toggle-track"></span>
+      </label>
+      <div class="ind-franja-txt">
+        <b>Cuentas individuales</b>
+        <small>Para grupos grandes: cada persona con su cuenta y su nombre</small>
+      </div>
+      <label class="ind-franja-cant">Cantidad
+        <select class="form-control" id="ind-cant" onchange="Pages.mesas._franjaCambio()" ${act ? '' : 'disabled'}>
+          ${Array.from({ length: 30 }, (_, i) => `<option value="${i + 1}" ${i + 1 === cant ? 'selected' : ''}>${i + 1}</option>`).join('')}
+        </select>
+      </label>
+      <button class="btn btn-primary btn-sm" id="ind-aplicar" onclick="Pages.mesas._franjaAplicar()" disabled>Aplicar</button>
+      <span class="ind-franja-estado" id="ind-estado"></span>
+    </div>
+    <div id="ind-aviso"></div>`;
+};
+
+Pages.mesas._franjaCambio = function() {
+  const g = Pages.mesas._franjaGuardado || {};
+  const sel = document.getElementById('ind-cant');
+  if (sel) sel.disabled = !g.act;
+  const cambio = !!g.act && !!sel && +sel.value !== g.cant;
+  const btn = document.getElementById('ind-aplicar');
+  if (btn) btn.disabled = !cambio;
+  const est = document.getElementById('ind-estado');
+  if (est) est.textContent = cambio ? 'Sin aplicar' : '';
+};
+
+/* «2», «2 y 5», «2, 5 y 7» */
+Pages.mesas._lista = function(nums) {
+  return nums.length < 2 ? nums.join('') : `${nums.slice(0, -1).join(', ')} y ${nums[nums.length - 1]}`;
+};
+
+/* Interruptor: se guarda al tocarlo. Si el servidor no lo acepta, vuelve a como estaba. */
+Pages.mesas._franjaInterruptor = async function() {
+  const chk = document.getElementById('ind-act');
+  const act = chk.checked;
+  const g = Pages.mesas._franjaGuardado || {};
+  chk.disabled = true;
+  try {
+    await API.put('/api/config', { individuales_activas: act ? '1' : '0' });
+    g.act = act;
+    // la cantidad queda la guardada (lo que se haya elegido sin aplicar se descarta)
+    const sel = document.getElementById('ind-cant');
+    if (sel) sel.value = String(g.cant);
+    Pages.mesas._avisoInd(null);
+    UI.toast(act ? `Cuentas individuales activadas: ${g.cant}` : 'Cuentas individuales desactivadas', 'ok');
+    Pages.mesas._recargarTarjetas();
+  } catch (e) {
+    chk.checked = !act;
+    Pages.mesas._avisoInd(e, g.cant);
+  } finally {
+    chk.disabled = false;
+    Pages.mesas._franjaCambio();
+  }
+};
+
+/* «Aplicar»: solo la cantidad (con la función prendida). */
+Pages.mesas._franjaAplicar = async function() {
+  const cant = +document.getElementById('ind-cant').value;
+  const btn = document.getElementById('ind-aplicar');
+  const g = Pages.mesas._franjaGuardado || {};
+  btn.disabled = true;
+  try {
+    await API.put('/api/config', { individuales_cantidad: String(cant) });
+    g.cant = cant;
+    Pages.mesas._avisoInd(null);
+    UI.toast(`Cuentas individuales: ${cant}`, 'ok');
+    Pages.mesas._recargarTarjetas();
+  } catch (e) {
+    Pages.mesas._avisoInd(e, cant);
+  } finally {
+    Pages.mesas._franjaCambio();
+  }
+};
+
+/* Aviso accionable del 409 (D13): qué individuales liberar o cobrar, un toque a cada una.
+   null = borrar el aviso. Otros errores: toast. */
+Pages.mesas._avisoInd = function(e, cant) {
+  const aviso = document.getElementById('ind-aviso');
+  if (!e) { if (aviso) aviso.innerHTML = ''; return; }
+  const ab = (e.data && e.data.abiertas) || [];
+  if (!(e.status === 409 && ab.length && aviso)) { UI.toast(e.message, 'error', 4500); return; }
+  const nums = Pages.mesas._lista(ab.map(x => x.numero));
+  const una = ab.length === 1;
+  const txt = e.data.clave === 'individuales_cantidad'
+    ? `Para bajar a ${cant}, liberá o cobrá ${ab.length - cant} de ${una ? 'la individual' : 'las individuales'} ${nums} (el mínimo ahora es ${e.data.minimo || ab.length}).`
+    : `Liberá o cobrá ${una ? 'la individual' : 'las individuales'} ${nums} para desactivarlas.`;
+  aviso.innerHTML = `
+    <div class="ind-aviso" role="alert">
+      <div class="ind-aviso-txt">${UI.fmt.esc(txt)} No se guardó ningún cambio.</div>
+      <div class="ind-aviso-lista">
+        ${ab.map(x => `<button class="btn btn-ghost btn-sm ind-aviso-ir" onclick="Pages.mesas._irIndividual(${+x.mesa_id},${+x.orden_id})">
+            <span class="ind-aviso-rot">${UI.fmt.esc(x.rotulo)}</span>${x.con_consumo ? '' : ' <small>(sin consumo)</small>'}
+          </button>`).join('')}
+      </div>
+    </div>`;
+};
+
+Pages.mesas._irIndividual = function(mesaId, ordenId) {
+  Pages.pedido(mesaId, ordenId);
+};
+
+/* Solo las tarjetas (después de aplicar la franja): la franja queda como está. */
+Pages.mesas._recargarTarjetas = async function() {
+  try {
+    const hoy = new Date().toLocaleDateString('sv');
+    const [mesas, reservas, delivery] = await Promise.all([
+      API.get('/api/mesas?con_individuales=1'),
+      API.get(`/api/reservas?fecha=${hoy}`).catch(() => []),
+      App.veDelivery() ? API.get('/api/delivery').catch(() => []) : []
+    ]);
+    Pages.mesas._mesas = mesas; Pages.mesas._reservas = reservas;
+    if (document.getElementById('mesas-cuerpo')) Pages.mesas._render(mesas, reservas, delivery);
+  } catch (e) { UI.toast(e.message, 'error'); }
+};
+
+Pages.mesas._render = function(todas, reservas, delivery) {
   const content   = document.getElementById('content');
   if (!App.cajaAbierta()) {
     Pages._cajaCerrada(content, document.getElementById('header-actions'));
@@ -170,6 +346,9 @@ Pages.mesas._render = function(mesas, reservas, delivery) {
   }
   const sym       = App.config().moneda || '$';
   const adminMode = Pages.mesas._adminMode;
+  // Cuentas individuales (vienen al final, solo con la función prendida): sección propia
+  const mesas     = todas.filter(m => m.tipo !== 'individual');
+  const inds      = todas.filter(m => m.tipo === 'individual');
   const zonas     = [...new Set(mesas.map(m => m.zona))];
 
   // Mapa mesa_id → reserva
@@ -201,12 +380,13 @@ Pages.mesas._render = function(mesas, reservas, delivery) {
   let html = `
     <div class="zona-tabs">
       <div class="zona-tab active" data-zona="todas" onclick="filterZona(this,'todas')">
-        Todas <small>(${mesas.length})</small>
+        Todas <small>(${todas.length})</small>
       </div>
       ${zonas.map(z => {
         const cnt = mesas.filter(m => m.zona === z).length;
         return `<div class="zona-tab" data-zona="${UI.fmt.esc(z)}" onclick="filterZona(this,${UI.fmt.jsArg(z)})">${UI.fmt.esc(z)} <small>(${cnt})</small></div>`;
       }).join('')}
+      ${inds.length ? `<div class="zona-tab" data-zona="__ind__" onclick="filterZona(this,'__ind__')">Individuales <small>(${inds.length})</small></div>` : ''}
       ${dvTabBtn}
     </div>`;
 
@@ -251,10 +431,27 @@ Pages.mesas._render = function(mesas, reservas, delivery) {
     });
   });
 
-  html += '</div>';
-  content.innerHTML = html;
+  if (inds.length) {
+    const abInd = inds.filter(m => m.orden_id).length;
+    html += `
+      <div class="zona-sep ind-sep${zonas.length === 0 && sinMesa.length === 0 ? ' zona-sep-first' : ''}" data-zona-sep="__ind__">
+        <span>Individuales</span>${abInd ? `<span class="zona-sep-badge">${abInd} abierta${abInd > 1 ? 's' : ''}</span>` : ''}
+      </div>`;
+    inds.forEach(m => { html += Pages.mesas._renderInd(m, sym, adminMode); });
+  }
 
-  const abiertas = mesas.filter(m => m.orden_id).length;
+  html += '</div>';
+  // La franja de individuales (Administrar) vive aparte: el poll de 15 s redibuja solo
+  // las tarjetas, nunca la franja (no pierde lo elegido ni el aviso).
+  let cuerpo = document.getElementById('mesas-cuerpo');
+  if (!cuerpo) {
+    content.innerHTML = `<div id="ind-franja"></div><div id="mesas-cuerpo"></div>`;
+    cuerpo = document.getElementById('mesas-cuerpo');
+  }
+  cuerpo.innerHTML = html;
+  Pages.mesas._franjaSync();
+
+  const abiertas = todas.filter(m => m.orden_id).length;   // incluye las individuales abiertas
   const badge = document.getElementById('badge-mesas');
   if (abiertas > 0) { badge.textContent = abiertas; badge.classList.remove('hidden'); }
   else badge.classList.add('hidden');
@@ -277,7 +474,7 @@ window.filterZona = function(el, zona) {
 // El nombre se toma de la reserva (no viaja en el onclick) y se escribe escapado.
 Pages.mesas.asignarMesa = function(reservaId, nombre) {
   if (nombre === undefined) nombre = (Pages.mesas._reservas.find(r => r.id === reservaId) || {}).nombre || '';
-  const mesas = Pages.mesas._mesas.filter(m => !m.orden_id);
+  const mesas = Pages.mesas._mesas.filter(m => !m.orden_id && m.tipo !== 'individual');
   const opts  = mesas.map(m =>
     `<option value="${m.id}">Mesa ${m.numero} — ${UI.fmt.esc(m.zona)} (${m.capacidad} pax)</option>`
   ).join('');
@@ -318,6 +515,8 @@ Pages.mesas._confirmarAsignar = async function(reservaId) {
 
 /* ── Abrir / navegar a mesa ─────────────────────────────── */
 Pages.mesas.abrirMesa = function(mesaId, ordenId) {
+  const ind = Pages.mesas._mesas.find(m => m.id === mesaId && m.tipo === 'individual');
+  if (!ordenId && ind) return Pages.mesas._abrirIndividual(ind);
   if (!ordenId) {
     const mesaNum = document.querySelector(`[data-mesa="${mesaId}"] .mesa-num`)?.textContent || mesaId;
     // Pre-rellenar referencia si hay reserva para esa mesa
@@ -350,6 +549,98 @@ Pages.mesas._confirmarAbrir = async function(mesaId) {
       const r2 = await API.get(`/api/ordenes/mesa/${mesaId}`);
       Pages.pedido(mesaId, r2.id);
     } else UI.toast(e.message, 'error');
+  }
+};
+
+/* ── Cuenta individual: abrir (nombre obligatorio, Mesa opcional) y editar ── */
+Pages.mesas._camposInd = function(nombre, mesaRef) {
+  return `<div class="form-group"><label for="ind-nombre">Nombre <span class="text-red">*</span></label>
+            <input class="form-control" id="ind-nombre" maxlength="60" autocomplete="off" placeholder="ej: Raúl" value="${UI.fmt.esc(nombre || '')}">
+          </div>
+          <div class="form-group"><label for="ind-mesa">Mesa <span class="text-muted">(opcional)</span></label>
+            <input class="form-control" id="ind-mesa" maxlength="10" autocomplete="off" placeholder="Nº de mesa (ej. 4)" value="${UI.fmt.esc(mesaRef || '')}">
+          </div>
+          <div class="text-red ind-error" id="ind-error" role="alert"></div>`;
+};
+Pages.mesas._errInd = function(msg) {
+  const el = document.getElementById('ind-error');
+  if (el) el.textContent = msg || '';
+  if (msg) document.getElementById('ind-nombre')?.focus();
+};
+/* Enter en cualquiera de los dos campos = el botón principal */
+Pages.mesas._enterInd = function(ov, fn) {
+  ov.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && e.target.matches('#ind-nombre, #ind-mesa')) { e.preventDefault(); fn(); }
+  });
+};
+
+Pages.mesas._abrirIndividual = function(m) {
+  const ov = UI.modal({
+    title: `Abrir Individual ${+m.numero}`, size: 'modal-sm',
+    body: Pages.mesas._camposInd('', ''),
+    footer: `<button class="btn btn-ghost" onclick="UI.closeModal(this)">Cancelar</button>
+             <button class="btn btn-primary" id="ind-ok" onclick="Pages.mesas._confirmarAbrirInd(${+m.id})">Abrir individual</button>`
+  });
+  Pages.mesas._enterInd(ov, () => Pages.mesas._confirmarAbrirInd(m.id));
+  setTimeout(() => document.getElementById('ind-nombre')?.focus(), 100);
+};
+
+Pages.mesas._confirmarAbrirInd = async function(mesaId) {
+  const nombre = (document.getElementById('ind-nombre')?.value || '').trim();
+  const mesaRef = (document.getElementById('ind-mesa')?.value || '').trim();
+  if (!nombre) return Pages.mesas._errInd('Indicá el nombre: es obligatorio');
+  const btn = document.getElementById('ind-ok');
+  if (btn) { if (btn.disabled) return; btn.disabled = true; }
+  try {
+    const res = await API.post(`/api/ordenes/abrir/${mesaId}`, { referencia: nombre, mesa_ref: mesaRef });
+    UI.closeAllModals();
+    Pages.pedido(mesaId, res.id);
+  } catch (e) {
+    if (btn) btn.disabled = false;
+    if (e.data && e.data.orden_id) {
+      // Otra persona la abrió recién: no entrar a la cuenta de otro, elegir otra
+      UI.closeAllModals();
+      UI.toast('Esa individual la acaba de abrir otra persona: elegí otra', 'warn', 4500);
+      Pages.mesas._recargarTarjetas();
+    } else if (e.status === 409) {
+      UI.closeAllModals();
+      UI.toast(e.message, 'error', 4500);
+      Pages.mesas._recargarTarjetas();
+    } else Pages.mesas._errInd(e.message);
+  }
+};
+
+/* Desde la cabecera del pedido: nombre (nunca vacío) y Mesa. */
+Pages.mesas.editarIndividual = function(ordenId) {
+  const ov = UI.modal({
+    title: 'Nombre y mesa', size: 'modal-sm',
+    body: Pages.mesas._camposInd(Pages.pedido?._ref || '', Pages.pedido?._mesaRef || ''),
+    footer: `<button class="btn btn-ghost" onclick="UI.closeModal(this)">Cancelar</button>
+             <button class="btn btn-primary" id="ind-ok" onclick="Pages.mesas._guardarIndividual(${+ordenId})">Guardar</button>`
+  });
+  Pages.mesas._enterInd(ov, () => Pages.mesas._guardarIndividual(ordenId));
+  setTimeout(() => document.getElementById('ind-nombre')?.select(), 100);
+};
+
+Pages.mesas._guardarIndividual = async function(ordenId) {
+  const nombre = (document.getElementById('ind-nombre')?.value || '').trim();
+  const mesaRef = (document.getElementById('ind-mesa')?.value || '').trim();
+  if (!nombre) return Pages.mesas._errInd('El nombre no puede quedar vacío');
+  const btn = document.getElementById('ind-ok');
+  if (btn) { if (btn.disabled) return; btn.disabled = true; }
+  try {
+    const r = await API.put(`/api/ordenes/${ordenId}/referencia`, { referencia: nombre, mesa_ref: mesaRef });
+    UI.closeAllModals();
+    if (Pages.pedido) {
+      Pages.pedido._ref = r.referencia ?? nombre;
+      Pages.pedido._mesaRef = r.mesa_ref ?? mesaRef;
+      if (r.rotulo) Pages.pedido._ponerRotulo(r.rotulo);
+    }
+    UI.toast('Nombre actualizado');
+  } catch (e) {
+    if (btn) btn.disabled = false;
+    if (e.status === 409) { UI.closeAllModals(); UI.toast(e.message, 'error', 4500); Pages.pedido?._recargar?.().catch(() => {}); }
+    else Pages.mesas._errInd(e.message);
   }
 };
 

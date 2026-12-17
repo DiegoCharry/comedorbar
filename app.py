@@ -2034,6 +2034,9 @@ def get_orden_mesa(mesa_id):
     db = get_db()
     orden["grupos"] = _grupos_publicos(_grupos_en(db, orden["id"]))      # para el cobro parcial
     orden["parciales"] = _parciales_en(db, orden["id"])
+    m = db.execute("SELECT numero, tipo FROM mesas WHERE id=?", (mesa_id,)).fetchone()
+    if m and m["tipo"] == "individual":         # solo individuales: la cabecera del pedido
+        orden["rotulo"] = _rotulo_individual(m["numero"], orden["referencia"], orden["mesa_ref"])
     return jsonify(orden)
 
 # Con un cierre vigente en la jornada actual no se abren mesas ni se cargan, cambian o
@@ -2123,10 +2126,18 @@ def _ind_config_en(db):
         "SELECT clave, valor FROM config WHERE clave IN ('individuales_activas','individuales_cantidad')").fetchall()})
 
 def _ind_abiertas_en(db):
-    """Individuales con una orden abierta: [(id, numero)]."""
-    return [(r[0], r[1]) for r in db.execute(
-        "SELECT m.id, m.numero FROM mesas m JOIN ordenes o ON o.mesa_id=m.id AND o.estado='abierta' "
-        "WHERE m.tipo='individual' GROUP BY m.id ORDER BY m.numero").fetchall()]
+    """Individuales con una orden abierta: filas (id, numero, orden_id, referencia, mesa_ref,
+    con_consumo); x[0] = id de la mesa, x[1] = número."""
+    return db.execute(
+        "SELECT m.id, m.numero, o.id AS orden_id, o.referencia, o.mesa_ref, "
+        "  EXISTS(SELECT 1 FROM orden_items oi WHERE oi.orden_id=o.id AND oi.cantidad>0) AS con_consumo "
+        "FROM mesas m JOIN ordenes o ON o.mesa_id=m.id AND o.estado='abierta' "
+        "WHERE m.tipo='individual' GROUP BY m.id ORDER BY m.numero").fetchall()
+
+def _ind_abiertas_json(abiertas):
+    """Las abiertas para el aviso accionable de la pantalla (un toque lleva a cada una)."""
+    return [{"mesa_id": x[0], "numero": x[1], "orden_id": x[2], "con_consumo": bool(x[5]),
+             "rotulo": _rotulo_individual(x[1], x[3], x[4])} for x in abiertas]
 
 def _plural_ind(n):
     return f"{n} individual{'es' if n != 1 else ''} abierta{'s' if n != 1 else ''}"
@@ -2136,11 +2147,12 @@ def _ind_rechazo(abiertas, activas, n):
     if not activas and abiertas:
         return _Rechazo(f"No se pueden desactivar las cuentas individuales: hay {_plural_ind(len(abiertas))} "
                         f"(n.º {', '.join(str(x[1]) for x in abiertas)}). Cobralas o cancelalas primero. "
-                        f"No se guardó ningún cambio.", 409, clave="individuales_activas")
+                        f"No se guardó ningún cambio.", 409, clave="individuales_activas",
+                        abiertas=_ind_abiertas_json(abiertas))
     if activas and len(abiertas) > n:
         return _Rechazo(f"No se puede bajar a {n}: hay {_plural_ind(len(abiertas))}. El mínimo ahora es "
                         f"{len(abiertas)}. No se guardó ningún cambio.", 409, clave="individuales_cantidad",
-                        minimo=len(abiertas))
+                        minimo=len(abiertas), abiertas=_ind_abiertas_json(abiertas))
     return None
 
 def _ind_pedido(antes, d):

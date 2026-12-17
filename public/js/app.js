@@ -302,6 +302,7 @@ const App = (() => {
 
     const titles = { mesas:'Mesas', reservas:'Reservas', bar:'Barra', delivery:'Delivery', caja:'Caja del Día', gastos:'Gastos', reporte:'Reporte', productos:'Productos & Menú', registro:'Registro de actividad', config:'Configuración' };
     document.getElementById('page-title').textContent = titles[page] || page;
+    document.getElementById('page-title').removeAttribute('title');   // el de una individual
     document.getElementById('header-actions').innerHTML = '';
 
     // Restaurar overflow/padding de #content al navegar
@@ -388,7 +389,7 @@ const App = (() => {
         try {
           const hoy = new Date().toLocaleDateString('sv');
           const [mesas, reservas, delivery] = await Promise.all([
-            API.get('/api/mesas'),
+            API.get('/api/mesas?con_individuales=1'),
             API.get(`/api/reservas?fecha=${hoy}`).catch(() => []),
             veDelivery() ? API.get('/api/delivery').catch(() => []) : []
           ]);
@@ -411,7 +412,7 @@ const App = (() => {
       } else {
         // Cuando no estamos en mesas, igual actualizamos el badge
         try {
-          const mesas = await API.get('/api/mesas');
+          const mesas = await API.get('/api/mesas?con_individuales=1');   // cuenta las individuales abiertas
           _updateMesasBadge(mesas.filter(m => m.orden_id).length);
         } catch {}
       }

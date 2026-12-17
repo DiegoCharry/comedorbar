@@ -11,25 +11,38 @@ Pages.pedido = async function(mesaId, ordenId) {
 
   try {
     const [mesas, cats, orden] = await Promise.all([
-      API.get('/api/mesas'),
+      API.get('/api/mesas?con_individuales=1'),
       API.get('/api/productos/categorias'),
       API.get(`/api/ordenes/mesa/${mesaId}`)
     ]);
 
     const mesa = mesas.find(m => m.id == mesaId) || { nombre: 'Mesa', numero: mesaId };
-    document.getElementById('page-title').textContent = mesa.nombre || `Mesa ${mesa.numero}`;
+    // Cuenta individual: la cabecera es el rótulo del servidor «Individual n · Nombre (Mesa X)»
+    const esInd = mesa.tipo === 'individual';
+    Pages.pedido._esInd = esInd;
+    if (esInd) Pages.pedido._ponerRotulo(orden?.rotulo || mesa.rotulo || `Individual ${mesa.numero}`);
+    else {
+      document.getElementById('page-title').textContent = mesa.nombre || `Mesa ${mesa.numero}`;
+      document.getElementById('page-title').removeAttribute('title');
+    }
 
     const ref = orden?.referencia || '';
     Pages.pedido._ref = ref;
+    Pages.pedido._mesaRef = orden?.mesa_ref || '';
     hdrAct.innerHTML = `
       <button class="btn btn-ghost btn-sm" onclick="App.navigate('mesas')">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 18 9 12 15 6"/></svg> Volver
       </button>
+      ${orden && esInd ? `
+        <button class="btn btn-ghost btn-sm" id="btn-editar-ind" onclick="Pages.mesas.editarIndividual(${orden.id})" title="Cambiar el nombre o la mesa">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+          <span>Nombre</span>
+        </button>` : ''}
       ${orden ? `
-        <button class="btn btn-ghost btn-sm" onclick="Pages.mesas.editarReferencia(${orden.id})">
+        ${esInd ? '' : `<button class="btn btn-ghost btn-sm" onclick="Pages.mesas.editarReferencia(${orden.id})">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
           <span id="pedido-ref-label">${ref ? UI.fmt.esc(ref) : 'Sin referencia'}</span>
-        </button>
+        </button>`}
         <button class="btn btn-ghost btn-sm" onclick="Pages.pedido.imprimirPreTicket(${orden.id})">${UI.icons.print} Pre-Ticket</button>
         <button class="btn btn-ghost btn-sm" id="hdr-parcial" style="display:none" onclick="Pages.pedido.cobroParcial(${orden.id})">${UI.icons.split} <span class="hdr-parcial-txt">Cobro parcial</span></button>
         <button class="btn btn-primary btn-sm" onclick="Pages.pedido.cobrar(${orden.id})">${UI.icons.cash} Cobrar</button>
@@ -115,8 +128,14 @@ Pages.pedido = async function(mesaId, ordenId) {
       const hdrP = document.getElementById('hdr-parcial');
       if (hdrP) hdrP.style.display = parcialOk ? '' : 'none';
       const cobrados = (ord.parciales || []).filter(p => p.estado === 'pagada');
+      // Individual: el rótulo puede haber cambiado (otra pestaña); completo y partido en el panel
+      if (Pages.pedido._esInd && ord.rotulo) {
+        Pages.pedido._ponerRotulo(ord.rotulo);
+        Pages.pedido._ref = ord.referencia || ''; Pages.pedido._mesaRef = ord.mesa_ref || '';
+      }
 
       panel.innerHTML = `<div class="orden-panel">
+        ${Pages.pedido._esInd && ord.rotulo ? `<div class="orden-ind" id="orden-ind">${UI.fmt.esc(ord.rotulo)}</div>` : ''}
         <div class="orden-header">
           <span class="font-bold">${items.length} item${items.length!==1?'s':''}</span>
           ${pendientes.length ? `<button class="btn btn-ghost btn-sm" onclick="Pages.pedido.enviarCocina(${ord.id})">${UI.icons.send} Cocina <span class="badge badge-amber">${pendientes.length}</span></button>` : `<span class="badge badge-green">${UI.icons.check} Todo enviado</span>`}
@@ -153,9 +172,9 @@ Pages.pedido = async function(mesaId, ordenId) {
             <button class="btn btn-primary orden-cobrar" onclick="Pages.pedido.cobrar(${ord.id})">${UI.icons.cash} Cobrar</button>
           </div>
           ${Pages.pedido._puedeCancelar(ord) ? `<button class="btn btn-ghost btn-sm" id="btn-cancelar-mesa" style="color:var(--red);margin-top:8px;width:100%"
-              onclick="Pages.pedido.cancelarMesa(${ord.id})">Cancelar mesa</button>` : ''}
+              onclick="Pages.pedido.cancelarMesa(${ord.id})">Cancelar ${Pages.pedido._que()}</button>` : ''}
           ${Pages.pedido._puedeLiberar(ord) ? `<button class="btn btn-ghost btn-sm" id="btn-liberar-mesa" style="margin-top:8px;width:100%"
-              onclick="Pages.pedido.liberarMesa(${ord.id})">Liberar mesa</button>` : ''}
+              onclick="Pages.pedido.liberarMesa(${ord.id})">Liberar ${Pages.pedido._que()}</button>` : ''}
         </div>
       </div>`;
     }
@@ -170,6 +189,19 @@ Pages.pedido = async function(mesaId, ordenId) {
     content.innerHTML = `<div class="empty-state"><p class="text-red">${UI.fmt.esc(e.message)}</p></div>`;
     UI.toast(e.message, 'error');
   }
+};
+
+/* «mesa» / «individual» para los textos del pedido; _Que con mayúscula. */
+Pages.pedido._que = function() { return Pages.pedido._esInd ? 'individual' : 'mesa'; };
+Pages.pedido._Que = function() { return Pages.pedido._esInd ? 'Individual' : 'Mesa'; };
+
+/* Cabecera de una individual: el rótulo entero en el tooltip, cortado con «…» si no entra
+   (completo y partido en el panel de la orden). */
+Pages.pedido._ponerRotulo = function(rotulo) {
+  const t = document.getElementById('page-title');
+  if (t) { t.textContent = rotulo; t.title = rotulo; }
+  const p = document.getElementById('orden-ind');
+  if (p) p.textContent = rotulo;
 };
 
 /* ── Cancelar mesa (abierta con consumo, motivo obligatorio) ───────────────
@@ -190,7 +222,7 @@ Pages.pedido._puedeLiberar = function(ord) {
 Pages.pedido.liberarMesa = async function(ordenId) {
   try {
     await API.post(`/api/ordenes/${ordenId}/liberar`, {});
-    UI.toast('Mesa liberada', 'success');
+    UI.toast(`${Pages.pedido._Que()} liberada`, 'success');
     App.navigate('mesas');
   } catch(e) { UI.toast(e.message, 'error'); }
 };
@@ -199,13 +231,13 @@ Pages.pedido.cancelarMesa = function(ordenId) {
   const sym = App.config().moneda || '$';
   const ord = Pages.pedido._orden || {};
   UI.modal({
-    title: 'Cancelar mesa', size: 'modal-sm',
-    body: `<p style="color:var(--text2);margin-bottom:10px">La mesa se cierra <b>sin cobrar</b> (${UI.money(ord.total || 0, sym)}):
+    title: `Cancelar ${Pages.pedido._que()}`, size: 'modal-sm',
+    body: `<p style="color:var(--text2);margin-bottom:10px">La ${Pages.pedido._que()} se cierra <b>sin cobrar</b> (${UI.money(ord.total || 0, sym)}):
              no cuenta en las ventas, queda registrada con el motivo y el dueño la ve en "Mesas anuladas".</p>
            <div class="form-group"><label>Motivo *</label><input class="form-control" id="cm-motivo" maxlength="300"
              placeholder="Ej.: se fueron sin pagar, mesa cargada por error"></div>`,
     footer: `<button class="btn btn-ghost" onclick="UI.closeModal(this)">Volver</button>
-             <button class="btn btn-danger" onclick="Pages.pedido._confirmarCancelar(${ordenId})">Cancelar mesa</button>`
+             <button class="btn btn-danger" onclick="Pages.pedido._confirmarCancelar(${ordenId})">Cancelar ${Pages.pedido._que()}</button>`
   });
   setTimeout(() => document.getElementById('cm-motivo')?.focus(), 100);
 };
@@ -216,7 +248,7 @@ Pages.pedido._confirmarCancelar = async function(ordenId) {
   try {
     await API.post(`/api/ordenes/${ordenId}/anular`, { motivo });
     UI.closeAllModals();
-    UI.toast('Mesa cancelada', 'success');
+    UI.toast(`${Pages.pedido._Que()} cancelada`, 'success');
     App.navigate('mesas');
   } catch(e) { UI.toast(e.message, 'error'); }
 };
@@ -453,7 +485,7 @@ Pages.pedido._confirmarCobro = async function(ordenId) {
     // El servidor cobra y marca enviados los pendientes en el mismo paso (atómico).
     await API.post(`/api/ordenes/${ordenId}/cobrar`, { descuento, forma_pago: formaPago, forma_pago2: fp2, monto_pago2: mp2, observaciones: obs });
     UI.closeAllModals();
-    UI.toast('Mesa cobrada ✓', 'ok', 2500);
+    UI.toast(`${Pages.pedido._Que()} cobrada ✓`, 'ok', 2500);
     API.post(`/api/ordenes/${ordenId}/imprimir-ticket`).catch(() => {});
     setTimeout(() => App.navigate('mesas'), 500);
   } catch(e) { UI.toast(e.message,'error'); }
@@ -694,13 +726,13 @@ Pages.pedido._cobrarCompletoDesde = async function(ov) {
   btn.disabled = true;
   try {
     const nombre = st.nombre.trim();
-    if (nombre && nombre !== (Pages.pedido._ref || '')) {
+    if (nombre && nombre !== (Pages.pedido._ref || '') && !Pages.pedido._esInd) {
       await API.put(`/api/ordenes/${ordenId}/referencia`, { referencia: nombre });
       Pages.pedido._ref = nombre;
     }
     await API.post(`/api/ordenes/${ordenId}/cobrar`, { descuento: c.desc || 0, forma_pago: st.medio, observaciones: st.obs.trim() });
     UI.closeAllModals();
-    UI.toast(`Mesa cobrada ✓ ${UI.money(c.total, sym)}`, 'ok', 2500);
+    UI.toast(`${Pages.pedido._Que()} cobrada ✓ ${UI.money(c.total, sym)}`, 'ok', 2500);
     API.post(`/api/ordenes/${ordenId}/imprimir-ticket`).catch(() => {});
     setTimeout(() => App.navigate('mesas'), 500);
   } catch (e) {

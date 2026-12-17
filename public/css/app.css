@@ -1037,3 +1037,40 @@ textarea.form-control { resize:vertical; min-height:72px; }
   .orden-actions .btn { padding-left:6px; padding-right:6px; white-space:nowrap; }
   .orden-actions .btn-ghost svg { display:none; }
 }
+
+/* ── Cuentas individuales (Mesas, Administrar y cabecera del pedido) ───────── */
+/* Título de la cabecera: un nombre largo sin espacios se corta con «…» (entero en el
+   tooltip y, en el pedido de una individual, partido en el panel de la orden). */
+.page-title { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+@media(max-width:768px) {
+  .page-title { flex:0 0 auto; max-width:48%; }
+  .header-actions { margin-left:auto; }
+  /* pestañas de zona (y «Individuales»): una línea cada una, la fila se desliza */
+  .zona-tabs .zona-tab { flex-shrink:0; white-space:nowrap; }
+}
+/* Tarjeta más liviana que la de una mesa: borde punteado, sin fondo si está libre */
+.mesa-card.ind { padding:12px; border-style:dashed; }
+.mesa-card.ind.libre { background:transparent; }
+.mesa-card.ind .mesa-num { font-size:20px; }
+.mesa-card.ind .mesa-zona { margin-bottom:6px; overflow-wrap:anywhere; }
+.mesa-card.ind-admin { cursor:default; opacity:.65; }
+.mesa-card.ind-admin:hover { transform:none; border-color:var(--border); }
+/* Franja de Administrar */
+.ind-franja { display:flex; flex-wrap:wrap; align-items:center; gap:10px 14px; padding:10px 14px; margin-bottom:14px;
+  background:var(--bg2); border:1px solid var(--border); border-radius:var(--radius-lg); }
+.ind-franja-txt { display:flex; flex-direction:column; min-width:0; flex:1 1 200px; }
+.ind-franja-txt b { font-size:13px; color:var(--text); }
+.ind-franja-txt small { font-size:11px; color:var(--text3); margin-top:2px; }
+.ind-franja-cant { display:flex; align-items:center; gap:6px; font-size:12px; color:var(--text2); margin:0; }
+.ind-franja-cant select { width:auto; min-width:68px; }
+.ind-franja-estado { font-size:11px; font-weight:600; color:var(--amber); }
+.ind-aviso { margin:-4px 0 14px; padding:10px 14px; border:1px solid rgba(239,68,68,.5); background:rgba(239,68,68,.08);
+  border-radius:var(--radius-lg); }
+.ind-aviso-txt { font-size:13px; color:var(--text); margin-bottom:8px; overflow-wrap:anywhere; }
+.ind-aviso-lista { display:flex; flex-wrap:wrap; gap:6px; }
+.ind-aviso-ir { white-space:normal; text-align:left; max-width:100%; min-height:36px; border:1px solid var(--border); }
+.ind-aviso-rot { min-width:0; overflow-wrap:anywhere; }
+.ind-error { font-size:12px; min-height:1.2em; }
+/* Pedido de una individual: el rótulo completo, partido si es largo */
+.orden-ind { padding:8px 14px; font-size:13px; font-weight:700; color:var(--amber); overflow-wrap:anywhere;
+  border-bottom:1px solid var(--border); flex-shrink:0; }
