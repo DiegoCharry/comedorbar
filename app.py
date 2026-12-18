@@ -2080,6 +2080,7 @@ def _ref_cliente(v):
 _IND_MAX, _IND_DEFECTO, _MESA_REF_MAX = 30, 10, 10
 _MSG_IND_NO_MESA = "Las individuales no se editan como mesas: se manejan con «Activar individuales» en Mesas → Administrar"
 _MSG_IND_NOMBRE = "Indicá el nombre: en una cuenta individual es obligatorio"
+_MSG_IND_PARCIAL = "Las cuentas individuales no se cobran en parciales: usá Cobrar"
 _MSG_IND_APAGADAS = "Las cuentas individuales están desactivadas o esta ya no está disponible: actualizá la pantalla"
 
 def _mesa_ref(v):
@@ -2808,8 +2809,12 @@ def cobrar_parcial(oid):
     o se crea la orden pagada con sus items, se descuenta de la mesa y queda el log, o
     no cambia nada. Mismos permisos y misma regla de caja que Cobrar."""
     d = _json_obj()
-    if not qone("SELECT 1 FROM ordenes WHERE id=?", (oid,)):
+    o0 = qone("SELECT mesa_id FROM ordenes WHERE id=?", (oid,))
+    if not o0:
         return jsonify({"error": "Orden no encontrada"}), 404
+    # Cuentas individuales: se cobran completas (con pago dividido si hace falta), nunca en parciales
+    if _es_individual(o0["mesa_id"]):
+        return jsonify({"error": _MSG_IND_PARCIAL}), 400
     if _estado_caja()["cierre"]:
         return jsonify({"error": _MSG_CAJA_CERRADA}), 403
     sel_raw = d.get("items")
@@ -2840,6 +2845,8 @@ def cobrar_parcial(oid):
     medio_txt = _MEDIO_NOMBRE.get(fp.lower(), fp)
     def hacer(db):
         o = _orden_abierta_en(db, oid)
+        if db.execute("SELECT 1 FROM mesas WHERE id=? AND tipo='individual'", (o["mesa_id"],)).fetchone():
+            raise _Rechazo(_MSG_IND_PARCIAL, 400)
         ahora = _ahora()
         if _cierre_bloquea_en(db, ahora, corte):
             raise _Rechazo(_MSG_CAJA_CERRADA, 403)

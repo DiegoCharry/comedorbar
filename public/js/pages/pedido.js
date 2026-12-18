@@ -46,7 +46,7 @@ Pages.pedido = async function(mesaId, ordenId) {
           <span id="pedido-ref-label">${ref ? UI.fmt.esc(ref) : 'Sin referencia'}</span>
         </button>`}
         <button class="btn btn-ghost btn-sm" onclick="Pages.pedido.imprimirPreTicket(${orden.id})">${UI.icons.print} Pre-Ticket</button>
-        <button class="btn btn-ghost btn-sm" id="hdr-parcial" style="display:none" onclick="Pages.pedido.cobroParcial(${orden.id})">${UI.icons.split} <span class="hdr-parcial-txt">Cobro parcial</span></button>
+        ${esInd ? '' : `<button class="btn btn-ghost btn-sm" id="hdr-parcial" style="display:none" onclick="Pages.pedido.cobroParcial(${orden.id})">${UI.icons.split} <span class="hdr-parcial-txt">Cobro parcial</span></button>`}
         <button class="btn btn-primary btn-sm" onclick="Pages.pedido.cobrar(${orden.id})">${UI.icons.cash} Cobrar</button>
       ` : ''}
     `;
@@ -534,11 +534,13 @@ Pages.pedido._confirmarCobro = async function(ordenId) {
    mientras se elegía, el servidor responde 409 y se recarga sin perder lo elegido
    (se recuerda por grupo, sin la cantidad). Un solo medio de pago. */
 Pages.pedido._unidades = ord => (ord?.items || []).reduce((s, i) => s + Math.max(0, i.cantidad || 0), 0);
-Pages.pedido._puedeParcial = ord => !!ord && ord.estado === 'abierta' && Pages.pedido._unidades(ord) >= 2;
+// Las cuentas individuales se cobran completas (con pago dividido si hace falta): sin cobro parcial
+Pages.pedido._puedeParcial = ord => !!ord && ord.estado === 'abierta' && !Pages.pedido._esInd && Pages.pedido._unidades(ord) >= 2;
 Pages.pedido._baseClave = c => String(c || '').split('-')[0];
 
 Pages.pedido.cobroParcial = async function(ordenId) {
   let ord = Pages.pedido._orden;
+  if (Pages.pedido._esInd) { UI.toast('Las cuentas individuales no se cobran en parciales: usá Cobrar', 'warn'); return; }
   if (!Pages.pedido._puedeParcial(ord)) { UI.toast('Para un cobro parcial la mesa tiene que tener al menos 2 unidades', 'warn'); return; }
   // D3: con productos sin enviar a cocina/barra, primero «Enviar y seguir»
   const pend = (ord.items || []).filter(i => !i.enviado_cocina).reduce((s, i) => s + (i.cantidad || 0), 0);
