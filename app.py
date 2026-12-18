@@ -2109,6 +2109,62 @@ def _es_individual(mid):
     r = qone("SELECT tipo FROM mesas WHERE id=?", (mid,))
     return bool(r) and r["tipo"] == "individual"
 
+def _ind_de_orden_en(db, o):
+    """Datos de impresión de la orden `o` (fila o dict de ordenes) si es de una individual:
+    {numero, persona, mesa_ref, rotulo}; None si es de una mesa común (todo queda como antes).
+    En un parcial, la persona es la de la cuenta (el nombre de la orden original)."""
+    m = db.execute("SELECT tipo, numero FROM mesas WHERE id=?", (o["mesa_id"],)).fetchone()
+    if not m or m["tipo"] != "individual":
+        return None
+    persona = o["referencia"] or ""
+    if o["parcial_de"] is not None:
+        r = db.execute("SELECT referencia FROM ordenes WHERE id=?", (o["parcial_de"],)).fetchone()
+        persona = (r["referencia"] if r else "") or ""
+    persona = _nfc(" ".join(str(persona).split()))
+    return {"numero": m["numero"], "persona": persona, "mesa_ref": o["mesa_ref"] or "",
+            "rotulo": _nfc(_rotulo_individual(m["numero"], persona, o["mesa_ref"]))}
+
+def _nom_log_en(db, o, nombre_mesa=None):
+    """Cómo se nombra la orden `o` en el log: el rótulo si es de una individual; si no, el
+    nombre de la mesa como siempre (nombre_mesa, si ya se tiene, o el de la tabla)."""
+    ind = _ind_de_orden_en(db, o)
+    if ind:
+        return ind["rotulo"]
+    if nombre_mesa is not None:
+        return nombre_mesa
+    mesa = db.execute("SELECT nombre FROM mesas WHERE id=?", (o["mesa_id"],)).fetchone()
+    return mesa["nombre"] if mesa else "Mesa"
+
+def _titulo_comanda_ind(ind):
+    """Título de la comanda de una individual: «MESA 2 · RAUL» (la «Mesa» con el criterio de
+    _rotulo_mesa_ref: no se duplica); sin «Mesa», «INDIVIDUAL n · RAUL»."""
+    t = _rotulo_mesa_ref(ind["mesa_ref"]) or f"Individual {ind['numero']}"
+    if ind["persona"]:
+        t += f" · {ind['persona']}"
+    return _nfc(t.upper())
+
+def _lineas_titulo_comanda(t, ancho=32):          # 32 = _COMANDA_W
+    """Partición del título de la comanda de una individual: [(ancho_x, lineas)]. Letra
+    doble (16 columnas) si entra en 3 líneas; si no, doble alto a 32 columnas (hasta 3
+    líneas, cortando con "..."; un nombre de 60 con «Mesa» de 10 entra entero)."""
+    lin = textwrap.wrap(t, ancho // 2, break_on_hyphens=False) or [""]
+    if len(lin) <= 3:
+        return 2, lin
+    lin = textwrap.wrap(t, ancho, break_on_hyphens=False) or [""]
+    if len(lin) > 3:
+        lin = lin[:3]
+        lin[-1] = lin[-1][:ancho - 3].rstrip() + "..."
+    return 1, lin
+
+def _etiqueta_parcial_ind(k, persona, nombre):
+    """Parcial de una individual en Caja/Reporte: «Parcial k (Raúl)» con el nombre de la
+    persona; si el parcial tiene otro nombre (otro pagó), «Parcial k (Ana, de Raúl)»."""
+    persona = " ".join(str(persona or "").split())
+    nombre = " ".join(str(nombre or "").split())
+    if persona and nombre and nombre.casefold() != persona.casefold():
+        return f"Parcial {k} ({nombre}, de {persona})"
+    return _etiqueta_parcial(k, persona or nombre)
+
 def _ind_leer(valores):
     act = str(valores.get("individuales_activas") or "0").strip() == "1"
     try:
@@ -2511,8 +2567,8 @@ def enviar_cocina(oid):
     r = _en_tx(hacer)
     if res.get("n"):
         n = res["n"]
-        orden = row_to_dict(qone("SELECT o.id, m.nombre AS mesa FROM ordenes o JOIN mesas m ON m.id=o.mesa_id WHERE o.id=?", (oid,)))
-        log_action("Envió a cocina", f"{orden['mesa'] if orden else 'Mesa'} — {n} item{'s' if n!=1 else ''}")
+        orden = row_to_dict(qone("SELECT o.*, m.nombre AS mesa FROM ordenes o JOIN mesas m ON m.id=o.mesa_id WHERE o.id=?", (oid,)))
+        log_action("Envió a cocina", f"{_nom_log_en(get_db(), orden, orden['mesa']) if orden else 'Mesa'} — {n} item{'s' if n!=1 else ''}")
     return r
 
 def _descuento_valido(v, subtotal, sym="$", de="de la mesa"):
@@ -2575,8 +2631,7 @@ def cobrar(oid):
         pend = db.execute("SELECT COUNT(*) FROM orden_items WHERE orden_id=? AND enviado_cocina=0", (oid,)).fetchone()[0] or 0
         db.execute("UPDATE orden_items SET enviado_cocina=1,enviado_at=? WHERE orden_id=? AND enviado_cocina=0",
                    (datetime.now().isoformat(), oid))
-        mesa = db.execute("SELECT nombre FROM mesas WHERE id=?", (o["mesa_id"],)).fetchone()
-        nom  = mesa["nombre"] if mesa else "Mesa"
+        nom  = _nom_log_en(db, o)
         # Saldo de una mesa con cobros parciales: el log dice cuanto se cobro antes
         np_, tp_ = db.execute("SELECT COUNT(*), COALESCE(SUM(total),0) FROM ordenes WHERE parcial_de=? AND estado='pagada'",
                               (oid,)).fetchone()
@@ -2714,14 +2769,23 @@ def _ctx_ticket(orden):
 # Caja, Reporte e impresos: la fila de un parcial se ve «Mesa 3 · Parcial 1 (Raúl)».
 # Las consultas agregan estas columnas (o = ordenes) y _etiquetar_mesas las saca.
 _SQL_COLS_PARCIAL = ("o.parcial_de AS _pd, o.referencia AS _ref, "
-                     "(SELECT COUNT(*) FROM ordenes x WHERE x.parcial_de=o.parcial_de AND x.id<=o.id) AS _pk")
+                     "(SELECT COUNT(*) FROM ordenes x WHERE x.parcial_de=o.parcial_de AND x.id<=o.id) AS _pk, "
+                     "m.tipo AS _tipo, m.numero AS _num, o.mesa_ref AS _mref, "
+                     "(SELECT x.referencia FROM ordenes x WHERE x.id=o.parcial_de) AS _ref_orig")
 
 def _etiquetar_mesas(filas):
     out = []
     for r in filas:
         r = dict(r)
         pd, ref, pk = r.pop("_pd", None), r.pop("_ref", None), r.pop("_pk", None)
-        if pd is not None:
+        tipo, num, mref, ref_orig = r.pop("_tipo", None), r.pop("_num", None), r.pop("_mref", None), r.pop("_ref_orig", None)
+        if tipo == "individual":
+            # Individual: «Individual n · Nombre (Mesa X)»; parcial «Individual n · Parcial k (nombre)»
+            if pd is not None:
+                r["mesa"] = _nfc(f"Individual {num} · " + _etiqueta_parcial_ind(pk, ref_orig, ref))
+            else:
+                r["mesa"] = _nfc(_rotulo_individual(num, ref, mref))
+        elif pd is not None:
             r["mesa"] = f"{r['mesa']} · " + _etiqueta_parcial(pk, ref or "")
         r["parcial_de"] = pd
         out.append(r)
@@ -2806,8 +2870,7 @@ def cobrar_parcial(oid):
         _sin_preticket_en(db, oid)
         k, _ = _parcial_k_en(db, hija)
         etq  = _etiqueta_parcial(k, nombre)
-        mesa = db.execute("SELECT nombre FROM mesas WHERE id=?", (o["mesa_id"],)).fetchone()
-        nom  = mesa["nombre"] if mesa else "Mesa"
+        nom  = _nom_log_en(db, o)
         det  = ", ".join(f"{n}x {gr['nombre']}" for gr, n in hecho)
         _log_en(db, "Cobró parcial",
                 f"{nom} · {etq} — {det} — subtotal {_fmt_plata(subtotal, sym)}, descuento {_fmt_plata(desc, sym)}, "
@@ -2876,8 +2939,7 @@ def anular_parcial(hid):
         # El parcial conserva su total (lo que se habia cobrado) para «Parciales anulados»
         db.execute("UPDATE ordenes SET estado='cancelada', anulada_at=?, anulada_por=?, anulada_motivo=? WHERE id=?",
                    (_ts(ahora), g.user.get("nombre", "") or "", motivo, hid))
-        mesa = db.execute("SELECT nombre FROM mesas WHERE id=?", (o["mesa_id"],)).fetchone()
-        nom = mesa["nombre"] if mesa else "Mesa"
+        nom = _nom_log_en(db, o)
         medio = _MEDIO_NOMBRE.get(str(h["forma_pago"] or "").lower(), h["forma_pago"] or "")
         _log_en(db, "Anuló parcial",
                 f"{nom} · {etq} — {det} — {_fmt_plata(h['total'] or 0, sym)} ({medio}) — los productos vuelven a la mesa "
@@ -2964,7 +3026,7 @@ def cancelar_orden(oid):
         return jsonify({"error": "La mesa ya está cancelada"}), 409
     q("UPDATE ordenes SET estado='cancelada', cerrada_at=?, anulada_motivo=?, anulada_por=?, preticket_at=NULL WHERE id=?",
       (_ahora().isoformat(), motivo, g.user.get("nombre", ""), oid))
-    log_action("Canceló mesa", f"{o['mesa']} — orden #{oid}, {_fmt_plata(o['total'] or 0)} (abierta) — motivo: {motivo}")
+    log_action("Canceló mesa", f"{_nom_log_en(get_db(), o, o['mesa'])} — orden #{oid}, {_fmt_plata(o['total'] or 0)} (abierta) — motivo: {motivo}")
     return jsonify({"ok": True})
 
 @app.post("/api/ordenes/<int:oid>/anular")
@@ -2988,7 +3050,7 @@ def anular_orden(oid):
     q("UPDATE ordenes SET estado='cancelada', cerrada_at=?, anulada_motivo=?, anulada_por=?, preticket_at=NULL WHERE id=?",
       (ahora.isoformat(), motivo, g.user.get("nombre", ""), oid))
     det_items = ", ".join(f"{r['cantidad']}x {r['nombre_snapshot']}" for r in items) or "sin productos"
-    log_action("Anuló mesa", f"{o['mesa']} — orden #{oid}, {_fmt_plata(o['total'] or 0)} ({det_items}), "
+    log_action("Anuló mesa", f"{_nom_log_en(get_db(), o, o['mesa'])} — orden #{oid}, {_fmt_plata(o['total'] or 0)} ({det_items}), "
                              f"abierta {str(o['abierta_at'])[8:10]}/{str(o['abierta_at'])[5:7]} {str(o['abierta_at'])[11:16]} — motivo: {motivo}")
     return jsonify({"ok": True})
 
@@ -3011,7 +3073,7 @@ def liberar_mesa(oid):
     q("DELETE FROM orden_items WHERE orden_id=? AND cantidad<=0", (oid,))
     q("UPDATE ordenes SET estado='cancelada', cerrada_at=?, anulada_por=?, preticket_at=NULL WHERE id=? AND estado='abierta'",
       (_ahora().isoformat(), g.user.get("nombre", ""), oid))
-    log_action("Liberó mesa", f"{o['mesa']} — orden #{oid}, sin productos, "
+    log_action("Liberó mesa", f"{_nom_log_en(get_db(), o, o['mesa'])} — orden #{oid}, sin productos, "
                               f"abierta {str(o['abierta_at'])[8:10]}/{str(o['abierta_at'])[5:7]} {str(o['abierta_at'])[11:16]}")
     return jsonify({"ok": True})
 
@@ -4528,11 +4590,15 @@ def _mesas_con_consumo(ref=None, abiertas_hasta=None):
     if abiertas_hasta:
         extra, args = " AND julianday(o.abierta_at) <= julianday(?)", (abiertas_hasta,)
     filas = rows_to_list(q(f"""
-        SELECT o.id AS orden_id, m.id AS mesa_id, m.nombre AS mesa, o.abierta_at, o.total AS importe
+        SELECT o.id AS orden_id, m.id AS mesa_id, m.nombre AS mesa, o.abierta_at, o.total AS importe,
+               m.tipo AS _tipo, m.numero AS _num, o.referencia AS _ref, o.mesa_ref AS _mref
         FROM ordenes o JOIN mesas m ON m.id=o.mesa_id
         WHERE o.estado='abierta' AND EXISTS (SELECT 1 FROM orden_items oi WHERE oi.orden_id=o.id AND oi.cantidad>0){extra}
         ORDER BY julianday(o.abierta_at), o.id""", args))
     for f in filas:
+        tipo, num, ref, mref = f.pop("_tipo", None), f.pop("_num", None), f.pop("_ref", None), f.pop("_mref", None)
+        if tipo == "individual":
+            f["mesa"] = _nfc(_rotulo_individual(num, ref, mref))
         try:
             ab = datetime.fromisoformat(str(f["abierta_at"]).strip().replace(" ", "T")[:26])
             f["minutos"] = max(0, int((ref - ab).total_seconds() // 60))
@@ -7922,6 +7988,11 @@ def print_ticket(oid):
     titulo_html = f'{_ht(mesa["nombre"])} &mdash; {tipo_txt} #{oid}'
     if ctx and ctx["titulo"]:
         titulo_html = f'{_ht(mesa["nombre"])} &mdash; {tipo_txt}</div>\n<div class="c mesa">{_ht(ctx["titulo"])}'
+    ind = _ind_de_orden_en(get_db(), orden)
+    if ind:
+        # Individual: el rótulo «Individual n · Nombre (Mesa X)» y debajo el tipo
+        titulo_html = (f'{_ht(ind["rotulo"])}</div>\n<div class="c mesa">{tipo_txt}'
+                       + (f'</div>\n<div class="c mesa">{_ht(ctx["titulo"])}' if ctx and ctx["titulo"] else f' #{oid}'))
     parciales_html = ""
     if ctx and ctx["tipo"] == "saldo":
         parciales_html = f'<div class="c pago">Parciales cobrados: {ctx["n"]} ({fmt(ctx["suma"])})</div>\n<hr>\n'
@@ -8018,6 +8089,7 @@ def imprimir_comanda_escpos(oid):
     cocina_activa = cfg.get("cocina_activa", "1") == "1"
     barra_activa  = cfg.get("barra_activa",  "1") == "1"
     mesa_nombre   = (mesa["nombre"] if mesa else f"Orden #{oid}").upper()
+    ind           = _ind_de_orden_en(get_db(), orden)
     hora          = datetime.now().strftime("%H:%M")
     fecha_hora    = datetime.now().strftime("%d/%m/%Y %H:%M")
 
@@ -8028,11 +8100,19 @@ def imprimir_comanda_escpos(oid):
         e = ESCPOS().init(cfg)
         e.align(1)
         e.bold(True).size(1, 1).text(f"*  {label}  *\n").bold(False)
-        e.bold(True).size(2, 2).text(mesa_nombre + "\n").size(1, 1).bold(False)
+        if ind:
+            # Individual: «MESA 2 · RAUL» / «INDIVIDUAL n · RAUL», sin la línea «Cliente:»
+            ax, lineas = _lineas_titulo_comanda(_titulo_comanda_ind(ind))
+            e.bold(True).size(ax, 2)
+            for linea in lineas:
+                e.text(linea + "\n")
+            e.size(1, 1).bold(False)
+        else:
+            e.bold(True).size(2, 2).text(mesa_nombre + "\n").size(1, 1).bold(False)
         e.text(f"#{oid}   {hora}\n")
         # Nombre del cliente (interruptor por sector, apagado por defecto): sin nombre o
         # apagado no se agrega nada y la comanda queda byte por byte como antes.
-        for linea in _lineas_cliente_comanda(cfg, label.lower(), orden.get("referencia")):
+        for linea in ([] if ind else _lineas_cliente_comanda(cfg, label.lower(), orden.get("referencia"))):
             e.bold(True).text(linea + "\n").bold(False)
         e.text("================================\n")
         e.align(0)
@@ -8104,6 +8184,7 @@ def imprimir_ticket_escpos(oid):
 
     es_preticket = not orden.get("forma_pago")
     mesa_nombre  = mesa["nombre"] if mesa else f"Orden #{oid}"
+    ind          = _ind_de_orden_en(get_db(), orden)
     tipo_label   = "PRE-TICKET" if es_preticket else "TICKET"
     fecha_hora   = ""
     ts = orden.get("cerrada_at") or datetime.now().isoformat()
@@ -8132,7 +8213,19 @@ def imprimir_ticket_escpos(oid):
     # Cobro parcial (D6): «Orden #N · Parcial k (nombre)» o «Orden #N · Saldo» (N = la
     # orden original). Sin parciales el encabezado queda byte por byte como antes.
     ctx = _ctx_ticket(orden)
-    if ctx and ctx["titulo"]:
+    if ind:
+        # Individual: «Individual n · Nombre (Mesa X)» (partido a 42) y debajo el tipo
+        e.bold(True)
+        for parte in textwrap.wrap(ind["rotulo"], 42, break_on_hyphens=False) or [""]:
+            e.text(parte + "\n")
+        if ctx and ctx["titulo"]:
+            e.text(f"{tipo_label}\n")
+            for parte in textwrap.wrap(_nfc(" ".join(ctx["titulo"].split())), 42, break_on_hyphens=False) or [""]:
+                e.text(parte + "\n")
+        else:
+            e.text(f"{tipo_label} #{oid}\n")
+        e.bold(False)
+    elif ctx and ctx["titulo"]:
         e.bold(True).text(f"{mesa_nombre}  --  {tipo_label}\n")
         for parte in textwrap.wrap(_nfc(" ".join(ctx["titulo"].split())), 42, break_on_hyphens=False) or [""]:
             e.text(parte + "\n")
@@ -8232,6 +8325,7 @@ def print_comanda(oid):
     orden = row_to_dict(qone("SELECT * FROM ordenes WHERE id=?", (oid,)))
     if not orden: abort(404)
     mesa  = row_to_dict(qone("SELECT nombre FROM mesas WHERE id=?", (orden["mesa_id"],)))
+    ind   = _ind_de_orden_en(get_db(), orden)
     sql   = "SELECT * FROM orden_items WHERE orden_id=? AND enviado_cocina=0 ORDER BY created_at" \
             if request.args.get("todos") != "1" else \
             "SELECT * FROM orden_items WHERE orden_id=? ORDER BY created_at"
@@ -8241,7 +8335,7 @@ def print_comanda(oid):
     # sector de alguno de los items de esta comanda (sector de la categoria, como alla).
     cfg   = get_config_dict()
     cli_html = ""
-    if orden.get("referencia") and items:
+    if orden.get("referencia") and items and not ind:
         sectores = {r["sector"] for r in q("""SELECT DISTINCT COALESCE(c.sector,'cocina') AS sector FROM orden_items oi
                        LEFT JOIN productos p ON p.id=oi.producto_id LEFT JOIN categorias c ON c.id=p.categoria_id
                        WHERE oi.id IN (%s)""" % ",".join("?" * len(items)), tuple(it["id"] for it in items))}
@@ -8260,7 +8354,7 @@ def print_comanda(oid):
 .c{{text-align:center}}.b{{font-weight:bold}}.xl{{font-size:22px}}hr{{border:none;border-top:2px solid #000;margin:5px 0}}
 .item{{margin:3px 0}}.nota{{font-size:11px;margin-left:12px}}.ctd{{font-size:18px;font-weight:bold}}{_CSS_CLI_COMANDA if cli_html else ""}</style></head><body>
 <div class="c b">─── COMANDA ───</div>
-<div class="c xl b">{_ht(mesa["nombre"])}</div>
+{f'<div class="c xl b" style="overflow-wrap:anywhere">{_ht(_titulo_comanda_ind(ind))}</div>' if ind else f'<div class="c xl b">{_ht(mesa["nombre"])}</div>'}
 <div class="c b">{hora} — #{oid}</div>{cli_html}<hr>{rows_html}<hr>
 <script>window.onload=()=>{{window.print()}}</script></body></html>"""
     return html, 200, {"Content-Type":"text/html;charset=utf-8"}
