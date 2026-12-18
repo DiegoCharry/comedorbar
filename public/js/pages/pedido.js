@@ -20,10 +20,12 @@ Pages.pedido = async function(mesaId, ordenId) {
     // Cuenta individual: la cabecera es el rótulo del servidor «Individual n · Nombre (Mesa X)»
     const esInd = mesa.tipo === 'individual';
     Pages.pedido._esInd = esInd;
+    Pages.pedido._indNum = esInd ? mesa.numero : null;
     if (esInd) Pages.pedido._ponerRotulo(orden?.rotulo || mesa.rotulo || `Individual ${mesa.numero}`);
     else {
       document.getElementById('page-title').textContent = mesa.nombre || `Mesa ${mesa.numero}`;
       document.getElementById('page-title').removeAttribute('title');
+      hdrAct.classList.remove('hdr-compacto');
     }
 
     const ref = orden?.referencia || '';
@@ -48,6 +50,7 @@ Pages.pedido = async function(mesaId, ordenId) {
         <button class="btn btn-primary btn-sm" onclick="Pages.pedido.cobrar(${orden.id})">${UI.icons.cash} Cobrar</button>
       ` : ''}
     `;
+    if (esInd) Pages.pedido._ajustarRotulo();
 
     // Pedido necesita overflow:hidden para que height:100% funcione con el log activo
     content.style.overflow = 'hidden';
@@ -198,11 +201,44 @@ Pages.pedido._Que = function() { return Pages.pedido._esInd ? 'Individual' : 'Me
 /* Cabecera de una individual: el rótulo entero en el tooltip, cortado con «…» si no entra
    (completo y partido en el panel de la orden). */
 Pages.pedido._ponerRotulo = function(rotulo) {
+  Pages.pedido._rotulo = rotulo;
   const t = document.getElementById('page-title');
   if (t) { t.textContent = rotulo; t.title = rotulo; }
   const p = document.getElementById('orden-ind');
   if (p) p.textContent = rotulo;
+  Pages.pedido._ajustarRotulo();
 };
+
+/* Si el rótulo entero no entra en la cabecera, prioriza el nombre: «Ind. 3 · Raúl»; si
+   tampoco entra, los botones de la cabecera quedan solo con el ícono (con su texto como
+   tooltip). El rótulo entero sigue en el tooltip y en el panel de la orden. Solo para las
+   individuales: en una mesa común la cabecera no cambia. */
+Pages.pedido._ajustarRotulo = function() {
+  const t = document.getElementById('page-title');
+  const acc = document.getElementById('header-actions');
+  if (!t || !Pages.pedido._esInd || !Pages.pedido._rotulo) return;
+  const no_entra = () => t.scrollWidth > t.clientWidth + 1;
+  acc?.classList.remove('hdr-compacto');
+  t.textContent = Pages.pedido._rotulo;
+  if (!no_entra()) return;
+  const nom = String(Pages.pedido._ref || '').trim();
+  t.textContent = `Ind. ${Pages.pedido._indNum ?? ''}` + (nom ? ` · ${nom}` : '');
+  if (!no_entra() || !acc) return;
+  acc.querySelectorAll('.btn-ghost').forEach(b => {
+    const txt = b.textContent.replace(/\s+/g, ' ').trim();
+    if (txt && !b.title) b.title = txt;
+    if (txt && !b.getAttribute('aria-label')) b.setAttribute('aria-label', txt);
+  });
+  acc.classList.add('hdr-compacto');
+};
+if (!Pages.pedido._resizeOn) {
+  Pages.pedido._resizeOn = true;
+  let tm = null;
+  window.addEventListener('resize', () => {
+    clearTimeout(tm);
+    tm = setTimeout(() => { if (Pages.pedido._esInd && document.getElementById('orden-ind')) Pages.pedido._ajustarRotulo(); }, 120);
+  });
+}
 
 /* ── Cancelar mesa (abierta con consumo, motivo obligatorio) ───────────────
    Solo caja/admin/owner (los mismos que pueden anular) y solo si la mesa tiene

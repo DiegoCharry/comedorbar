@@ -303,6 +303,7 @@ const App = (() => {
     const titles = { mesas:'Mesas', reservas:'Reservas', bar:'Barra', delivery:'Delivery', caja:'Caja del Día', gastos:'Gastos', reporte:'Reporte', productos:'Productos & Menú', registro:'Registro de actividad', config:'Configuración' };
     document.getElementById('page-title').textContent = titles[page] || page;
     document.getElementById('page-title').removeAttribute('title');   // el de una individual
+    document.getElementById('header-actions').classList.remove('hdr-compacto');
     document.getElementById('header-actions').innerHTML = '';
 
     // Restaurar overflow/padding de #content al navegar

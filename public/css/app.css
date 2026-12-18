@@ -1074,3 +1074,7 @@ textarea.form-control { resize:vertical; min-height:72px; }
 /* Pedido de una individual: el rótulo completo, partido si es largo */
 .orden-ind { padding:8px 14px; font-size:13px; font-weight:700; color:var(--amber); overflow-wrap:anywhere;
   border-bottom:1px solid var(--border); flex-shrink:0; }
+
+/* Cabecera de una individual que no entra: botones secundarios solo con el ícono */
+.header-actions.hdr-compacto .btn-ghost { font-size:0; gap:0; padding-left:8px; padding-right:8px; }
+.header-actions.hdr-compacto .btn-ghost svg { margin:0; }
