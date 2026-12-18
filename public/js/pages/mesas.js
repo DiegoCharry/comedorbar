@@ -162,35 +162,36 @@ Pages.mesas._renderCard = function(m, sym, adminMode, reserva) {
     </div>`;
 };
 
-/* Tarjeta de una cuenta individual: más liviana que la de una mesa. Número, «Individual»
-   (y la Mesa si la cargaron), el nombre, total, pre-ticket y mozo. Textos del servidor
-   (rotulo, rotulo_mesa: una sola regla, _rotulo_individual) y todo escapado. */
+/* Tarjeta de una cuenta individual: color propio (azul), borde punteado, alto fijo y sin
+   número (queda en el title y el aria-label, con el rótulo completo del servidor).
+   Libre: «Individual» y un «+». Abierta: «Nombre (Mesa N)» en una línea (el nombre se corta
+   con «…», la mesa no) y el monto; «N nuevos» y el pre-ticket (ícono) como en las mesas.
+   Textos del servidor (rotulo, rotulo_mesa: una sola regla, _rotulo_individual) y todo escapado. */
 Pages.mesas._renderInd = function(m, sym, adminMode) {
   const ab     = !!m.orden_id;
   const est    = ab ? 'abierta' : 'libre';
-  const tit    = UI.fmt.esc(m.rotulo || `Individual ${m.numero}`);
-  const sub    = `Individual${m.rotulo_mesa ? ` · ${UI.fmt.esc(m.rotulo_mesa)}` : ''}`;
+  const rot    = m.rotulo || `Individual ${m.numero}`;
+  const tit    = UI.fmt.esc(rot);
+  const aria   = UI.fmt.esc(ab ? rot : `${rot}, libre`);
+  const ptHora = ab && m.orden_preticket_at ? String(m.orden_preticket_at).slice(11, 16) : '';
+  const cuerpo = ab
+    ? `<div class="ind-tit"><span class="ind-nom">${UI.fmt.esc(m.orden_referencia || '')}</span>${m.rotulo_mesa
+         ? `<span class="ind-mesa">&nbsp;(${UI.fmt.esc(m.rotulo_mesa)})</span>` : ''}</div>
+       <div class="ind-pie"><span class="mesa-total">${UI.money(m.orden_total, sym)}</span>${ptHora
+         ? `<span class="ind-pt" title="Pre-ticket emitido a las ${ptHora}" aria-label="Pre-ticket emitido a las ${ptHora}">${UI.icons.ticket}</span>` : ''}</div>`
+    : `<div class="ind-libre">Individual</div><div class="ind-mas" aria-hidden="true">+</div>`;
   if (adminMode) {
     return `
-      <div class="mesa-card ind ${est} ind-admin" data-zona="__ind__" data-mesa="${m.id}" title="${tit}">
-        <div class="mesa-num">${m.numero}</div>
-        <div class="mesa-zona">${sub}</div>
-        <div class="mesa-estado">${ab ? 'Abierta' : 'Libre'}</div>
+      <div class="mesa-card ind ${est} ind-admin" data-zona="__ind__" data-mesa="${m.id}" title="${tit}" aria-label="${aria}">
+        ${cuerpo}
       </div>`;
   }
-  const ptHora = ab && m.orden_preticket_at ? String(m.orden_preticket_at).slice(11, 16) : '';
-  const tiempo = m.abierta_at ? UI.elapsed(m.abierta_at) : '';
   return `
     <div class="mesa-card ind ${est}${ptHora ? ' preticket' : ''}" data-zona="__ind__" data-mesa="${m.id}" title="${tit}"
-         onclick="Pages.mesas.abrirMesa(${m.id},${m.orden_id || 'null'})">
+         role="button" tabindex="0" aria-label="${aria}" onclick="Pages.mesas.abrirMesa(${m.id},${m.orden_id || 'null'})"
+         onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}">
       ${m.items_pendientes > 0 ? `<span class="mesa-items">${m.items_pendientes} nuevo${m.items_pendientes > 1 ? 's' : ''}</span>` : ''}
-      <div class="mesa-num">${m.numero}</div>
-      <div class="mesa-zona">${sub}</div>
-      ${ab ? `<div class="mesa-ref">${UI.fmt.esc(m.orden_referencia || '')}</div>` : `<div class="mesa-estado">Libre</div>`}
-      ${ab ? `
-        <div class="mesa-total">${UI.money(m.orden_total, sym)}</div>
-        ${ptHora ? `<div class="mesa-pt" title="Pre-ticket emitido a las ${ptHora}">${UI.icons.ticket}<span>Pre-ticket</span> <b>${ptHora}</b></div>` : ''}
-        <div class="mesa-mozo">${UI.fmt.esc(m.mesero_nombre || '')} · ${tiempo}</div>` : ''}
+      ${cuerpo}
     </div>`;
 };
 

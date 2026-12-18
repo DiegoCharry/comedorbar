@@ -1048,13 +1048,33 @@ textarea.form-control { resize:vertical; min-height:72px; }
   /* pestañas de zona (y «Individuales»): una línea cada una, la fila se desliza */
   .zona-tabs .zona-tab { flex-shrink:0; white-space:nowrap; }
 }
-/* Tarjeta más liviana que la de una mesa: borde punteado, sin fondo si está libre */
-.mesa-card.ind { padding:12px; border-style:dashed; }
-.mesa-card.ind.libre { background:transparent; }
-.mesa-card.ind .mesa-num { font-size:20px; }
-.mesa-card.ind .mesa-zona { margin-bottom:6px; overflow-wrap:anywhere; }
+/* Tarjeta de individual: azul (distinto del verde y el ámbar de las mesas), borde punteado,
+   alto fijo y ancho de una columna de la grilla, libre o abierta (abrir una no agranda las demás) */
+.mesa-card.ind { --ind:var(--blue); grid-column:span 1; height:96px; align-self:start; padding:12px;
+  border-style:dashed; border-color:rgba(59,130,246,.55); background:rgba(59,130,246,.05);
+  display:flex; flex-direction:column; justify-content:center; gap:6px; min-width:0; }
+.mesa-card.ind::before { background:var(--ind); }
+.mesa-card.ind.libre { background:transparent; align-items:center; gap:2px; }
+.mesa-card.ind.abierta { border-color:rgba(59,130,246,.8); background:rgba(59,130,246,.12); }
+.mesa-card.ind.preticket { border-color:rgba(168,85,247,.6); background:rgba(168,85,247,.10); }
+[data-theme="light"] .mesa-card.ind.preticket { border-color:rgba(147,51,234,.55); background:rgba(147,51,234,.07); }
+.mesa-card.ind.preticket::before { background:var(--pt); }
+.ind-libre { font-size:11px; font-weight:600; text-transform:uppercase; letter-spacing:.6px; color:var(--ind); }
+.ind-mas { font-size:28px; font-weight:300; line-height:1; color:var(--ind); }
+.ind-tit { display:flex; flex-wrap:wrap; align-items:baseline; min-width:0; font-size:14px; font-weight:700; line-height:1.3; }
+/* «Nombre (Mesa N)»: una línea, el nombre se corta con «…» y la mesa no; si la mesa no entra al lado
+   (celular con una «Mesa» de 10), pasa sola a la segunda línea, entera */
+.ind-nom { flex:1 1 0; min-width:2.2em; max-width:max-content; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.ind-mesa { flex:0 0 auto; max-width:100%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:12px; font-weight:600; color:var(--ind); }
+.ind-pie { display:flex; align-items:center; gap:6px; min-width:0; }
+.mesa-card.ind .mesa-total { margin-top:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0; }
+.ind-pt { display:inline-flex; flex-shrink:0; color:var(--pt-txt); }
+.ind-pt svg { width:14px; height:14px; }
+.mesa-card.ind .mesa-items { top:7px; right:8px; }
+.mesa-card.ind.abierta:has(.mesa-items) { padding-top:22px; }
 .mesa-card.ind-admin { cursor:default; opacity:.65; }
 .mesa-card.ind-admin:hover { transform:none; border-color:var(--border); }
+@media(max-width:768px) { .mesa-card.ind { height:92px; padding:10px; gap:4px; } .mesa-card.ind.abierta:has(.mesa-items) { padding-top:20px; } }
 /* Franja de Administrar */
 .ind-franja { display:flex; flex-wrap:wrap; align-items:center; gap:10px 14px; padding:10px 14px; margin-bottom:14px;
   background:var(--bg2); border:1px solid var(--border); border-radius:var(--radius-lg); }
