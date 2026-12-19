@@ -458,13 +458,54 @@ Pages.pedido._avisoSinEnviar = function(ordenId, pend) {
   ov.querySelector('[data-ac="igual"]').onclick = () => { UI.closeModal(ov); Pages.pedido._abrirCobro(ordenId); };
   ov.querySelector('[data-ac="enviar"]').onclick = async e => {
     e.currentTarget.disabled = true;
-    const ok = await Pages.pedido.enviarCocina(ordenId);
+    const r = await Pages.pedido._enviarSinPerder(ordenId);
     UI.closeModal(ov);
-    if (!ok) return;
-    const ord = Pages.pedido._orden;
-    if (!ord || ord.id !== ordenId || ord.estado !== 'abierta') { UI.toast('La mesa ya no está abierta', 'warn'); return; }
-    Pages.pedido._abrirCobro(ordenId);
+    if (r.error) return Pages.pedido._avisoNoImprimio(ordenId, r.error);
+    if (!r.ok) return;
+    Pages.pedido._abrirCobroSiAbierta(ordenId);
   };
+};
+
+Pages.pedido._abrirCobroSiAbierta = function(ordenId) {
+  const ord = Pages.pedido._orden;
+  if (!ord || ord.id !== ordenId || ord.estado !== 'abierta') { UI.toast('La mesa ya no está abierta', 'warn'); return; }
+  Pages.pedido._abrirCobro(ordenId);
+};
+
+/* «Enviar y cobrar»: imprime la comanda y marca como enviado SOLO lo que salió. Si la
+   impresora falla (apagada, sin configurar, error de red), lo que no salió queda sin enviar.
+   Devuelve {ok:true} | {ok:false, error:'texto'} (no se pudo imprimir) | {ok:false} (otro error). */
+Pages.pedido._enviarSinPerder = async function(ordenId) {
+  let fallo = null, idsOk = [];
+  try {
+    const res = await API.post(`/api/ordenes/${ordenId}/imprimir-comanda`, { todos: false });
+    if (!res.skipped) UI.toast('Comanda enviada a cocina', 'ok', 1500);
+  } catch (e) {
+    fallo = e.message || 'Error de impresora';
+    idsOk = (e.data && Array.isArray(e.data.ids_ok)) ? e.data.ids_ok : [];
+  }
+  try {
+    if (!fallo) { await API.post(`/api/ordenes/${ordenId}/enviar-cocina`, {}); UI.toast('Enviado a cocina'); }
+    else if (idsOk.length) await API.post(`/api/ordenes/${ordenId}/enviar-cocina`, { itemIds: idsOk });
+    await Pages.pedido._recargar();
+  } catch (e) { UI.toast(e.message, 'error'); return { ok: false }; }
+  return fallo ? { ok: false, error: fallo } : { ok: true };
+};
+
+Pages.pedido._avisoNoImprimio = function(ordenId, detalle) {
+  const ord = Pages.pedido._orden;
+  const pend = ((ord && ord.items) || []).filter(i => !i.enviado_cocina && (i.cantidad || 0) > 0)
+                                         .reduce((s, i) => s + (i.cantidad || 0), 0);
+  const ov = UI.modal({
+    title: 'No se pudo imprimir la comanda', size: 'modal-sm', cierre: 'fuera',
+    body: `<p style="color:var(--text2);line-height:1.5"><b>No se pudo imprimir la comanda</b>
+           <span style="color:var(--text3)">(${UI.fmt.esc(detalle)})</span>.
+           ${pend ? `${pend} unidad${pend !== 1 ? 'es siguen' : ' sigue'} sin enviar. ` : ''}Si cobrás igual, quedan como enviadas pero no sale la comanda.</p>`,
+    footer: `<button class="btn btn-ghost" data-ac="volver">Volver</button>
+             <button class="btn btn-primary" data-ac="igual">Cobrar igual</button>`
+  });
+  ov.querySelector('[data-ac="volver"]').onclick = () => UI.closeModal(ov);
+  ov.querySelector('[data-ac="igual"]').onclick = () => { UI.closeModal(ov); Pages.pedido._abrirCobroSiAbierta(ordenId); };
 };
 
 Pages.pedido._abrirCobro = function(ordenId) {
@@ -488,7 +529,7 @@ Pages.pedido._abrirCobro = function(ordenId) {
         <div class="form-group"><label>Monto recibido</label>
           <input class="form-control" id="cobro-recibido" type="number" step="0.01" placeholder="${ord.total}" oninput="calcVuelto()">
         </div>
-        <div id="cobro-vuelto" style="font-size:15px;color:var(--green);font-weight:600;display:none">Vuelto: <span id="vuelto-val"></span></div>
+        <div id="cobro-vuelto" style="font-size:15px;color:var(--green);font-weight:600;display:none;margin:-4px 0 16px">Vuelto: <span id="vuelto-val"></span></div>
         <div class="form-group"><label>Descuento (opcional)</label>
           <input class="form-control" id="cobro-desc" type="number" step="0.01" min="0" placeholder="0.00" oninput="calcDesc()">
         </div>

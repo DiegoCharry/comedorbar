@@ -8637,6 +8637,7 @@ def imprimir_comanda_escpos(oid):
 
     errors  = []
     printed = 0
+    fallidos = set()      # ids de los items cuya comanda no salió (sector con error de impresora)
 
     if cocina_activa and cocina_items:
         try:
@@ -8644,6 +8645,7 @@ def imprimir_comanda_escpos(oid):
             printed += 1
         except Exception as ex:
             errors.append(f"Cocina: {ex}")
+            fallidos.update(it["id"] for it in cocina_items)
 
     if barra_activa and barra_items:
         try:
@@ -8656,9 +8658,13 @@ def imprimir_comanda_escpos(oid):
             printed += 1
         except Exception as ex:
             errors.append(f"Barra: {ex}")
+            fallidos.update(it["id"] for it in barra_items)
 
     if errors:
-        return jsonify({"error": "; ".join(errors)}), 500
+        # ids_ok: lo que sí salió (o va a un sector sin impresión): «Enviar y cobrar» marca
+        # como enviado solo eso. Una pantalla vieja no lo lee y sigue como antes.
+        return jsonify({"error": "; ".join(errors),
+                        "ids_ok": [it["id"] for it in items if it["id"] not in fallidos]}), 500
     if printed == 0:
         return jsonify({"ok": True, "skipped": True})
     return jsonify({"ok": True})
