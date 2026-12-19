@@ -2691,6 +2691,8 @@ def _descuento_valido(v, subtotal, sym="$", de="de la mesa"):
                        f"({_fmt_plata(subtotal or 0, sym)})", 400)
     return desc
 
+_MSG_MESA_CAMBIO_COBRO = "La mesa cambió mientras cobrabas: revisá el total"
+
 @app.post("/api/ordenes/<int:oid>/cobrar")
 @auth_required
 def cobrar(oid):
@@ -2709,10 +2711,25 @@ def cobrar(oid):
     fp2 = d.get("forma_pago2") or ""
     try:
         mp2 = float(d.get("monto_pago2",0) or 0)
-    except (TypeError, ValueError):
+        assert mp2 == mp2 and abs(mp2) != float("inf")
+    except (TypeError, ValueError, AssertionError):
         return jsonify({"error": "Monto inválido"}), 400
+    # Pago dividido: hay segundo medio o segundo monto. El monto se valida contra el total
+    # (con el descuento) adentro de la transaccion. Sin pago dividido, como siempre.
+    dividido = bool(fp2) or mp2 != 0
+    if dividido and not fp2:
+        return jsonify({"error": "Elegí el segundo método de pago"}), 400
+    mp2 = round(mp2, 2)
     err = _medio_rechazado(fp1) or (_medio_rechazado(fp2) if fp2 and mp2 > 0 else None)
     if err: return jsonify({"error": err}), 400
+    # total_visto (opcional, lo manda la pantalla desde 1.0.20): el total que se ve en el
+    # modal. Si la mesa cambio mientras se cobraba (otro dispositivo agrego o quito algo),
+    # 409 sin cobrar. Sin total_visto (pantalla vieja en cache), como siempre.
+    total_visto = None
+    if d.get("total_visto") is not None:
+        total_visto = _numero_finito(d.get("total_visto"))
+        if total_visto is None:
+            return jsonify({"error": "Total inválido (total_visto)"}), 400
     obs = d.get("observaciones", "")
     sym = get_config_dict().get("moneda", "$")
     corte = _jornada_corte()
@@ -2727,6 +2744,11 @@ def cobrar(oid):
         subtotal = float(o["subtotal"] or 0)
         desc  = _descuento_valido(d.get("descuento", 0), subtotal, sym)
         total = max(0, subtotal - desc)
+        if total_visto is not None and abs(round(total, 2) - round(total_visto, 2)) > 0.005:
+            raise _Rechazo(_MSG_MESA_CAMBIO_COBRO, 409, total=round(total, 2))
+        if dividido and not (0 < mp2 < round(total, 2)):
+            raise _Rechazo(f"El monto del segundo método tiene que ser mayor que {_fmt_plata(0, sym)} y menor "
+                           f"que el total ({_fmt_plata(total, sym)})", 400)
         cur = db.execute("UPDATE ordenes SET estado='pagada',cerrada_at=?,descuento=?,total=?,forma_pago=?,forma_pago2=?,"
                          "monto_pago2=?,observaciones=?,preticket_at=NULL,cobrado_por=? WHERE id=? AND estado='abierta'",
                          (ahora.isoformat(), desc, total, fp1, fp2, mp2, obs, g.user.get("nombre", "") or "", oid))
@@ -2740,7 +2762,13 @@ def cobrar(oid):
         np_, tp_ = db.execute("SELECT COUNT(*), COALESCE(SUM(total),0) FROM ordenes WHERE parcial_de=? AND estado='pagada'",
                               (oid,)).fetchone()
         antes = (f" (antes: {np_} parcial{'es' if np_ != 1 else ''}, {_fmt_plata(tp_, sym)})" if np_ else "")
-        _log_en(db, "Cobró mesa", f"{nom} — {sym}{int(total):,}".replace(",", ".") + antes)
+        # Sin descuento y sin centavos, el log de siempre ($12.500). Con descuento o centavos,
+        # el monto exacto y el descuento: «$11.250,00 (descuento $1.250,00)».
+        if desc or round(total, 2) != int(total):
+            cobro_txt = f"{nom} — {_fmt_plata(total, sym)}" + (f" (descuento {_fmt_plata(desc, sym)})" if desc else "")
+        else:
+            cobro_txt = f"{nom} — {sym}{int(total):,}".replace(",", ".")
+        _log_en(db, "Cobró mesa", cobro_txt + antes)
         if pend:
             _log_en(db, "Envió a cocina", f"{nom} — {pend} item{'s' if pend != 1 else ''}")
         return jsonify({"ok":True,"total":total})

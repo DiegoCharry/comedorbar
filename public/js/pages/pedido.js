@@ -429,11 +429,48 @@ Pages.pedido.imprimirPreTicket = async function(ordenId) {
 };
 
 /* ── Cobrar ────────────────────────────────────────────── */
+/* Montos del modal en centavos enteros (sin floats): '1250.5' -> 125050 */
+Pages.pedido._cent = v => { const x = parseFloat(v); return isFinite(x) ? Math.round(x * 100) : 0; };
+Pages.pedido._pesos = c => c / 100;
+
 Pages.pedido.cobrar = function(ordenId) {
-  const sym = App.config().moneda || '$';
   const ord = Pages.pedido._orden;
   if (!ord) return;
   if (!(ord.items || []).some(i => (i.cantidad || 0) > 0)) { UI.toast('La mesa no tiene productos: liberala', 'warn'); return; }
+  // Aviso (no bloquea): unidades sin enviar a cocina/barra. Al cobrar el servidor las marca
+  // como enviadas sin imprimir la comanda, así que se ofrece enviarlas antes.
+  const pend = (ord.items || []).filter(i => !i.enviado_cocina && (i.cantidad || 0) > 0)
+                                .reduce((s, i) => s + (i.cantidad || 0), 0);
+  if (pend > 0) return Pages.pedido._avisoSinEnviar(ordenId, pend);
+  Pages.pedido._abrirCobro(ordenId);
+};
+
+Pages.pedido._avisoSinEnviar = function(ordenId, pend) {
+  const ov = UI.modal({
+    title: 'Hay productos sin enviar', size: 'modal-sm', cierre: 'fuera',
+    body: `<p style="color:var(--text2);line-height:1.5">Hay <b>${pend} unidad${pend !== 1 ? 'es' : ''} sin enviar</b> a cocina/barra.
+           Si cobrás igual, quedan como enviadas pero no sale la comanda.</p>`,
+    footer: `<button class="btn btn-ghost" data-ac="volver">Volver</button>
+             <button class="btn btn-ghost" data-ac="igual">Cobrar igual</button>
+             <button class="btn btn-primary" data-ac="enviar">${UI.icons.send} Enviar y cobrar</button>`
+  });
+  ov.querySelector('[data-ac="volver"]').onclick = () => UI.closeModal(ov);
+  ov.querySelector('[data-ac="igual"]').onclick = () => { UI.closeModal(ov); Pages.pedido._abrirCobro(ordenId); };
+  ov.querySelector('[data-ac="enviar"]').onclick = async e => {
+    e.currentTarget.disabled = true;
+    const ok = await Pages.pedido.enviarCocina(ordenId);
+    UI.closeModal(ov);
+    if (!ok) return;
+    const ord = Pages.pedido._orden;
+    if (!ord || ord.id !== ordenId || ord.estado !== 'abierta') { UI.toast('La mesa ya no está abierta', 'warn'); return; }
+    Pages.pedido._abrirCobro(ordenId);
+  };
+};
+
+Pages.pedido._abrirCobro = function(ordenId) {
+  const sym = App.config().moneda || '$';
+  const ord = Pages.pedido._orden;
+  if (!ord) return;
   // Solo las formas de pago activas en Configuración; la primera queda elegida.
   const medios = UI.mediosActivos();
   const tabs   = medios.map((m, i) =>
@@ -446,7 +483,7 @@ Pages.pedido.cobrar = function(ordenId) {
       <div class="pago-tabs">${tabs}</div>
       <div id="cobro-detalle">
         <div class="form-group"><label>Total a cobrar</label>
-          <div style="font-size:32px;font-weight:700;color:var(--amber);font-family:var(--mono)">${UI.money(ord.total, sym)}</div>
+          <div id="cobro-total-grande" style="font-size:32px;font-weight:700;color:var(--amber);font-family:var(--mono)">${UI.money(ord.total, sym)}</div>
         </div>
         <div class="form-group"><label>Monto recibido</label>
           <input class="form-control" id="cobro-recibido" type="number" step="0.01" placeholder="${ord.total}" oninput="calcVuelto()">
@@ -458,7 +495,7 @@ Pages.pedido.cobrar = function(ordenId) {
         <div id="cobro-total-final" style="font-size:13px;color:var(--text2)"></div>
       </div>
       <div style="display:${medios.length >= 2 ? 'flex' : 'none'};align-items:center;gap:8px;margin:12px 0 8px">
-        <input type="checkbox" id="cobro-split" onchange="toggleSplit(this.checked,${ord.total})">
+        <input type="checkbox" id="cobro-split" onchange="toggleSplit(this.checked)">
         <label for="cobro-split" style="margin:0;cursor:pointer;color:var(--text2);font-size:14px">Pago dividido (dos métodos)</label>
       </div>
       <div id="cobro-split-row" style="display:none;background:var(--bg3);padding:12px;border-radius:var(--radius);gap:10px;flex-direction:column">
@@ -468,7 +505,7 @@ Pages.pedido.cobrar = function(ordenId) {
           </div>
           <div class="form-group" style="margin:0"><label style="font-size:12px">Monto método 2</label>
             <input class="form-control font-mono" type="number" step="0.01" id="cobro-mm2" placeholder="0.00"
-                   oninput="document.getElementById('cobro-mm2-resto').textContent='Método 1: '+UI.money(Math.max(0,${ord.total}-parseFloat(this.value||0)),'${sym}')">
+                   oninput="calcMetodo1()">
           </div>
         </div>
         <div id="cobro-mm2-resto" style="font-size:12px;color:var(--text3)"></div>
@@ -487,13 +524,29 @@ window.selectPago = function(el) {
   el.classList.add('active');
 };
 
-window.toggleSplit = function(on, total) {
+/* Total a cobrar del modal, en centavos: subtotal - descuento (nunca negativo). */
+Pages.pedido._cobroCentavos = function() {
+  const ord  = Pages.pedido._orden || {};
+  const sub  = Pages.pedido._cent(ord.subtotal != null ? ord.subtotal : ord.total);
+  const desc = Pages.pedido._cent(document.getElementById('cobro-desc')?.value);
+  return { sub, desc, total: Math.max(0, sub - desc) };
+};
+
+window.calcMetodo1 = function() {
+  const el = document.getElementById('cobro-mm2-resto');
+  if (!el) return;
+  const t   = Pages.pedido._cobroCentavos().total;
+  const mm2 = Pages.pedido._cent(document.getElementById('cobro-mm2')?.value);
+  el.textContent = 'Método 1: ' + UI.money(Pages.pedido._pesos(Math.max(0, t - mm2)), App.config().moneda || '$');
+};
+
+window.toggleSplit = function(on) {
   const row = document.getElementById('cobro-split-row');
   if (!row) return;
   row.style.display = on ? 'flex' : 'none';
   if (on) {
     document.getElementById('cobro-mm2').value = '';
-    document.getElementById('cobro-mm2-resto').textContent = 'Método 1: ' + UI.money(total, App.config().moneda || '$');
+    calcMetodo1();
     document.getElementById('cobro-recibido').closest('.form-group').style.display = 'none';
     document.getElementById('cobro-vuelto').style.display = 'none';
   } else {
@@ -502,15 +555,15 @@ window.toggleSplit = function(on, total) {
 };
 
 window.calcVuelto = function() {
-  const total    = Pages.pedido._orden?.total || 0;
-  const recibido = parseFloat(document.getElementById('cobro-recibido').value) || 0;
+  const total    = Pages.pedido._cobroCentavos().total;           // con el descuento
+  const recibido = Pages.pedido._cent(document.getElementById('cobro-recibido').value);
   const sym      = App.config().moneda || '$';
   const vueltoEl = document.getElementById('cobro-vuelto');
   const vueltoV  = document.getElementById('vuelto-val');
   if (recibido > 0) {
     const v = recibido - total;
     vueltoEl.style.display = 'block';
-    vueltoV.textContent    = UI.money(Math.abs(v), sym);
+    vueltoV.textContent    = UI.money(Pages.pedido._pesos(Math.abs(v)), sym);
     vueltoEl.style.color   = v >= 0 ? 'var(--green)' : 'var(--red)';
     vueltoEl.textContent   = '';
     vueltoEl.appendChild(document.createTextNode(v >= 0 ? 'Vuelto: ' : 'Falta: '));
@@ -519,12 +572,17 @@ window.calcVuelto = function() {
 };
 
 window.calcDesc = function() {
-  const total = Pages.pedido._orden?.total || 0;
-  const desc  = parseFloat(document.getElementById('cobro-desc').value) || 0;
-  const sym   = App.config().moneda || '$';
-  const el    = document.getElementById('cobro-total-final');
-  if (desc > 0) el.textContent = `Total con descuento: ${UI.money(total - desc, sym)}`;
+  const c   = Pages.pedido._cobroCentavos();
+  const sym = App.config().moneda || '$';
+  const el  = document.getElementById('cobro-total-final');
+  const big = document.getElementById('cobro-total-grande');
+  if (big) big.textContent = UI.money(Pages.pedido._pesos(c.total), sym);
+  const rec = document.getElementById('cobro-recibido');
+  if (rec) rec.placeholder = String(Pages.pedido._pesos(c.total));
+  if (c.desc > 0) el.textContent = `Subtotal ${UI.money(Pages.pedido._pesos(c.sub), sym)} · Descuento -${UI.money(Pages.pedido._pesos(c.desc), sym)}`;
   else el.textContent = '';
+  calcVuelto();
+  calcMetodo1();
 };
 
 Pages.pedido._confirmarCobro = async function(ordenId) {
@@ -537,24 +595,36 @@ Pages.pedido._confirmarCobro = async function(ordenId) {
     UI.toast(`El descuento tiene que estar entre ${UI.money(0, App.config().moneda || '$')} y el subtotal (${UI.money(subtotal, App.config().moneda || '$')})`, 'error');
     return;
   }
+  const totalC    = Pages.pedido._cobroCentavos().total;
   let   fp2 = '', mp2 = 0;
   if (split) {
     fp2 = document.getElementById('cobro-m2')?.value || '';
-    mp2 = parseFloat(document.getElementById('cobro-mm2')?.value || 0);
-    if (mp2 <= 0) { UI.toast('Ingresá el monto del segundo método', 'error'); return; }
-    const ord = Pages.pedido._orden;
-    const totalFinal = Math.max(0, (ord?.total || 0) - descuento);
-    if (mp2 >= totalFinal) { UI.toast('El segundo monto debe ser menor al total', 'error'); return; }
+    const mp2C = Pages.pedido._cent(document.getElementById('cobro-mm2')?.value);
+    if (mp2C <= 0) { UI.toast('Ingresá el monto del segundo método', 'error'); return; }
+    if (mp2C >= totalC) { UI.toast('El segundo monto debe ser menor al total', 'error'); return; }
     if (fp2 === formaPago) { UI.toast('Los dos métodos deben ser diferentes', 'error'); return; }
+    mp2 = Pages.pedido._pesos(mp2C);
   }
   try {
     // El servidor cobra y marca enviados los pendientes en el mismo paso (atómico).
-    await API.post(`/api/ordenes/${ordenId}/cobrar`, { descuento, forma_pago: formaPago, forma_pago2: fp2, monto_pago2: mp2, observaciones: obs });
+    // total_visto: si la mesa cambió mientras se cobraba, responde 409 sin cobrar.
+    await API.post(`/api/ordenes/${ordenId}/cobrar`, { descuento, forma_pago: formaPago, forma_pago2: fp2, monto_pago2: mp2,
+                                                       observaciones: obs, total_visto: Pages.pedido._pesos(totalC) });
     UI.closeAllModals();
     UI.toast(`${Pages.pedido._Que()} cobrada ✓`, 'ok', 2500);
     API.post(`/api/ordenes/${ordenId}/imprimir-ticket`).catch(() => {});
     setTimeout(() => App.navigate('mesas'), 500);
-  } catch(e) { UI.toast(e.message,'error'); }
+  } catch(e) {
+    if (e.status === 409 && e.data && e.data.total !== undefined) {
+      // La mesa cambió mientras se cobraba: se cierra, se recarga y se vuelve a tocar Cobrar
+      UI.closeAllModals();
+      UI.toast(e.message, 'warn', 4500);
+      const ord = await Pages.pedido._recargar().catch(() => null);
+      if (!ord) App.navigate('mesas');
+      return;
+    }
+    UI.toast(e.message,'error');
+  }
 };
 
 /* ── Cobro parcial ─────────────────────────────────────────────────────────────
@@ -798,7 +868,8 @@ Pages.pedido._cobrarCompletoDesde = async function(ov) {
       await API.put(`/api/ordenes/${ordenId}/referencia`, { referencia: nombre });
       Pages.pedido._ref = nombre;
     }
-    await API.post(`/api/ordenes/${ordenId}/cobrar`, { descuento: c.desc || 0, forma_pago: st.medio, observaciones: st.obs.trim() });
+    await API.post(`/api/ordenes/${ordenId}/cobrar`, { descuento: c.desc || 0, forma_pago: st.medio, observaciones: st.obs.trim(),
+                                                       total_visto: c.total });
     UI.closeAllModals();
     UI.toast(`${Pages.pedido._Que()} cobrada ✓ ${UI.money(c.total, sym)}`, 'ok', 2500);
     API.post(`/api/ordenes/${ordenId}/imprimir-ticket`).catch(() => {});
