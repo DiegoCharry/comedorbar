@@ -2516,6 +2516,31 @@ def add_item(oid):
         return jsonify({"ok":True})
     return _en_tx(hacer)
 
+# ── «+» / «−» / tacho sobre una línea YA ENVIADA a cocina o barra ─────────────
+# «Pendiente de cocina» es un flag por línea (enviado_cocina). Para que la unidad que se
+# suma con «+» llegue a la comanda, el «+» sobre una línea enviada NO la toca: suma a una
+# línea igual pendiente (mismo producto, formato, aclaración y precio de la línea tocada)
+# o crea una nueva copiando sus fotos (nombre, precio, sector, formato). Es lo mismo que
+# pasa al agregar desde la grilla, así que tickets, reportes y cobro parcial no cambian.
+# «−» sobre una línea enviada baja primero la pendiente igual (todavía no se preparó); lo
+# que se quite de lo ya enviado, y el tacho sobre una línea enviada, queda en el registro.
+_MSG_NOTA_ENVIADA = "Ya se envió a cocina: agregá el producto con la aclaración nueva"
+
+def _pendiente_igual_en(db, it):
+    """Línea NO enviada igual a `it` (producto, aclaración, formato y precio), o None."""
+    return db.execute(
+        "SELECT * FROM orden_items WHERE orden_id=? AND producto_id=? AND notas=? AND enviado_cocina=0 "
+        "AND presentacion_id IS ? AND precio_snapshot=? AND id<>? ORDER BY id LIMIT 1",
+        (it["orden_id"], it["producto_id"], it["notas"], it["presentacion_id"], it["precio_snapshot"],
+         it["id"])).fetchone()
+
+def _log_quito_enviado_en(db, it, cant, de, a):
+    """«Quitó producto ya enviado a cocina» · «1x Tostado — Mesa 1 (de 2 a 1)»."""
+    o = db.execute("SELECT * FROM ordenes WHERE id=?", (it["orden_id"],)).fetchone()
+    lugar = "barra" if (it["sector"] or "") == "barra" else "cocina"
+    _log_en(db, f"Quitó producto ya enviado a {lugar}",
+            f"{cant}x {it['nombre_snapshot']} — {_nom_log_en(db, o)} (de {de} a {a})")
+
 @app.put("/api/ordenes/item/<int:item_id>")
 @auth_required
 def update_item(item_id):
@@ -2537,10 +2562,52 @@ def update_item(item_id):
             raise _Rechazo("Item no encontrado", 404)
         oid = it["orden_id"]
         _orden_abierta_en(db, oid)
+        notas = notas_n if hay_notas else it["notas"]
+        enviada = bool(it["enviado_cocina"])
+        if enviada and notas != it["notas"]:
+            # Cocina ya la recibió con la aclaración vieja: no se cambia por detrás
+            raise _Rechazo(_MSG_NOTA_ENVIADA, 409)
+        if enviada and delta > 0:
+            pend = _pendiente_igual_en(db, it)
+            if pend:
+                if pend["cantidad"] + delta > _CANT_MAX:
+                    raise _Rechazo(f"Hasta {_CANT_MAX} unidades por línea", 400)
+                db.execute("UPDATE orden_items SET cantidad=cantidad+? WHERE id=?", (delta, pend["id"]))
+                nueva_id = pend["id"]
+            else:
+                if delta > _CANT_MAX:
+                    raise _Rechazo(f"Hasta {_CANT_MAX} unidades por línea", 400)
+                nueva_id = db.execute(
+                    "INSERT INTO orden_items (orden_id,producto_id,nombre_snapshot,precio_snapshot,cantidad,notas,sector,"
+                    "presentacion_id,presentacion_nombre) VALUES (?,?,?,?,?,?,?,?,?)",
+                    (oid, it["producto_id"], it["nombre_snapshot"], it["precio_snapshot"], delta, it["notas"],
+                     it["sector"], it["presentacion_id"], it["presentacion_nombre"])).lastrowid
+            _sin_preticket_en(db, oid)
+            _recalc_en(db, oid)
+            return jsonify({"ok": True, "pendiente_id": nueva_id})
+        if enviada and delta < 0:
+            quitar = -delta
+            pend = _pendiente_igual_en(db, it)
+            if pend:
+                de_pend = min(quitar, pend["cantidad"])
+                if pend["cantidad"] - de_pend == 0:
+                    db.execute("DELETE FROM orden_items WHERE id=?", (pend["id"],))
+                else:
+                    db.execute("UPDATE orden_items SET cantidad=? WHERE id=?", (pend["cantidad"] - de_pend, pend["id"]))
+                quitar -= de_pend
+            if quitar > 0:
+                nueva = max(0, it["cantidad"] - quitar)
+                if nueva == 0:
+                    db.execute("DELETE FROM orden_items WHERE id=?", (item_id,))
+                else:
+                    db.execute("UPDATE orden_items SET cantidad=? WHERE id=?", (nueva, item_id))
+                _log_quito_enviado_en(db, it, it["cantidad"] - nueva, it["cantidad"], nueva)
+            _sin_preticket_en(db, oid)
+            _recalc_en(db, oid)
+            return jsonify({"ok": True})
         nueva = max(0, it["cantidad"] + delta)
         if nueva > _CANT_MAX:
             raise _Rechazo(f"Hasta {_CANT_MAX} unidades por línea", 400)
-        notas = notas_n if hay_notas else it["notas"]
         if nueva != it["cantidad"] or notas != it["notas"]:
             _sin_preticket_en(db, oid)
         if nueva == 0:
@@ -2559,11 +2626,13 @@ def del_item(item_id):
     if _orden_cerrada(item["orden_id"]): return jsonify({"error": _MSG_JORNADA_CERRADA}), 409
     if _caja_cerrada_para_mesa(item["orden_id"]): return jsonify({"error": _MSG_CAJA_CERRADA}), 409
     def hacer(db):
-        it = db.execute("SELECT orden_id FROM orden_items WHERE id=?", (item_id,)).fetchone()
+        it = db.execute("SELECT * FROM orden_items WHERE id=?", (item_id,)).fetchone()
         if not it:
             raise _Rechazo("No encontrado", 404)
         _orden_abierta_en(db, it["orden_id"])
         db.execute("DELETE FROM orden_items WHERE id=?", (item_id,))
+        if it["enviado_cocina"]:
+            _log_quito_enviado_en(db, it, it["cantidad"], it["cantidad"], 0)
         _recalc_en(db, it["orden_id"])
         _sin_preticket_en(db, it["orden_id"])
         return jsonify({"ok":True})

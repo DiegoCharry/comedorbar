@@ -348,22 +348,52 @@ Pages.pedido._confirmAdd = async function(ordenId, prodId, mesaId) {
   } catch(e) { UI.toast(e.message,'error'); }
 };
 
+/* Quitar algo que ya se envió a cocina/barra pide confirmación (cocina ya lo está
+   preparando). El «−» sobre una línea enviada que tiene una igual pendiente baja la
+   pendiente (lo decide el servidor) y no pregunta. El «+» sobre una enviada suma a una
+   línea pendiente (servidor), así llega a la próxima comanda. */
+Pages.pedido._itemDe = function(itemId) {
+  return ((Pages.pedido._orden || {}).items || []).find(i => i.id === itemId) || null;
+};
+Pages.pedido._pendienteIgual = function(it) {
+  return ((Pages.pedido._orden || {}).items || []).some(o => o.id !== it.id && !o.enviado_cocina
+    && o.producto_id === it.producto_id && (o.notas || '') === (it.notas || '')
+    && (o.presentacion_id ?? null) === (it.presentacion_id ?? null) && o.precio_snapshot === it.precio_snapshot);
+};
+Pages.pedido._confirmarQuitarEnviado = function(it, cant, accion) {
+  const lugar = it.sector === 'barra' ? 'barra' : 'cocina';
+  UI.confirm(`<b>${UI.fmt.esc(it.nombre_snapshot)}</b> ya se envió a ${lugar}.<br>
+    ¿Quitar ${cant === 1 ? '1 unidad' : `${cant} unidades`} igual?
+    <span style="display:block;font-size:12px;color:var(--text3);margin-top:6px">Queda anotado en el Registro.</span>`, accion);
+};
+
 Pages.pedido.changeQty = async function(itemId, delta, ordenId, mesaId) {
-  try {
-    await API.put(`/api/ordenes/item/${itemId}`, { delta });
-    const ord = await API.get(`/api/ordenes/mesa/${mesaId}`);
-    Pages.pedido._orden = ord;
-    Pages.pedido._renderOrden(ord);
-  } catch(e) { UI.toast(e.message,'error'); }
+  const hacer = async () => {
+    try {
+      await API.put(`/api/ordenes/item/${itemId}`, { delta });
+      const ord = await API.get(`/api/ordenes/mesa/${mesaId}`);
+      Pages.pedido._orden = ord;
+      Pages.pedido._renderOrden(ord);
+    } catch(e) { UI.toast(e.message,'error'); }
+  };
+  const it = Pages.pedido._itemDe(itemId);
+  if (delta < 0 && it && it.enviado_cocina && !Pages.pedido._pendienteIgual(it))
+    return Pages.pedido._confirmarQuitarEnviado(it, -delta, hacer);
+  return hacer();
 };
 
 Pages.pedido.delItem = async function(itemId, ordenId, mesaId) {
-  try {
-    await API.del(`/api/ordenes/item/${itemId}`);
-    const ord = await API.get(`/api/ordenes/mesa/${mesaId}`);
-    Pages.pedido._orden = ord;
-    Pages.pedido._renderOrden(ord);
-  } catch(e) { UI.toast(e.message,'error'); }
+  const hacer = async () => {
+    try {
+      await API.del(`/api/ordenes/item/${itemId}`);
+      const ord = await API.get(`/api/ordenes/mesa/${mesaId}`);
+      Pages.pedido._orden = ord;
+      Pages.pedido._renderOrden(ord);
+    } catch(e) { UI.toast(e.message,'error'); }
+  };
+  const it = Pages.pedido._itemDe(itemId);
+  if (it && it.enviado_cocina) return Pages.pedido._confirmarQuitarEnviado(it, it.cantidad, hacer);
+  return hacer();
 };
 
 Pages.pedido.enviarCocina = async function(ordenId) {
