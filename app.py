@@ -676,10 +676,7 @@ def init_db():
     # total); anulada_at = hora de anulación de un parcial (cerrada_at sigue siendo la
     # hora del cobro). Solo columnas nuevas, sin tocar el CHECK de estado.
     _ocols = [r[1] for r in db.execute("PRAGMA table_info(ordenes)").fetchall()]
-    # descuento_pct (1.0.20): el % del descuento cuando se cargó en % (NULL = en $, como siempre);
-    # ordenes.descuento sigue siendo el monto en $.
-    for _col, _decl in (("parcial_de", "INTEGER"), ("cobrado_por", "TEXT"), ("anulada_at", "TEXT"),
-                        ("descuento_pct", "REAL DEFAULT NULL")):
+    for _col, _decl in (("parcial_de", "INTEGER"), ("cobrado_por", "TEXT"), ("anulada_at", "TEXT")):
         if _col not in _ocols:
             db.execute(f"ALTER TABLE ordenes ADD COLUMN {_col} {_decl}")
     # Migración: cuentas individuales. mesas.tipo = 'mesa' (las de siempre) o 'individual'
@@ -689,6 +686,10 @@ def init_db():
         db.execute("ALTER TABLE mesas ADD COLUMN tipo TEXT NOT NULL DEFAULT 'mesa'")
     if "mesa_ref" not in _ocols:
         db.execute("ALTER TABLE ordenes ADD COLUMN mesa_ref TEXT DEFAULT ''")
+    # Migración 1.0.20: descuento_pct = el % del descuento cuando se cargó en % (NULL = en $, como
+    # siempre; ordenes.descuento sigue siendo el monto en $). Al final, después de mesa_ref.
+    if "descuento_pct" not in _ocols:
+        db.execute("ALTER TABLE ordenes ADD COLUMN descuento_pct REAL DEFAULT NULL")
     db.commit()
     # Migración: tabla activity_log
     db.execute("""CREATE TABLE IF NOT EXISTS activity_log (
