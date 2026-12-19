@@ -5,6 +5,7 @@ Backend: Flask + SQLite
 import os, sys, sqlite3, hashlib, secrets, time, shutil, socket, struct, subprocess
 from datetime import datetime, date
 import textwrap, html as _html
+import decimal
 from pathlib import Path
 from functools import wraps
 from flask import Flask, request, jsonify, send_from_directory, send_file, g, abort, Response
@@ -675,7 +676,10 @@ def init_db():
     # total); anulada_at = hora de anulación de un parcial (cerrada_at sigue siendo la
     # hora del cobro). Solo columnas nuevas, sin tocar el CHECK de estado.
     _ocols = [r[1] for r in db.execute("PRAGMA table_info(ordenes)").fetchall()]
-    for _col, _decl in (("parcial_de", "INTEGER"), ("cobrado_por", "TEXT"), ("anulada_at", "TEXT")):
+    # descuento_pct (1.0.20): el % del descuento cuando se cargó en % (NULL = en $, como siempre);
+    # ordenes.descuento sigue siendo el monto en $.
+    for _col, _decl in (("parcial_de", "INTEGER"), ("cobrado_por", "TEXT"), ("anulada_at", "TEXT"),
+                        ("descuento_pct", "REAL DEFAULT NULL")):
         if _col not in _ocols:
             db.execute(f"ALTER TABLE ordenes ADD COLUMN {_col} {_decl}")
     # Migración: cuentas individuales. mesas.tipo = 'mesa' (las de siempre) o 'individual'
@@ -2691,6 +2695,44 @@ def _descuento_valido(v, subtotal, sym="$", de="de la mesa"):
                        f"({_fmt_plata(subtotal or 0, sym)})", 400)
     return desc
 
+_MSG_PCT = "El porcentaje de descuento tiene que estar entre 0 y 100, con hasta 2 decimales"
+
+def _descuento_de(v, subtotal, sym="$", de="de la mesa"):
+    """Descuento del pedido: un número ($, como siempre) o {"tipo": "monto"|"pct", "valor": x}.
+    Devuelve (monto, pct): pct es None en $ (y cuando el % da $0: queda como sin descuento).
+    En %: 0 a 100 con hasta 2 decimales; monto = subtotal × pct / 100 en pesos enteros,
+    redondeo half-up (Decimal), sin pasar el subtotal. _Rechazo 400 si no es válido."""
+    if not isinstance(v, dict):
+        return _descuento_valido(v, subtotal, sym, de), None
+    tipo = v.get("tipo")
+    if tipo == "monto":
+        return _descuento_valido(v.get("valor"), subtotal, sym, de), None
+    if tipo != "pct":
+        raise _Rechazo("Descuento inválido", 400)
+    val = v.get("valor")
+    try:
+        assert not isinstance(val, (bool, list, dict)) and val not in (None, "")
+        pct = decimal.Decimal(str(val).strip())
+        assert pct.is_finite()
+    except Exception:
+        raise _Rechazo(_MSG_PCT, 400)
+    if pct < 0 or pct > 100 or pct != pct.quantize(decimal.Decimal("0.01")):
+        raise _Rechazo(_MSG_PCT, 400)
+    sub = decimal.Decimal(str(round(float(subtotal or 0), 2)))
+    monto = min((sub * pct / 100).quantize(decimal.Decimal("1"), rounding=decimal.ROUND_HALF_UP), sub)
+    if monto <= 0:
+        return 0.0, None
+    return float(monto), float(pct)
+
+def _desc_pct_txt(p):
+    """12.5 -> '12,5'; 10.0 -> '10' (rótulo del descuento en %)."""
+    return f"{float(p):.2f}".rstrip("0").rstrip(".").replace(".", ",")
+
+def _rotulo_descuento(orden):
+    """«Descuento» (en $, como siempre) o «Descuento 10%» si se cargó en %."""
+    p = orden.get("descuento_pct")
+    return "Descuento" if p is None else f"Descuento {_desc_pct_txt(p)}%"
+
 _MSG_MESA_CAMBIO_COBRO = "La mesa cambió mientras cobrabas: revisá el total"
 
 @app.post("/api/ordenes/<int:oid>/cobrar")
@@ -2742,16 +2784,16 @@ def cobrar(oid):
         if not db.execute("SELECT 1 FROM orden_items WHERE orden_id=? AND cantidad>0 LIMIT 1", (oid,)).fetchone():
             raise _Rechazo("La mesa no tiene productos: liberala", 400)
         subtotal = float(o["subtotal"] or 0)
-        desc  = _descuento_valido(d.get("descuento", 0), subtotal, sym)
+        desc, dpct = _descuento_de(d.get("descuento", 0), subtotal, sym)
         total = max(0, subtotal - desc)
         if total_visto is not None and abs(round(total, 2) - round(total_visto, 2)) > 0.005:
             raise _Rechazo(_MSG_MESA_CAMBIO_COBRO, 409, total=round(total, 2))
         if dividido and not (0 < mp2 < round(total, 2)):
             raise _Rechazo(f"El monto del segundo método tiene que ser mayor que {_fmt_plata(0, sym)} y menor "
                            f"que el total ({_fmt_plata(total, sym)})", 400)
-        cur = db.execute("UPDATE ordenes SET estado='pagada',cerrada_at=?,descuento=?,total=?,forma_pago=?,forma_pago2=?,"
-                         "monto_pago2=?,observaciones=?,preticket_at=NULL,cobrado_por=? WHERE id=? AND estado='abierta'",
-                         (ahora.isoformat(), desc, total, fp1, fp2, mp2, obs, g.user.get("nombre", "") or "", oid))
+        cur = db.execute("UPDATE ordenes SET estado='pagada',cerrada_at=?,descuento=?,descuento_pct=?,total=?,forma_pago=?,"
+                         "forma_pago2=?,monto_pago2=?,observaciones=?,preticket_at=NULL,cobrado_por=? WHERE id=? AND estado='abierta'",
+                         (ahora.isoformat(), desc, dpct, total, fp1, fp2, mp2, obs, g.user.get("nombre", "") or "", oid))
         if cur.rowcount != 1:
             raise _Rechazo(_MSG_ORDEN_NO_ABIERTA, 409)
         pend = db.execute("SELECT COUNT(*) FROM orden_items WHERE orden_id=? AND enviado_cocina=0", (oid,)).fetchone()[0] or 0
@@ -2764,7 +2806,9 @@ def cobrar(oid):
         antes = (f" (antes: {np_} parcial{'es' if np_ != 1 else ''}, {_fmt_plata(tp_, sym)})" if np_ else "")
         # Sin descuento y sin centavos, el log de siempre ($12.500). Con descuento o centavos,
         # el monto exacto y el descuento: «$11.250,00 (descuento $1.250,00)».
-        if desc or round(total, 2) != int(total):
+        if dpct is not None:
+            cobro_txt = f"{nom} — {_fmt_plata(total, sym)} (descuento {_desc_pct_txt(dpct)}%: {_fmt_plata(desc, sym)})"
+        elif desc or round(total, 2) != int(total):
             cobro_txt = f"{nom} — {_fmt_plata(total, sym)}" + (f" (descuento {_fmt_plata(desc, sym)})" if desc else "")
         else:
             cobro_txt = f"{nom} — {sym}{int(total):,}".replace(",", ".")
@@ -2910,6 +2954,9 @@ def _etiquetar_mesas(filas):
     for r in filas:
         r = dict(r)
         pd, ref, pk = r.pop("_pd", None), r.pop("_ref", None), r.pop("_pk", None)
+        dpct = r.pop("_dpct", None)
+        if dpct is not None:
+            r["descuento_pct"] = dpct
         tipo, num, mref, ref_orig = r.pop("_tipo", None), r.pop("_num", None), r.pop("_mref", None), r.pop("_ref_orig", None)
         if tipo == "individual":
             # Individual: «Individual n · Nombre (Mesa X)»; parcial «Individual n · Parcial k (nombre)»
@@ -2990,16 +3037,16 @@ def cobrar_parcial(oid):
         if sum(sel.values()) >= sum(gr["cantidad"] for gr in grupos.values()):
             raise _Rechazo(_MSG_PARCIAL_TODO, 400, todo=True)
         subtotal = round(sum(grupos[c]["precio"] * n for c, n in sel.items()), 2)
-        desc  = _descuento_valido(d.get("descuento", 0), subtotal, sym, "del cobro parcial")
+        desc, dpct = _descuento_de(d.get("descuento", 0), subtotal, sym, "del cobro parcial")
         total = round(max(0, subtotal - desc), 2)
         if abs(total - round(total_visto, 2)) > 0.005:
             raise _Rechazo(_MSG_MESA_CAMBIO, 409, total=total)
         cur = db.execute(
             "INSERT INTO ordenes (mesa_id,mesero_id,estado,abierta_at,cerrada_at,subtotal,descuento,total,forma_pago,"
-            "forma_pago2,monto_pago2,observaciones,referencia,parcial_de,cobrado_por,mesa_ref) "
-            "VALUES (?,?,'pagada',?,?,0,?,0,?,'',0,?,?,?,?,?)",
+            "forma_pago2,monto_pago2,observaciones,referencia,parcial_de,cobrado_por,mesa_ref,descuento_pct) "
+            "VALUES (?,?,'pagada',?,?,0,?,0,?,'',0,?,?,?,?,?,?)",
             (o["mesa_id"], o["mesero_id"], o["abierta_at"], ahora.isoformat(), desc, fp, obs, nombre, oid,
-             g.user.get("nombre", "") or "", o["mesa_ref"] or ""))
+             g.user.get("nombre", "") or "", o["mesa_ref"] or "", dpct))
         hija = cur.lastrowid
         hecho = _separar_items(db, oid, hija, sel)
         if abs(_recalc_en(db, hija) - subtotal) > 0.005:      # no deberia pasar nunca
@@ -3011,11 +3058,15 @@ def cobrar_parcial(oid):
         nom  = _nom_log_en(db, o)
         det  = ", ".join(f"{n}x {gr['nombre']}" for gr, n in hecho)
         _log_en(db, "Cobró parcial",
-                f"{nom} · {etq} — {det} — subtotal {_fmt_plata(subtotal, sym)}, descuento {_fmt_plata(desc, sym)}, "
+                f"{nom} · {etq} — {det} — subtotal {_fmt_plata(subtotal, sym)}, "
+                + (f"descuento {_desc_pct_txt(dpct)}%: {_fmt_plata(desc, sym)}, " if dpct is not None else f"descuento {_fmt_plata(desc, sym)}, ") +
                 f"total {_fmt_plata(total, sym)} — {medio_txt} — orden #{hija} (de #{oid})")
         resto = db.execute("SELECT subtotal FROM ordenes WHERE id=?", (oid,)).fetchone()[0]
-        return jsonify({"ok": True, "orden_id": hija, "parcial_de": oid, "parcial_k": k, "etiqueta": etq,
-                        "subtotal": subtotal, "descuento": desc, "total": total, "resto": resto})
+        res = {"ok": True, "orden_id": hija, "parcial_de": oid, "parcial_k": k, "etiqueta": etq,
+               "subtotal": subtotal, "descuento": desc, "total": total, "resto": resto}
+        if dpct is not None:
+            res["descuento_pct"] = dpct
+        return jsonify(res)
     return _en_tx(hacer)
 
 _MSG_PARCIAL_SALDO_COBRADO = ("La mesa ya se cobró completa (el saldo está cobrado): este parcial ya no se puede anular. "
@@ -5102,7 +5153,7 @@ def resumen():
     por_pago = [{"forma_pago": k, "total": v} for k, v in pago_map_mesas.items()]
     por_pago_del = q(f"SELECT forma_pago, COALESCE(SUM(total),0) AS total FROM pedidos_delivery WHERE estado='entregado' AND {_sql_en('entregado_at', w)} GROUP BY forma_pago", W)
     gastos     = qone(f"SELECT COALESCE(SUM(monto),0) AS tot FROM gastos WHERE {_sql_en('created_at', w)}", W)
-    detalle    = _etiquetar_mesas(q(f"""SELECT o.id,m.nombre AS mesa,o.cerrada_at,o.total,o.forma_pago,o.forma_pago2,o.monto_pago2,o.descuento,
+    detalle    = _etiquetar_mesas(q(f"""SELECT o.id,m.nombre AS mesa,o.cerrada_at,o.total,o.forma_pago,o.forma_pago2,o.monto_pago2,o.descuento,o.descuento_pct AS _dpct,
                    {_SQL_COLS_PARCIAL}
                    FROM ordenes o JOIN mesas m ON m.id=o.mesa_id
                    WHERE o.estado='pagada' AND {_sql_en('o.cerrada_at', w)} ORDER BY o.cerrada_at""", W))
@@ -5539,7 +5590,7 @@ def get_reporte():
     hasta = _jornada_arg(request.args.get("hasta"), desde)
     w = ventana_jornadas(desde, hasta); W = _sql_args(w)
     mesas = _etiquetar_mesas(q(f"""SELECT o.id, m.nombre AS mesa, o.cerrada_at, o.total,
-                              o.forma_pago, o.forma_pago2, o.monto_pago2, o.descuento, {_SQL_COLS_PARCIAL}
+                              o.forma_pago, o.forma_pago2, o.monto_pago2, o.descuento, o.descuento_pct AS _dpct, {_SQL_COLS_PARCIAL}
                FROM ordenes o JOIN mesas m ON m.id=o.mesa_id
                WHERE o.estado='pagada' AND {_sql_en('o.cerrada_at', w)}
                ORDER BY o.cerrada_at""", W))
@@ -8474,7 +8525,7 @@ def print_ticket(oid):
         nota = f'<span class="nota">({_ht(it["notas"])})</span>' if it["notas"] else ""
         rows_html += f"<tr><td>{_ht(it['nombre'])}{nota}</td><td class='c'>{it['cantidad']}</td><td class='r'>{fmt(tot)}</td></tr>"
 
-    desc_row = f"<tr><td colspan='2'>Descuento</td><td style='text-align:right'>-{fmt(orden['descuento'])}</td></tr>" if float(orden.get("descuento",0))>0 else ""
+    desc_row = f"<tr><td colspan='2'>{_rotulo_descuento(orden)}</td><td style='text-align:right'>-{fmt(orden['descuento'])}</td></tr>" if float(orden.get("descuento",0))>0 else ""
     logo_src = cfg.get("logo_ticket") or cfg.get("logo") or ""
     logo_tag = f'<img src="{_ha(logo_src)}" style="max-height:60px;max-width:64mm;display:block;margin:0 auto 6px" alt="logo">' if logo_src else ""
 
@@ -8768,7 +8819,7 @@ def imprimir_ticket_escpos(oid):
     desc = float(orden.get("descuento") or 0)
     if desc > 0:
         e.text("-" * LINE_W + "\n")
-        e.text(ticket_row("Descuento", f"-{fmt(desc)}"))
+        e.text(ticket_row(_rotulo_descuento(orden), f"-{fmt(desc)}"))
 
     # Total
     e.align(1)

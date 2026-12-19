@@ -458,7 +458,8 @@ Pages.reporte._load = async function() {
                         <td class="td-nombre">${UI.fmt.esc(m.mesa)}</td>
                         <td class="text-muted">${UI.fmtTime(m.cerrada_at)}</td>
                         <td>${badge}</td>
-                        <td class="font-mono" style="color:var(--amber);font-weight:700;text-align:right">${UI.money(m.total, sym)}</td>
+                        <td class="font-mono" style="color:var(--amber);font-weight:700;text-align:right">${UI.money(m.total, sym)}${m.descuento_pct != null
+                          ? `<div class="desc-pct-fila">-${UI.money(m.descuento, sym)} (${String(m.descuento_pct).replace('.', ',')}%)</div>` : ''}</td>
                       </tr>`;
                     }).join('')}
               </tbody>

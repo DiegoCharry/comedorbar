@@ -142,7 +142,8 @@ Pages.caja = async function() {
                           <td class="td-nombre">${UI.fmt.esc(d.mesa)}${anular}</td>
                           <td class="text-muted">${UI.fmtTime(d.cerrada_at)}</td>
                           <td>${badge}</td>
-                          <td class="font-mono" style="color:var(--amber);font-weight:700;text-align:right">${UI.money(d.total, sym)}</td>
+                          <td class="font-mono" style="color:var(--amber);font-weight:700;text-align:right">${UI.money(d.total, sym)}${d.descuento_pct != null
+                            ? `<div class="desc-pct-fila">-${UI.money(d.descuento, sym)} (${String(d.descuento_pct).replace('.', ',')}%)</div>` : ''}</td>
                         </tr>`;
                       }).join('')}
                 </tbody>

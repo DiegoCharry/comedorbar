@@ -1003,6 +1003,18 @@ textarea.form-control { resize:vertical; min-height:72px; }
 .pp-todo-aviso { font-size:13px; color:var(--amber); background:color-mix(in srgb,var(--amber) 10%,transparent);
                  border:1px solid color-mix(in srgb,var(--amber) 35%,transparent); border-radius:var(--radius); padding:8px 10px; }
 .pp-campos .form-group { margin-bottom:10px; }
+/* Descuento en $ o % (1.0.20): selector segmentado al lado del campo, equivalente en vivo debajo */
+.desc-fila { display:flex; gap:8px; align-items:stretch; }
+.desc-fila .form-control { flex:1; min-width:0; }
+.desc-modo { display:flex; flex:none; border:1.5px solid var(--border); border-radius:var(--radius); overflow:hidden; background:var(--bg3); }
+.desc-seg { min-width:44px; padding:0 12px; border:0; background:transparent; color:var(--text2); font-weight:700; font-size:15px; cursor:pointer; font-family:var(--mono); }
+.desc-seg + .desc-seg { border-left:1.5px solid var(--border); }
+.desc-seg.active { background:var(--amber); color:var(--bg); }
+.desc-seg:focus-visible { outline:2px solid var(--amber); outline-offset:-2px; }
+.desc-eq { font-size:13px; color:var(--text2); margin-top:6px; min-height:0; }
+.desc-eq:empty { display:none; }
+.desc-eq-error { color:var(--red); }
+.desc-pct-fila { font-size:11px; font-weight:500; color:var(--text3); }
 .pp-medios { margin-bottom:0; }
 .pp-modal .modal-footer { flex-direction:column; align-items:stretch; gap:10px; }
 .pp-totales { display:flex; flex-direction:column; gap:2px; }
