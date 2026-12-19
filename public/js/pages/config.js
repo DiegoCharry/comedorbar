@@ -645,19 +645,53 @@ Pages.config._verImpresoras = async function() {
   } catch(e) { UI.toast(e.message, 'error'); }
 };
 
-/* ── GitHub / Actualizaciones ───────────────────────────── */
+/* ── Actualizaciones ────────────────────────────────────
+   Desde 1.0.19 el servidor no usa la API de GitHub: lee la versión de la página
+   pública de releases y descarga el zip del tag. Entre una consulta real y la
+   siguiente pasan al menos 60 s (el servidor responde con el último resultado y el
+   botón queda bloqueado con cuenta regresiva). No hay chequeos automáticos. */
+Pages.config._bloquearVerificar = function(seg) {
+  const btn = document.getElementById('btn-check-update');
+  if (!btn) return;
+  clearInterval(Pages.config._timerUpd);
+  let resta = Math.max(0, Math.round(Number(seg) || 0));
+  const pintar = () => {
+    const b = document.getElementById('btn-check-update');
+    if (!b) { clearInterval(Pages.config._timerUpd); return; }
+    if (resta <= 0) {
+      clearInterval(Pages.config._timerUpd);
+      b.disabled = false; b.textContent = 'Verificar actualizaciones';
+      return;
+    }
+    b.disabled = true; b.textContent = `Verificar de nuevo en ${resta} s`;
+    resta--;
+  };
+  pintar();
+  if (resta >= 0) Pages.config._timerUpd = setInterval(pintar, 1000);
+};
+
+Pages.config._linkNovedades = function(res) {
+  const url = String(res.novedades_url || '');
+  if (!/^https?:\/\//.test(url)) return '';
+  return `<a href="${Pages.config._esc(url)}" target="_blank" rel="noopener noreferrer"
+    style="font-size:12px;color:var(--accent,var(--amber));text-decoration:underline">Ver novedades</a>`;
+};
+
 Pages.config._checkUpdate = async function() {
   const btn = document.getElementById('btn-check-update');
   const box = document.getElementById('update-status');
   if (!box) return;
+  const esc = Pages.config._esc;
 
   btn.disabled = true;
   box.innerHTML = `<div style="display:flex;align-items:center;gap:8px;color:var(--text2);font-size:13px">
     <div class="spinner" style="width:16px;height:16px"></div> Consultando GitHub…</div>`;
 
+  let espera = 60;
   try {
     const res = await API.get('/api/update/check');
     Pages.config._updateInfo = res;
+    if (res.espera) espera = res.espera;
 
     if (!res.hay_update) {
       box.innerHTML = `
@@ -666,38 +700,33 @@ Pages.config._checkUpdate = async function() {
           <span style="color:var(--green);font-size:18px">✓</span>
           <div>
             <div style="font-size:13px;font-weight:600">Ya tenés la última versión</div>
-            <div style="font-size:11px;color:var(--text3)">${res.version_local}</div>
+            <div style="font-size:11px;color:var(--text3)">${esc(res.version_local)}${res.local_mas_nueva
+              ? ` · la última publicada es ${esc(res.version_remota)}` : ''}</div>
           </div>
         </div>`;
     } else {
-      const fecha = res.publicado_at ? new Date(res.publicado_at).toLocaleDateString('es-AR') : '';
-      const cl    = (res.changelog || '').replace(/\n/g, '<br>').replace(/#{1,3} /g, '');
       box.innerHTML = `
         <div style="padding:14px;background:var(--bg3);border-radius:var(--radius);
           border:1.5px solid var(--amber)">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
-            <div>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px">
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
               <span style="font-size:13px;font-weight:700;color:var(--amber)">
-                Nueva versión disponible: ${res.version_remota}
+                Nueva versión disponible: ${esc(res.version_remota)}
               </span>
-              ${fecha ? `<span style="font-size:11px;color:var(--text3);margin-left:8px">${fecha}</span>` : ''}
+              ${Pages.config._linkNovedades(res)}
             </div>
-            <span style="font-size:11px;color:var(--text3)">Actual: ${res.version_local}</span>
+            <span style="font-size:11px;color:var(--text3)">Actual: ${esc(res.version_local)}</span>
           </div>
-          ${cl ? `<div style="font-size:12px;color:var(--text2);line-height:1.6;
-            max-height:120px;overflow-y:auto;margin-bottom:12px;
-            padding:8px;background:var(--bg2);border-radius:4px;border:1px solid var(--border)">
-            ${cl}
-          </div>` : ''}
           <button class="btn btn-primary btn-sm" onclick="Pages.config._applyUpdate()">
-            ⬇️ Aplicar actualización ${res.version_remota}
+            ⬇️ Aplicar actualización ${esc(res.version_remota)}
           </button>
         </div>`;
     }
   } catch(e) {
-    box.innerHTML = `<div style="color:var(--red);font-size:13px">⚠️ ${UI.fmt.esc(e.message)}</div>`;
+    if (e && e.data && e.data.espera) espera = e.data.espera;
+    box.innerHTML = `<div style="color:var(--red);font-size:13px">⚠️ ${esc(e.message)}</div>`;
   } finally {
-    btn.disabled = false;
+    Pages.config._bloquearVerificar(espera);
   }
 };
 
@@ -705,48 +734,39 @@ Pages.config._applyUpdate = async function() {
   const info = Pages.config._updateInfo;
   if (!info) return;
   const box  = document.getElementById('update-status');
+  const esc  = Pages.config._esc;
 
   UI.confirm(
-    `¿Aplicar la actualización <strong>${info.version_remota}</strong>?<br>
+    `¿Aplicar la actualización <strong>${esc(info.version_remota)}</strong>?<br>
      <span style="font-size:12px;color:var(--text3)">
-       El servidor se reiniciará automáticamente. La página se recargará en ~15 segundos.
+       Antes se hace un respaldo de la base. El servidor se reiniciará automáticamente
+       y la página se recargará en ~15 segundos.
      </span>`,
     async () => {
       box.innerHTML = `<div style="display:flex;align-items:center;gap:8px;color:var(--amber);font-size:13px">
-        <div class="spinner" style="width:16px;height:16px"></div> Descargando y aplicando…</div>`;
+        <div class="spinner" style="width:16px;height:16px"></div> Descargando, verificando y aplicando…</div>`;
 
       try {
-        const res = await API.post('/api/update/apply', {
-          zipball_url: info.zipball_url,
-          version:     info.version_remota,
-        });
-
-        // Falló el respaldo de la base previo a actualizar: la actualización
-        // se aplicó igual, pero el aviso queda fijo en esta pantalla.
-        const avisoResp = res.aviso_respaldo ? `
-          <div style="padding:12px 14px;margin-bottom:12px;background:var(--bg3);border-radius:var(--radius);border:2px solid var(--red)">
-            <div style="font-size:13px;font-weight:700;color:var(--red);margin-bottom:4px">⚠️ Respaldo de la base antes de actualizar: FALLÓ</div>
-            <div style="font-size:12px;color:var(--text2);line-height:1.5">${Pages.config._esc(res.aviso_respaldo)}</div>
-          </div>` : '';
+        // Solo la versión: la URL de descarga la arma el servidor
+        const res = await API.post('/api/update/apply', { version: info.version_remota });
 
         if (!res.reiniciando) {
           // Archivos actualizados pero el reinicio automático no arrancó: el
           // servidor sigue vivo con la versión anterior.
-          box.innerHTML = avisoResp + `<div style="color:var(--amber);font-size:13px">⚠️ ${Pages.config._esc(res.aviso || 'No se pudo reiniciar automáticamente.')}</div>`;
+          box.innerHTML = `<div style="color:var(--amber);font-size:13px">⚠️ ${esc(res.aviso || 'No se pudo reiniciar automáticamente.')}</div>`;
           Pages.config._checkVersion();
           return;
         }
 
-        box.innerHTML = avisoResp + `<div style="display:flex;align-items:center;gap:8px;color:var(--green);font-size:13px">
+        box.innerHTML = `<div style="display:flex;align-items:center;gap:8px;color:var(--green);font-size:13px">
           <div class="spinner" style="width:16px;height:16px"></div>
           Actualización aplicada. Reiniciando servidor…</div>`;
 
         // Esperar a que vuelva corriendo la versión nueva, luego recargar
-        // (con aviso de respaldo no recarga sola: el aviso tiene que leerse).
-        Pages.config._pollRestart(info.version_remota, 'update-status', avisoResp);
+        Pages.config._pollRestart(info.version_remota, 'update-status');
 
       } catch(e) {
-        box.innerHTML = `<div style="color:var(--red);font-size:13px">⚠️ ${UI.fmt.esc(e.message)}</div>`;
+        box.innerHTML = `<div style="color:var(--red);font-size:13px">⚠️ ${esc(e.message)}</div>`;
       }
     }
   );

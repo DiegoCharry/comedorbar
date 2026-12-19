@@ -478,21 +478,43 @@ _MSG_VENTAS     = "Los reportes, gastos y cierres son solo para caja, administra
 
 # ─── Init DB ──────────────────────────────────────────────────────────────────
 def _check_update_flag():
-    """Si .update_in_progress existe al arrancar, una actualización anterior
-    se cortó a mitad de camino (ver paso 5 de update_apply()) y el sistema
-    puede estar en estado mixto (archivos viejos + nuevos). No se intenta
-    auto-reparar: solo se deja bien visible para diagnosticar a distancia."""
+    """Bitácora .update_in_progress al arrancar (ver _instalar_update):
+    - fase "reiniciando": la actualización ya está en disco; si la versión en disco no es
+      la que se instaló, el auxiliar de reinicio hizo rollback -> se registra el error;
+    - fase "recuperada": un arranque anterior deshizo una copia cortada -> se registra;
+    - fase "copiando"/"recuperacion_fallida" o el texto plano de las versiones viejas:
+      el sistema puede estar en estado mixto -> aviso bien visible, no se borra."""
     flag = BASE_DIR / ".update_in_progress"
     if not flag.exists():
         return
     contenido = flag.read_text(encoding="utf-8", errors="replace").strip()
+    est = _leer_bitacora()
+    fase = est.get("fase") if est else None
+    if fase in ("reiniciando", "recuperada"):
+        tag, local = est.get("tag", "?"), _version_local()
+        if fase == "reiniciando" and local == tag:
+            _update_log(f"Arranque con la actualizacion {tag} instalada")
+        else:
+            detalle = (f"La instalación de {tag} se cortó a mitad (corte de luz o cierre del sistema) "
+                       f"y se volvió a {local}." if fase == "recuperada" else
+                       f"La versión {tag} no arrancó y se volvió a {local} (ver restart_log.txt).")
+            try:
+                with app.app_context():
+                    log_action("ERROR: la actualización no quedó instalada", detalle, nombre="Sistema")
+            except Exception:
+                pass
+        try:
+            flag.unlink()
+        except OSError:
+            pass
+        return
     print(f"!!! ATENCION: se encontro .update_in_progress al arrancar — una "
           f"actualizacion anterior no termino de aplicarse y el sistema puede "
           f"estar en estado inconsistente (mezcla de archivos viejos y nuevos). "
-          f"Revisar manualmente antes de operar. Detalle: {contenido!r}")
+          f"Revisar manualmente antes de operar. Detalle: {contenido[:500]!r}")
     try:
         with app.app_context():
-            log_action("ERROR: actualización incompleta detectada al arrancar", contenido)
+            log_action("ERROR: actualización incompleta detectada al arrancar", contenido[:500])
     except Exception:
         pass
 
@@ -687,6 +709,18 @@ def init_db():
     # Se chequea recién acá (no antes) porque log_action() necesita que la
     # tabla activity_log ya exista.
     _check_update_flag()
+    # Migración 1.0.19: claves que ya no usa nada (el actualizador no usa token ni repo
+    # configurable desde 1.0.19). Se borran sin leer sus valores; idempotente.
+    _sin_uso = [r[0] for r in db.execute(
+        "SELECT clave FROM config WHERE clave IN ('github_token','github_repo') ORDER BY clave")]
+    if _sin_uso:
+        db.execute("DELETE FROM config WHERE clave IN ('github_token','github_repo')")
+        db.commit()
+        try:
+            with app.app_context():
+                log_action("Configuración: se quitaron claves sin uso", ", ".join(_sin_uso), nombre="Sistema")
+        except Exception:
+            pass
     # Migración: tablas delivery
     db.execute("""CREATE TABLE IF NOT EXISTS pedidos_delivery (
         id             INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -5530,11 +5564,29 @@ def get_reporte():
 
 # ─── ACTUALIZACIONES ─────────────────────────────────────────────────────────
 
-# Repo público del que se descargan las actualizaciones. Al ser público no
-# hace falta token de autenticación para leer releases ni descargar zipballs.
-# Si en el futuro hiciera falta apuntar a un repo privado, habría que volver
-# a pedir un token (p.ej. github_token en config) y mandarlo en _gh_headers().
+# Repo público del que se descargan las actualizaciones. Desde 1.0.19 NO se usa la
+# API de GitHub (api.github.com permite 60 consultas por hora por IP pública sin
+# token, y muchos bares comparten la IP pública del proveedor). Se usan las páginas
+# públicas, que no cuentan en ese límite:
+#  - versión nueva: github.com/<repo>/releases/latest responde una redirección a
+#    .../releases/tag/vX.Y.Z; se lee el Location SIN seguirla (1 pedido por consulta);
+#  - descarga: github.com/<repo>/archive/refs/tags/vX.Y.Z.zip (redirige a codeload),
+#    con la URL armada ACÁ a partir del tag validado (no viene del navegador);
+#  - sumas: github.com/<repo>/releases/download/vX.Y.Z/SHA256SUMS, una suma por archivo
+#    (asset que sube "Publicar version.ps1"); si el release no lo tiene, se sigue con
+#    version.txt + compilación de app.py y queda registrado en restart_log.txt.
+# Al ser público no hace falta token. Si el repo pasara a privado, todo esto dejaría
+# de funcionar (cae en "No se pudo verificar") y queda la actualización a mano.
+import urllib.parse as _urlparse_upd
+
 _GITHUB_REPO = "DiegoCharry/comedorbar"
+# CB_UPDATE_BASE: SOLO para pruebas, apunta a un GitHub simulado local. Sin la variable
+# (siempre en los bares) se usa github.com.
+_GITHUB_WEB = (os.environ.get("CB_UPDATE_BASE") or "https://github.com").rstrip("/")
+_RE_TAG = _re_red.compile(r"^v\d{1,4}\.\d{1,4}\.\d{1,4}$")
+_UPDATE_MAX_ZIP  = 40 * 1024 * 1024      # el zip de hoy pesa ~300 KB
+_UPDATE_COOLDOWN = 60                    # s entre consultas reales a GitHub (resultado en memoria)
+_UPDATE_UA       = {"User-Agent": "comedorbar-updater/2"}
 
 # Archivos de código que se permiten actualizar (el resto se ignora)
 _UPDATE_EXACT = {
@@ -5553,10 +5605,26 @@ _UPDATE_PREFIXES = ("public/css/", "public/js/")
 # mecanismo de actualización nunca pueda pisar o extraer sus propios archivos
 # de control aunque alguien los commitee por error o arme un ZIP malicioso.
 _UPDATE_BLOCKED  = ("db/comedorbar", "db/comedor.db", "db/backups/",
-                    "public/img/", "_restart", "restart_log.txt",
+                    "public/img/", "instance/", "_restart", "restart_log.txt",
                     "_update_staging/", ".update_in_progress", "backups/",
                     "pip_update_log.txt", "backup_log.txt", "server_log",
                     "publicar version.bat", "Publicar version.bat")
+
+def _version_tupla(v):
+    """(X, Y, Z) de un tag vX.Y.Z; None si no tiene ese formato."""
+    v = str(v or "").strip()
+    return tuple(int(x) for x in v[1:].split(".")) if _RE_TAG.match(v) else None
+
+def _host_update_ok(url: str) -> bool:
+    """Hosts a los que el actualizador se deja redirigir: los de GitHub, por https."""
+    u = _urlparse_upd.urlparse(url)
+    h = (u.hostname or "").lower()
+    if os.environ.get("CB_UPDATE_BASE"):
+        prueba = _urlparse_upd.urlparse(_GITHUB_WEB)
+        if h == (prueba.hostname or "").lower() and u.scheme == prueba.scheme:
+            return True
+    return u.scheme == "https" and (h in ("github.com", "codeload.github.com")
+                                    or h.endswith(".githubusercontent.com"))
 
 def _version_local() -> str:
     vf = BASE_DIR / "version.txt"
@@ -5564,9 +5632,6 @@ def _version_local() -> str:
     # escribe version.txt con BOM; sin esto la versión local empezaría con U+FEFF
     # y nunca coincidiría con el tag del release.
     return vf.read_text(encoding="utf-8-sig").strip() if vf.exists() else "v0.0.0"
-
-def _gh_headers() -> dict:
-    return {"User-Agent": "comedorbar-updater/1.0", "Accept": "application/vnd.github+json"}
 
 # ── HTTPS hacia GitHub ──────────────────────────────────────────────────────
 # En un Windows recien instalado Python puede no encontrar la CA raiz de GitHub
@@ -6058,180 +6123,518 @@ def api_restart():
     return jsonify({"error": "No se pudo iniciar el reinicio automático. Cerrá el sistema "
                              "y abrilo de nuevo con INICIAR.bat (detalle en restart_log.txt)."}), 503
 
+_MSG_UPD = {
+    "limite":   "No se pudo verificar ahora (GitHub está limitando las consultas). "
+                "Probá más tarde o actualizá a mano.",
+    "red":      "No se pudo verificar ahora: no hay conexión con GitHub. Probá más tarde o actualizá a mano.",
+    "timeout":  "No se pudo verificar ahora: GitHub no respondió a tiempo. Probá más tarde o actualizá a mano.",
+    "ssl":      _MSG_ERROR_SSL,
+    "raro":     "No se pudo verificar ahora. Probá más tarde o actualizá a mano.",
+    "descarga": "No se pudo descargar la actualización. Probá más tarde o actualizá a mano. "
+                "No se modificó nada.",
+}
+
+def _clasificar_error_gh(ex) -> str:
+    """Motivo amable de un error de red/HTTP hacia GitHub (el texto crudo va al log)."""
+    import urllib.error, socket as _sock
+    if _es_error_certificado(ex):
+        return "ssl"
+    if isinstance(ex, urllib.error.HTTPError):
+        return "limite" if ex.code in (403, 429) else "raro"
+    r = getattr(ex, "reason", ex)
+    if isinstance(r, (_sock.timeout, TimeoutError)) or isinstance(ex, (_sock.timeout, TimeoutError)):
+        return "timeout"
+    if isinstance(ex, (urllib.error.URLError, OSError)):
+        return "red"
+    return "raro"
+
+def _abrir_gh(url: str, timeout: float, seguir: bool):
+    """GET a GitHub. seguir=False: no sigue redirecciones (urlopen levanta HTTPError
+    con el 30x y su Location). seguir=True: sigue SOLO hacia hosts de GitHub. Como
+    _urlopen: si falla el certificado, reintenta UNA vez con las CAs de certifi.
+    build_opener incluye el proxy de Windows (ProxyHandler) sin configurar nada."""
+    import urllib.request, urllib.error
+
+    class _SinRedireccion(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *a, **k):
+            return None
+
+    class _SoloGitHub(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            if not _host_update_ok(newurl):
+                raise urllib.error.URLError(f"redireccion a un host no permitido: "
+                                            f"{_urlparse_upd.urlparse(newurl).hostname}")
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+    def abrir(ctx):
+        op = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx),
+                                         _SoloGitHub() if seguir else _SinRedireccion())
+        return op.open(urllib.request.Request(url, headers=_UPDATE_UA), timeout=timeout)
+    try:
+        return abrir(_ssl_context())
+    except Exception as ex:
+        if not _es_error_certificado(ex):
+            raise
+        ctx = _ssl_context(con_certifi=True)
+        if ctx is None:
+            raise
+        return abrir(ctx)
+
+def _url_zip(tag):       return f"{_GITHUB_WEB}/{_GITHUB_REPO}/archive/refs/tags/{tag}.zip"
+def _url_novedades(tag): return f"{_GITHUB_WEB}/{_GITHUB_REPO}/releases/tag/{tag}"
+
+def _consultar_ultima_version():
+    """1 pedido a github.com/<repo>/releases/latest sin seguir la redirección.
+    Devuelve (tag, None) o (None, motivo)."""
+    import urllib.error
+    url = f"{_GITHUB_WEB}/{_GITHUB_REPO}/releases/latest"
+    try:
+        with _abrir_gh(url, 10, seguir=False) as r:
+            _update_log(f"Verificar: {url} respondio HTTP {r.status} sin redireccion")
+            return None, "raro"
+    except urllib.error.HTTPError as ex:
+        if ex.code not in (301, 302, 303, 307, 308):
+            _update_log(f"Verificar: {url} respondio HTTP {ex.code}")
+            return None, _clasificar_error_gh(ex)
+        loc = _urlparse_upd.urljoin(url, ex.headers.get("Location", "") or "")
+    except Exception as ex:
+        _update_log(f"Verificar: fallo la consulta a {url}: {ex!r}")
+        return None, _clasificar_error_gh(ex)
+    ruta = _urlparse_upd.urlparse(loc).path.rstrip("/")
+    tag = _urlparse_upd.unquote(ruta.rsplit("/", 1)[-1])
+    if "/releases/tag/" not in ruta or not _RE_TAG.match(tag):
+        # Sin ningún release publicado GitHub redirige a /releases (sin tag)
+        _update_log(f"Verificar: redireccion sin un tag vX.Y.Z valido: {loc!r}")
+        return None, "raro"
+    return tag, None
+
+# Último resultado de "Verificar" (éxito o error), por _UPDATE_COOLDOWN s: en ese
+# lapso se responde con eso sin volver a consultar a GitHub (varios clics, varias PCs).
+_UPDATE_ULTIMA = {"t": 0.0, "tag": None, "motivo": None}
+_UPDATE_CHECK_LOCK = _threading_caja.Lock()
+_UPDATE_APPLY_LOCK = _threading_caja.Lock()
+
 @app.get("/api/update/check")
 @auth_required
 def update_check():
     if g.user["rol"] not in ("admin","owner"): return jsonify({"error": "Sin permiso"}), 403
-    import urllib.request, json as _json
-    url = f"https://api.github.com/repos/{_GITHUB_REPO}/releases/latest"
-    try:
-        req = urllib.request.Request(url, headers=_gh_headers())
-        with _urlopen(req, timeout=10) as resp:
-            data = _json.loads(resp.read())
-    except Exception as ex:
-        if _es_error_certificado(ex):
-            return jsonify({"error": _MSG_ERROR_SSL}), 503
-        return jsonify({"error": f"No se pudo conectar a GitHub: {ex}"}), 503
-    local  = _version_local()
-    remota = data.get("tag_name", "")
+    with _UPDATE_CHECK_LOCK:
+        ahora = time.time()
+        pasado = ahora - _UPDATE_ULTIMA["t"]
+        cache = (_UPDATE_ULTIMA["t"] > 0 and 0 <= pasado < _UPDATE_COOLDOWN)
+        if not cache:
+            tag, motivo = _consultar_ultima_version()
+            _UPDATE_ULTIMA.update(t=ahora, tag=tag, motivo=motivo)
+            pasado = 0
+        tag, motivo = _UPDATE_ULTIMA["tag"], _UPDATE_ULTIMA["motivo"]
+    espera = max(1, int(_UPDATE_COOLDOWN - pasado + 0.999))
+    if tag is None:
+        return jsonify({"error": _MSG_UPD.get(motivo, _MSG_UPD["raro"]), "espera": espera,
+                        "cache": cache}), 503
+    local = _version_local()
+    lt, rt = _version_tupla(local), _version_tupla(tag)
     return jsonify({
-        "version_local":  local,
-        "version_remota": remota,
-        "nombre":         data.get("name", remota),
-        "changelog":      data.get("body", ""),
-        "hay_update":     remota != "" and remota != local,
-        "zipball_url":    data.get("zipball_url", ""),
-        "publicado_at":   data.get("published_at", ""),
+        "version_local":   local,
+        "version_remota":  tag,
+        "nombre":          tag,
+        # Sin la API no hay texto del release: la pantalla muestra el link «Ver novedades»
+        "changelog":       "",
+        # Nunca se ofrece bajar de versión (las PCs de desarrollo suelen ir adelante)
+        "hay_update":      bool(rt and (lt is None or rt > lt)),
+        "local_mas_nueva": bool(rt and lt and lt > rt),
+        "novedades_url":   _url_novedades(tag),
+        # Compatibilidad con la pantalla vieja que pueda quedar en caché del navegador:
+        # manda esta URL a /api/update/apply, que la ignora (usa solo la versión).
+        "zipball_url":     _url_zip(tag),
+        "publicado_at":    "",
+        "espera":          espera,
+        "cache":           cache,
     })
+
+# ── Aplicar: descarga, verificación, respaldo, copia con bitácora ─────────────
+# Bitácora .update_in_progress (JSON, escrita con tmp + os.replace):
+#   fase "copiando"    -> se están reemplazando archivos (un corte acá se deshace al
+#                         arrancar: ver _recuperar_actualizacion_cortada, antes de init_db)
+#   fase "reiniciando" -> archivos nuevos en disco, falta el reinicio
+#   fase "recuperada"  -> un arranque deshizo una copia cortada (se avisa en el registro)
+# Las versiones viejas escribían texto plano ("version=...\ninicio=..."): se sigue
+# reconociendo en _check_update_flag.
+_UPDATE_FLAG = BASE_DIR / ".update_in_progress"
+
+def _escribir_bitacora(est: dict):
+    tmp = _UPDATE_FLAG.with_name(_UPDATE_FLAG.name + ".tmp")
+    tmp.write_text(json.dumps(est, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, _UPDATE_FLAG)
+
+def _leer_bitacora():
+    try:
+        est = json.loads(_UPDATE_FLAG.read_text(encoding="utf-8"))
+        return est if isinstance(est, dict) else None
+    except Exception:
+        return None
+
+def _rel_update_seguro(rel: str):
+    """Ruta relativa normalizada con '/', o None si es absoluta, tiene letra de unidad,
+    '..', '.', partes vacías o caracteres de control (evita escribir fuera de la carpeta)."""
+    p = str(rel).replace("\\", "/")
+    partes = p.split("/")
+    if (not p or p.startswith("/") or _re_red.match(r"^[A-Za-z]:", p) or ":" in p
+            or any(x in ("", ".", "..") for x in partes)
+            or any(ord(c) < 32 for c in p)):
+        return None
+    return p
+
+def _permitido_update(rel: str) -> bool:
+    if any(rel.startswith(b) for b in _UPDATE_BLOCKED):
+        return False
+    return rel in _UPDATE_EXACT or any(rel.startswith(p) for p in _UPDATE_PREFIXES)
+
+def _descargar_zip(tag: str, destino: Path):
+    """Descarga archive/refs/tags/<tag>.zip a `destino` en bloques, con tope de
+    _UPDATE_MAX_ZIP. Si falla no queda un archivo a medias. Devuelve (ok, detalle)."""
+    url = _url_zip(tag)
+    try:
+        destino.parent.mkdir(parents=True, exist_ok=True)
+        with _abrir_gh(url, 60, seguir=True) as r, open(destino, "wb") as f:
+            n = 0
+            while True:
+                b = r.read(65536)
+                if not b:
+                    break
+                n += len(b)
+                if n > _UPDATE_MAX_ZIP:
+                    raise ValueError(f"el archivo supera {_UPDATE_MAX_ZIP // 2**20} MB")
+                f.write(b)
+        _update_log(f"Descarga: {url} ({n} bytes)")
+        return True, n
+    except Exception as ex:
+        try:
+            destino.unlink(missing_ok=True)
+        except OSError:
+            pass
+        _update_log(f"Descarga FALLIDA: {url}: {ex!r}")
+        return False, repr(ex)
+
+def _bajar_sha256sums(tag: str):
+    """{ruta: sha256} del asset SHA256SUMS del release, o None si el release no lo
+    tiene (404). Cualquier otro error se propaga (se aborta: probar más tarde)."""
+    import urllib.error
+    url = f"{_GITHUB_WEB}/{_GITHUB_REPO}/releases/download/{tag}/SHA256SUMS"
+    try:
+        with _abrir_gh(url, 30, seguir=True) as r:
+            txt = r.read(2 * 1024 * 1024).decode("utf-8-sig")
+    except urllib.error.HTTPError as ex:
+        if ex.code == 404:
+            return None
+        raise
+    sums = {}
+    for linea in txt.splitlines():
+        m = _re_red.match(r"^([0-9a-fA-F]{64}) [ *](.+)$", linea.rstrip("\r"))
+        if m:
+            sums[m.group(2)] = m.group(1).lower()
+    if not sums:
+        raise ValueError("SHA256SUMS vacio o con formato desconocido")
+    return sums
+
+def _verificar_y_extraer(zpath: Path, tag: str, staging: Path, sums):
+    """Valida el ZIP ANTES de tocar la instalación y extrae a `staging` solo la lista
+    blanca + version.txt. Devuelve (archivos, None) o (None, motivo legible)."""
+    import zipfile, hashlib
+    try:
+        zf = zipfile.ZipFile(zpath)
+    except (zipfile.BadZipFile, OSError):
+        return None, "el archivo descargado está dañado (no es un ZIP válido)"
+    with zf:
+        try:
+            malo = zf.testzip()
+        except Exception:
+            malo = "?"
+        if malo:
+            return None, "el archivo descargado está dañado"
+        nombres = [n for n in zf.namelist() if not n.endswith("/")]
+        raices = {n.replace("\\", "/").split("/")[0] for n in zf.namelist()}
+        if len(raices) != 1 or not nombres:
+            return None, "el ZIP no tiene la estructura esperada"
+        pref = raices.pop() + "/"
+        # Rutas raras en CUALQUIER entrada (no solo las de la lista blanca): zip-slip
+        for n in nombres:
+            if not n.replace("\\", "/").startswith(pref) or _rel_update_seguro(n.replace("\\", "/")[len(pref):]) is None:
+                return None, f"el ZIP trae una ruta no permitida ({n[:80]!r})"
+        try:
+            vtxt = zf.read(pref + "version.txt")
+        except KeyError:
+            return None, "el ZIP no trae version.txt"
+        vzip = vtxt.decode("utf-8-sig", errors="replace").strip()
+        if vzip != tag:
+            return None, f"el ZIP dice ser {vzip[:20]!r} y se pidió {tag}"
+        if pref + "app.py" not in nombres:
+            return None, "el ZIP no trae app.py"
+        try:
+            compile(zf.read(pref + "app.py"), "app.py", "exec")
+        except SyntaxError as ex:
+            return None, f"app.py del ZIP no compila (línea {ex.lineno})"
+        if sums is not None and "version.txt" in sums and hashlib.sha256(vtxt).hexdigest() != sums["version.txt"]:
+            return None, "version.txt: la suma SHA-256 no coincide"
+        if staging.exists():
+            shutil.rmtree(staging)
+        staging.mkdir(parents=True)
+        archivos = []
+        for n in nombres:
+            rel = n.replace("\\", "/")[len(pref):]
+            if not _permitido_update(rel):
+                continue
+            data = zf.read(n)
+            if sums is not None:
+                if rel not in sums:
+                    return None, f"{rel} no figura en SHA256SUMS"
+                if hashlib.sha256(data).hexdigest() != sums[rel]:
+                    return None, f"{rel}: la suma SHA-256 no coincide"
+            t = staging / Path(rel)
+            t.parent.mkdir(parents=True, exist_ok=True)
+            t.write_bytes(data)
+            archivos.append(rel)
+        (staging / "version.txt").write_bytes(vtxt)
+    # app.py primero: desde ahí cualquier corte deja en disco un app.py que sabe recuperarse
+    archivos.sort(key=lambda r: (r != "app.py", r))
+    return archivos, None
+
+def _quitar_solo_lectura(p: Path):
+    """Windows: un archivo con el atributo 'solo lectura' no se puede reemplazar."""
+    import stat
+    try:
+        if p.exists() and not os.access(p, os.W_OK):
+            os.chmod(p, stat.S_IREAD | stat.S_IWRITE)
+    except OSError:
+        pass
+
+def _update_rollback(est: dict) -> list:
+    """Deshace una copia (en curso o cortada) desde est['backup_dir']: restaura lo
+    copiado y borra lo que la actualización agregó. Devuelve la lista de errores."""
+    bk, errores = Path(est.get("backup_dir") or ""), []
+    for rel in list(est.get("archivos", [])) + ["version.txt"]:
+        tmp = BASE_DIR / Path(rel + ".upd_tmp")
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+    for rel in list(dict.fromkeys(list(est.get("copiados", [])) + ["version.txt"])):
+        if _rel_update_seguro(rel) is None:
+            continue
+        src, dst = bk / Path(rel), BASE_DIR / Path(rel)
+        try:
+            if src.is_file():
+                if dst.is_file() and dst.read_bytes() == src.read_bytes():
+                    continue                                   # no llegó a cambiar
+                _quitar_solo_lectura(dst)
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                tmp = dst.with_name(dst.name + ".rb_tmp")
+                shutil.copy2(src, tmp)
+                os.replace(tmp, dst)
+            elif rel in est.get("nuevos", []) and dst.exists():
+                _quitar_solo_lectura(dst)
+                dst.unlink()
+        except Exception as ex:
+            errores.append(f"{rel}: {ex!r}")
+    return errores
+
+def _instalar_update(tag: str, staging: Path, archivos: list, backup_dir: Path, version_anterior: str):
+    """Copia staging -> instalación. Antes respalda TODOS los archivos que va a
+    reemplazar; escribe cada uno como *.upd_tmp + os.replace (atómico por archivo),
+    app.py primero y version.txt al final. Si algo falla, rollback inmediato.
+    Devuelve (ok, mensaje_error)."""
+    if backup_dir.exists():
+        shutil.rmtree(backup_dir)
+    backup_dir.mkdir(parents=True)
+    est = {"tag": tag, "version_anterior": version_anterior, "fase": "copiando",
+           "backup_dir": str(backup_dir), "archivos": archivos, "copiados": [], "nuevos": [],
+           "inicio": datetime.now().isoformat(timespec="seconds"), "pid": os.getpid()}
+    for rel in archivos + ["version.txt"]:
+        src = BASE_DIR / Path(rel)
+        if src.exists():
+            (backup_dir / Path(rel)).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, backup_dir / Path(rel))
+        else:
+            est["nuevos"].append(rel)
+    _escribir_bitacora(est)
+    try:
+        for rel in archivos + ["version.txt"]:
+            dst = BASE_DIR / Path(rel)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            tmp = dst.with_name(dst.name + ".upd_tmp")
+            shutil.copy2(staging / Path(rel), tmp)
+            est["copiados"].append(rel)          # antes del replace: el rollback lo cubre igual
+            _escribir_bitacora(est)
+            _quitar_solo_lectura(dst)
+            os.replace(tmp, dst)
+    except Exception as ex:
+        _update_log(f"ERROR copiando la actualizacion a {tag}: {ex!r}. Se vuelve a {version_anterior}.")
+        errores = _update_rollback(est)
+        if errores:
+            _update_log("ERROR: el rollback no pudo restaurar: " + "; ".join(errores))
+            est["fase"] = "recuperacion_fallida"
+            est["errores"] = errores
+            try:
+                _escribir_bitacora(est)
+            except Exception:
+                pass
+            return False, ("La instalación falló y no se pudieron restaurar todos los archivos. "
+                           "No cierres el sistema y pedí ayuda a soporte (detalle en restart_log.txt).")
+        _UPDATE_FLAG.unlink(missing_ok=True)
+        _update_log(f"Rollback inmediato OK: la instalacion sigue en {version_anterior}")
+        return False, ("No se pudo instalar la actualización y se volvió a la versión anterior. "
+                       "No se perdió nada. Probá más tarde o actualizá a mano.")
+    est["fase"] = "reiniciando"
+    _escribir_bitacora(est)
+    return True, None
 
 @app.post("/api/update/apply")
 @auth_required
 def update_apply():
     if g.user["rol"] not in ("admin","owner"): return jsonify({"error": "Sin permiso"}), 403
-    d        = request.json or {}
-    zip_url  = d.get("zipball_url", "")
-    version  = d.get("version", "")
-    if not zip_url:
-        return jsonify({"error": "URL de descarga requerida"}), 400
-
-    import urllib.request, zipfile, io as _io
-
-    version_slug = version or time.strftime("%Y%m%d_%H%M%S")
-    staging      = BASE_DIR / "_update_staging" / version_slug
-    backup_dir   = BASE_DIR / "backups" / f"pre_update_{version_slug}"
-    flag_file    = BASE_DIR / ".update_in_progress"
-
-    # 0 — Marcar que hay una actualización en curso. Si el proceso se corta
-    #     antes de que este archivo se borre (paso final), queda como evidencia
-    #     de que la actualización anterior no terminó de aplicarse (ver
-    #     _check_update_flag(), llamado al arrancar en init_db()).
-    flag_file.write_text(f"version={version}\ninicio={datetime.now().isoformat()}\n", encoding="utf-8")
-
-    # 1 — Descargar ZIP del release
+    d = request.json if isinstance(request.json, dict) else {}
+    # Solo cuenta la versión: la URL de descarga la arma el servidor. Una pantalla vieja
+    # en caché manda también zipball_url, que se ignora.
+    tag = str(d.get("version") or "").strip()
+    if not _RE_TAG.match(tag):
+        return jsonify({"error": "Versión inválida: tiene que ser vX.Y.Z (por ejemplo v1.0.19)."}), 400
+    local = _version_local()
+    lt, rt = _version_tupla(local), _version_tupla(tag)
+    if lt and rt <= lt:
+        return jsonify({"error": f"El sistema ya tiene la versión {local}: no se instala {tag} "
+                                 f"(no se baja de versión)."}), 400
+    if not _UPDATE_APPLY_LOCK.acquire(blocking=False):
+        return jsonify({"error": "Ya hay una actualización en curso. Esperá a que termine."}), 409
     try:
-        req = urllib.request.Request(zip_url, headers=_gh_headers())
-        with _urlopen(req, timeout=60) as resp:
-            zip_bytes = resp.read()
-    except Exception as ex:
-        flag_file.unlink(missing_ok=True)
-        return jsonify({"error": f"Error al descargar: {ex}"}), 503
+        return _aplicar_update(tag, local)
+    finally:
+        _UPDATE_APPLY_LOCK.release()
 
-    # 2 — Extraer solo archivos permitidos a una carpeta de STAGING (no al
-    #     destino final todavía). Si el proceso se corta acá a la mitad, el
-    #     destino final (BASE_DIR) ni se toca — sigue intacto con la versión
-    #     anterior completa.
-    staged = []
-    try:
-        if staging.exists():
-            shutil.rmtree(staging)
-        staging.mkdir(parents=True, exist_ok=True)
-        with zipfile.ZipFile(_io.BytesIO(zip_bytes)) as zf:
-            names  = zf.namelist()
-            # El ZIP de GitHub tiene prefijo "owner-repo-sha123/"
-            prefix = names[0].split('/')[0] + '/' if names else ''
-            for entry in names:
-                if not entry.startswith(prefix):
-                    continue
-                rel = entry[len(prefix):]          # quitar prefijo del repo
-                if not rel or rel.endswith('/'):
-                    continue
-                rel_norm = rel.replace('\\', '/')
-                # Bloquear archivos sensibles
-                if any(rel_norm.startswith(b) for b in _UPDATE_BLOCKED):
-                    continue
-                # Permitir solo whitelist
-                allowed = (rel_norm in _UPDATE_EXACT or
-                           any(rel_norm.startswith(p) for p in _UPDATE_PREFIXES))
-                if not allowed:
-                    continue
-                stage_target = staging / Path(rel_norm)
-                stage_target.parent.mkdir(parents=True, exist_ok=True)
-                stage_target.write_bytes(zf.read(entry))
-                staged.append(rel_norm)
-    except Exception as ex:
-        # Extracción a staging falló de forma controlada (no un corte de proceso):
-        # el destino final nunca se tocó, así que es seguro limpiar todo acá.
+def _aplicar_update(tag: str, local: str):
+    raiz       = BASE_DIR / "_update_staging"
+    zpath      = raiz / f"{tag}.zip"
+    staging    = raiz / tag
+    backup_dir = BASE_DIR / "backups" / f"pre_update_{tag}"
+    quien = g.user.get("nombre") or g.user.get("username") or "?"
+
+    def limpiar():
+        try:
+            zpath.unlink(missing_ok=True)
+        except OSError:
+            pass
         _rmtree_con_reintento(staging, "staging de la actualizacion")
-        flag_file.unlink(missing_ok=True)
-        return jsonify({"error": f"Error al extraer: {ex}"}), 500
 
-    # 2b — Dependencias nuevas: si cambió requirements.txt, pip install desde el
-    #      staging ANTES de copiar nada, con el servidor actual todavía vivo. Si
-    #      pip falla se aborta sin tocar el destino. Sin --upgrade: solo instala
-    #      lo que falta, así no reemplaza paquetes cargados por este proceso.
+    _update_log(f"=== Actualizacion {local} -> {tag} pedida por {quien} ===")
+    # 1 — Descarga (URL armada acá con el tag validado; redirecciones solo a GitHub)
+    ok, det = _descargar_zip(tag, zpath)
+    if not ok:
+        return jsonify({"error": _MSG_UPD["descarga"]}), 503
+    # 2 — Sumas por archivo (si el release las tiene)
+    try:
+        sums = _bajar_sha256sums(tag)
+    except Exception as ex:
+        _update_log(f"SHA256SUMS: no se pudo bajar ({ex!r}): se aborta")
+        limpiar()
+        return jsonify({"error": _MSG_UPD["descarga"]}), 503
+    if sums is None:
+        _update_log(f"AVISO: el release {tag} no tiene SHA256SUMS: se verifica solo version.txt, "
+                    f"rutas y compilacion de app.py")
+    # 3 — Verificación completa antes de tocar nada
+    archivos, motivo = _verificar_y_extraer(zpath, tag, staging, sums)
+    try:
+        zpath.unlink(missing_ok=True)
+    except OSError:
+        pass
+    if archivos is None:
+        _update_log(f"Verificacion FALLIDA: {motivo}")
+        limpiar()
+        return jsonify({"error": f"La actualización descargada no pasó la verificación ({motivo}). "
+                                 f"No se modificó nada."}), 500
+    _update_log(f"Verificacion OK: {len(archivos)} archivos"
+                + (", sumas SHA-256 OK" if sums is not None else ", sin SHA256SUMS"))
+    # 3b — Dependencias nuevas: si cambió requirements.txt, pip install desde el staging
+    #      ANTES de copiar nada (sin --upgrade). Si falla se aborta sin tocar el destino.
     req_nuevo, req_actual = staging / "requirements.txt", BASE_DIR / "requirements.txt"
     if req_nuevo.exists() and (not req_actual.exists()
                                or req_nuevo.read_bytes() != req_actual.read_bytes()):
         pip_ok, pip_detalle = _pip_install(req_nuevo)
         if not pip_ok:
-            _rmtree_con_reintento(staging, "staging de la actualizacion")
-            flag_file.unlink(missing_ok=True)
+            limpiar()
             return jsonify({"error": f"No se pudieron instalar las dependencias nuevas "
                                      f"({pip_detalle}). No se modificó ningún archivo: el "
                                      f"sistema sigue con la versión actual. Detalle en "
                                      f"pip_update_log.txt."}), 500
-
-    # 2c — Respaldo de la BASE antes de copiar archivos (el código nuevo puede
-    #      migrar la base al arrancar). Sincrónico: espera hasta 60 s si hay otro
-    #      respaldo en curso. Si falla NO se aborta la actualización (no toca la
-    #      base); queda registrado en backup_log.txt y restart_log.txt.
-    _resp = hacer_respaldo("pre_update", esperar=60)
-    aviso_respaldo = None
-    if _resp.get("ok"):
-        _update_log(f"Respaldo de la base pre_update: {_resp.get('archivo', '')}")
-    elif _resp.get("omitido"):
-        # Habia otro respaldo en curso (y siguio mas de 60 s): ese respaldo es
-        # reciente, asi que no se considera falla.
-        _update_log("Respaldo de la base pre_update omitido: habia otro respaldo en curso")
-    else:
-        aviso_respaldo = (f"No se pudo hacer el respaldo de la base antes de actualizar: "
-                          f"{_resp.get('error', 'error desconocido')}. La actualización se aplicó "
-                          f"igual; revisá backup_log.txt y hacé un respaldo manual.")
-        _update_log(f"Respaldo de la base pre_update NO SE HIZO: {_resp.get('error', '')}")
-
-    # 3 — Extracción completa y verificada en staging: recién ahora se copia al
-    #     destino final, respaldando primero cada archivo que se va a
-    #     sobreescribir. Esta es la única ventana donde un corte deja el
-    #     destino en estado mixto — y queda evidencia (.update_in_progress +
-    #     backups ya hechos) para diagnosticar y revertir a mano.
-    actualizados = []
+    # 4 — Espacio: respaldo de los archivos + copia temporal + respaldo de la base
     try:
-        backup_dir.mkdir(parents=True, exist_ok=True)
-        # version.txt también va al backup: el rollback del auxiliar lo restaura.
-        if (BASE_DIR / "version.txt").exists():
-            shutil.copy2(BASE_DIR / "version.txt", backup_dir / "version.txt")
-        for rel_norm in staged:
-            target = BASE_DIR / Path(rel_norm)
-            if target.exists():
-                backup_target = backup_dir / Path(rel_norm)
-                backup_target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(target, backup_target)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(staging / Path(rel_norm), target)
-            actualizados.append(rel_norm)
+        total = sum((staging / Path(r)).stat().st_size for r in archivos)
+        base_db = DB_PATH.stat().st_size if Path(DB_PATH).exists() else 0
+        libre = shutil.disk_usage(BASE_DIR).free
     except Exception as ex:
-        # No se borra flag_file ni staging: el destino quedó parcialmente
-        # actualizado y hace falta poder diagnosticarlo/revertirlo a mano.
-        return jsonify({"error": f"Error al copiar al destino final: {ex}"}), 500
+        total, base_db, libre = 0, 0, None
+        _update_log(f"AVISO: no se pudo medir el espacio libre: {ex!r}")
+    if libre is not None and libre < 2 * total + base_db + 50 * 2**20:
+        _update_log(f"Espacio insuficiente: libre {libre}, hace falta {2 * total + base_db + 50 * 2**20}")
+        limpiar()
+        return jsonify({"error": "No hay espacio suficiente en el disco para actualizar. "
+                                 "No se modificó nada."}), 500
+    # 5 — Respaldo de la BASE: obligatorio (el código nuevo puede migrarla al arrancar)
+    _resp = hacer_respaldo("pre_update", esperar=60)
+    if not _resp.get("ok"):
+        _update_log(f"Respaldo de la base pre_update NO SE HIZO: {_resp.get('error', '')}: se aborta")
+        limpiar()
+        return jsonify({"error": "No se pudo hacer el respaldo de la base antes de actualizar. "
+                                 "No se modificó nada. Probá de nuevo en unos minutos "
+                                 "(detalle en backup_log.txt)."}), 500
+    _update_log(f"Respaldo de la base pre_update: {_resp.get('archivo', '')}")
+    # 6 — Copia con bitácora y rollback inmediato
+    ok, msg = _instalar_update(tag, staging, archivos, backup_dir, local)
+    limpiar()
+    if not ok:
+        return jsonify({"error": msg}), 500
+    _update_log(f"Archivos instalados: {len(archivos)} + version.txt ({tag}). Respaldo del codigo en {backup_dir}")
+    log_action("Aplicó una actualización del sistema", f"{local} → {tag}")
+    # 7 — Reinicio con el auxiliar (ver _lanzar_reinicio): si el servidor nuevo no
+    #     levanta, el auxiliar restaura backup_dir y relanza la versión anterior.
+    if _lanzar_reinicio(f"actualizacion a {tag}", backup_dir=backup_dir,
+                        actualizados=archivos, version_nueva=tag):
+        return jsonify({"ok": True, "actualizados": archivos, "reiniciando": True,
+                        "aviso_respaldo": None})
+    return jsonify({"ok": True, "actualizados": archivos, "reiniciando": False,
+                    "aviso": _MSG_SIN_REINICIO, "aviso_respaldo": None})
 
-    # 3b — Guardar nueva versión
-    if version:
-        (BASE_DIR / "version.txt").write_text(version + "\n")
-
-    # 3c — Todo terminó bien: recién acá se limpia el staging y la bandera.
-    _rmtree_con_reintento(staging, "staging de la actualizacion")
-    flag_file.unlink(missing_ok=True)
-
-    # 4 — Reinicio con el auxiliar de Python (ver _lanzar_reinicio). Este
-    #     servidor NO se termina hasta que el auxiliar confirmó que arrancó; si no
-    #     confirma, sigue vivo con el código viejo y se avisa en la respuesta.
-    #     Si el servidor nuevo no levanta, el auxiliar restaura backup_dir.
-    if _lanzar_reinicio(f"actualizacion a {version or '(sin version)'}", backup_dir=backup_dir,
-                        actualizados=actualizados, version_nueva=version):
-        return jsonify({"ok": True, "actualizados": actualizados, "reiniciando": True,
-                        "aviso_respaldo": aviso_respaldo})
-    return jsonify({"ok": True, "actualizados": actualizados, "reiniciando": False,
-                    "aviso": _MSG_SIN_REINICIO, "aviso_respaldo": aviso_respaldo})
+def _recuperar_actualizacion_cortada() -> bool:
+    """Al ARRANCAR (antes de init_db): si la bitácora quedó en fase "copiando" (corte
+    de luz o proceso cerrado a mitad de la copia), deshace lo copiado desde el respaldo
+    de código. Devuelve True si restauró: el que llama vuelve a lanzar app.py, porque
+    este proceso cargó el app.py que se acaba de reemplazar. Solo corre si nadie
+    escucha en el puerto (la instalación la hace el servidor en marcha)."""
+    est = _leer_bitacora()
+    if not est or est.get("fase") != "copiando":
+        return False
+    tag = est.get("tag", "?")
+    print(f"\n  !!! Una actualización a {tag} se cortó a mitad de la copia: se restaura la versión "
+          f"anterior ({est.get('version_anterior', '?')}).\n")
+    _update_log(f"Arranque: actualizacion a {tag} cortada a mitad ({len(est.get('copiados', []))} de "
+                f"{len(est.get('archivos', [])) + 1} archivos): se restaura desde {est.get('backup_dir')}")
+    errores = _update_rollback(est)
+    if errores:
+        est["fase"] = "recuperacion_fallida"
+        est["errores"] = errores
+        _update_log("ERROR: la recuperacion no pudo restaurar: " + "; ".join(errores))
+        try:
+            _escribir_bitacora(est)
+        except Exception:
+            pass
+        return False
+    est["fase"] = "recuperada"
+    _escribir_bitacora(est)
+    if _RE_TAG.match(str(tag)):                  # lo que dejó la descarga cortada
+        _rmtree_con_reintento(BASE_DIR / "_update_staging" / tag, "staging de la actualizacion")
+        try:
+            (BASE_DIR / "_update_staging" / f"{tag}.zip").unlink(missing_ok=True)
+        except OSError:
+            pass
+    _update_log(f"Arranque: recuperacion OK, version en disco {_version_local()}")
+    return True
 
 # ─── RESPALDOS DE LA BASE ────────────────────────────────────────────────────
 # Copias de db/comedorbar.db en backups/db/ con la API de respaldo de SQLite
@@ -6723,9 +7126,9 @@ def _medio_rechazado(medio, permitido_extra=None):
 
 # ─── CONFIG ───────────────────────────────────────────────────────────────────
 # GET /api/config:
-#  - claves SENSIBLES (token, secret, password, key en el nombre; p.ej. github_token): su
-#    valor no sale NUNCA, a ningun rol. admin/owner reciben solo si esta configurada, en
-#    "_configuradas": {"github_token": true}.
+#  - claves SENSIBLES (token, secret, password, key en el nombre): su valor no sale NUNCA,
+#    a ningun rol. admin/owner reciben solo si esta configurada, en "_configuradas":
+#    {"<clave>": true}.
 #  - mesero y caja: solo lo que leen sus pantallas (App.config() en app.js, ui.js y paginas:
 #    nombre y logo del menu, moneda, formas de pago). Configuracion (todo lo demas) es de
 #    admin/owner.
@@ -6736,7 +7139,7 @@ def _clave_sensible(nombre):
     key (sin distinguir mayusculas). La usan GET (no devuelve el valor) y PUT (no la guarda).
     Ninguna clave legitima coincide: nombre_local, direccion, telefono, logo, logo_ticket,
     ticket_pie, moneda, mostrar_nombre, medios_pago, cocina_activa, barra_activa,
-    printer_ip(_barra), printer_nombre(_barra), impresora_tabla, jornada_corte, github_repo."""
+    printer_ip(_barra), printer_nombre(_barra), impresora_tabla, jornada_corte."""
     return bool(_RE_CLAVE_SENSIBLE.search(str(nombre)))
 _CONFIG_PANTALLAS  = ("nombre_local", "mostrar_nombre", "logo", "moneda", "medios_pago", "mostrar_orden")
 
@@ -8645,6 +9048,14 @@ if __name__ == "__main__":
               f"  Abri http://localhost:{port} en el navegador. Para reiniciarlo usa INICIAR.bat\n"
               f"  o 'Reiniciar sistema' en Configuracion. Esta instancia se cierra.\n")
         sys.exit(2)
+
+    # Actualización cortada a mitad de la copia (corte de luz, proceso cerrado): se
+    # restaura la versión anterior y se vuelve a lanzar app.py (este proceso cargó el
+    # app.py que se acaba de restaurar). Este proceso queda esperando al nuevo, así
+    # INICIAR.bat y el auxiliar de reinicio siguen viendo un proceso vivo.
+    if not getattr(sys, "frozen", False) and _recuperar_actualizacion_cortada():
+        sys.exit(subprocess.call([sys.executable, str(BASE_DIR / "app.py")] + sys.argv[1:],
+                                 cwd=str(BASE_DIR)))
 
     init_db()
     _avisar_key_al_arrancar()         # base de otra secret.key: aviso en consola y registro
