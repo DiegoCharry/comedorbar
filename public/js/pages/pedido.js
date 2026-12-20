@@ -396,14 +396,38 @@ Pages.pedido.delItem = async function(itemId, ordenId, mesaId) {
   return hacer();
 };
 
-Pages.pedido.enviarCocina = async function(ordenId) {
-  try {
-    await Pages.pedido.imprimirComanda(ordenId, false);
-    await API.post(`/api/ordenes/${ordenId}/enviar-cocina`, {});
-    UI.toast('Enviado a cocina');
-    await Pages.pedido._recargar();
-    return true;
-  } catch(e) { UI.toast(e.message,'error'); return false; }
+/* Botón «Cocina» y «Enviar y seguir» (cobro parcial). Imprime la comanda y marca como enviado SOLO lo
+   que salió (_enviarSinPerder). Si la impresora falla, lo que no salió queda sin enviar y se avisa
+   «No se pudo imprimir la comanda», con «Reintentar». despues (opcional): qué hacer si el reintento sale bien. */
+Pages.pedido.enviarCocina = async function(ordenId, despues) {
+  const r = await Pages.pedido._enviarSinPerder(ordenId);
+  if (r.error) { Pages.pedido._avisoComandaFallo(ordenId, r.error, despues); return false; }
+  return !!r.ok;
+};
+
+Pages.pedido._unidadesSinEnviar = ord => ((ord && ord.items) || []).filter(i => !i.enviado_cocina && (i.cantidad || 0) > 0)
+                                                               .reduce((s, i) => s + (i.cantidad || 0), 0);
+/* «No se pudo imprimir la comanda (detalle). N unidades siguen sin enviar.» */
+Pages.pedido._txtNoImprimio = function(detalle) {
+  const pend = Pages.pedido._unidadesSinEnviar(Pages.pedido._orden);
+  return `<b>No se pudo imprimir la comanda</b> <span style="color:var(--text3)">(${UI.fmt.esc(detalle)})</span>.
+          ${pend ? `${pend} unidad${pend !== 1 ? 'es siguen' : ' sigue'} sin enviar.` : ''}`;
+};
+
+Pages.pedido._avisoComandaFallo = function(ordenId, detalle, despues) {
+  const ov = UI.modal({
+    title: 'No se pudo imprimir la comanda', size: 'modal-sm', cierre: 'fuera',
+    body: `<p style="color:var(--text2);line-height:1.5">${Pages.pedido._txtNoImprimio(detalle)}</p>`,
+    footer: `<button class="btn btn-ghost" data-ac="cerrar">Cerrar</button>
+             <button class="btn btn-primary" data-ac="reintentar">${UI.icons.send} Reintentar</button>`
+  });
+  ov.querySelector('[data-ac="cerrar"]').onclick = () => UI.closeModal(ov);
+  ov.querySelector('[data-ac="reintentar"]').onclick = async e => {
+    e.currentTarget.disabled = true;
+    UI.closeModal(ov);
+    const ok = await Pages.pedido.enviarCocina(ordenId, despues);
+    if (ok && despues) despues();
+  };
 };
 
 /* Vuelve a leer la orden de la mesa y redibuja el panel. Devuelve la orden (o null). */
@@ -536,14 +560,10 @@ Pages.pedido._enviarSinPerder = async function(ordenId) {
 };
 
 Pages.pedido._avisoNoImprimio = function(ordenId, detalle) {
-  const ord = Pages.pedido._orden;
-  const pend = ((ord && ord.items) || []).filter(i => !i.enviado_cocina && (i.cantidad || 0) > 0)
-                                         .reduce((s, i) => s + (i.cantidad || 0), 0);
   const ov = UI.modal({
     title: 'No se pudo imprimir la comanda', size: 'modal-sm', cierre: 'fuera',
-    body: `<p style="color:var(--text2);line-height:1.5"><b>No se pudo imprimir la comanda</b>
-           <span style="color:var(--text3)">(${UI.fmt.esc(detalle)})</span>.
-           ${pend ? `${pend} unidad${pend !== 1 ? 'es siguen' : ' sigue'} sin enviar. ` : ''}Si cobrás igual, quedan como enviadas pero no sale la comanda.</p>`,
+    body: `<p style="color:var(--text2);line-height:1.5">${Pages.pedido._txtNoImprimio(detalle)}
+           Si cobrás igual, quedan como enviadas pero no sale la comanda.</p>`,
     footer: `<button class="btn btn-ghost" data-ac="volver">Volver</button>
              <button class="btn btn-primary" data-ac="igual">Cobrar igual</button>`
   });
@@ -760,11 +780,14 @@ Pages.pedido._ofrecerEnviar = function(ordenId, pend, estado) {
   ov.querySelector('[data-pp="volver"]').onclick = () => UI.closeModal(ov);
   ov.querySelector('[data-pp="enviar"]').onclick = async e => {
     e.currentTarget.disabled = true;
-    const ok = await Pages.pedido.enviarCocina(ordenId);
+    const seguir = () => {
+      if (!Pages.pedido._puedeParcial(Pages.pedido._orden)) { UI.toast('La mesa cambió: ya no alcanza para un cobro parcial', 'warn'); return; }
+      Pages.pedido._abrirParcial(ordenId, estado);
+    };
+    const ok = await Pages.pedido.enviarCocina(ordenId, seguir);   // si la comanda no sale: aviso con «Reintentar»
     UI.closeModal(ov);
     if (!ok) return;
-    if (!Pages.pedido._puedeParcial(Pages.pedido._orden)) { UI.toast('La mesa cambió: ya no alcanza para un cobro parcial', 'warn'); return; }
-    Pages.pedido._abrirParcial(ordenId, estado);
+    seguir();
   };
 };
 
