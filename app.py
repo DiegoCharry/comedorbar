@@ -2762,19 +2762,35 @@ def _tope_desc_usuario(cfg):
     return None if t is None or t >= 100 else t
 
 def _msg_tope(t):
+    if t == 0:
+        return "Tu usuario no puede aplicar descuentos: pedile a caja o administración"
     return f"Tu usuario puede aplicar hasta {_desc_pct_txt(t)}% de descuento: pedile a caja o administración"
 
-def _controlar_tope(tope, desc, dpct, subtotal):
-    """_Rechazo 403 si el descuento pasa el tope del mozo. Sin descuento (o un % que da $0) no se controla."""
+_LOG_TOPE = "Descuento rechazado por el tope del mozo"
+
+def _controlar_tope(tope, desc, dpct, subtotal, nom="", sym="$", que=""):
+    """_Rechazo 403 si el descuento pasa el tope del mozo. Sin descuento (o un % que da $0) no se controla.
+    Al rechazar deja en g el detalle para el registro: el endpoint lo escribe después de la transacción
+    (que se deshace), con _log_tope_rechazado. El usuario va en su columna del registro."""
     if tope is None or not desc:
         return
+    sub = decimal.Decimal(str(round(float(subtotal or 0), 2)))
     if dpct is not None:
         excede = decimal.Decimal(str(dpct)) > tope
+        pedido = f"{_desc_pct_txt(dpct)}% ({_fmt_plata(desc, sym)})"
     else:
-        sub = decimal.Decimal(str(round(float(subtotal or 0), 2)))
         excede = decimal.Decimal(str(round(float(desc), 2))) * 100 > tope * sub
+        eq = (decimal.Decimal(str(round(float(desc), 2))) * 100 / sub).quantize(decimal.Decimal("0.01")) if sub else decimal.Decimal(0)
+        pedido = f"{_fmt_plata(desc, sym)} ({_desc_pct_txt(eq)}% del subtotal {_fmt_plata(subtotal, sym)})"
     if excede:
+        g._tope_rechazado = f"{nom}{que} — pidió {pedido}, tope {_desc_pct_txt(tope)}%"
         raise _Rechazo(_msg_tope(tope), 403, tope=float(tope))
+
+def _log_tope_rechazado():
+    det = getattr(g, "_tope_rechazado", None)
+    if det:
+        g._tope_rechazado = None
+        log_action(_LOG_TOPE, det)
 
 _MSG_MESA_CAMBIO_COBRO = "La mesa cambió mientras cobrabas: revisá el total"
 
@@ -2833,7 +2849,8 @@ def cobrar(oid):
         total = max(0, subtotal - desc)
         if total_visto is not None and abs(round(total, 2) - round(total_visto, 2)) > 0.005:
             raise _Rechazo(_MSG_MESA_CAMBIO_COBRO, 409, total=round(total, 2))
-        _controlar_tope(tope, desc, dpct, subtotal)
+        if tope is not None:
+            _controlar_tope(tope, desc, dpct, subtotal, _nom_log_en(db, o), sym)
         if dividido and not (0 < mp2 < round(total, 2)):
             raise _Rechazo(f"El monto del segundo método tiene que ser mayor que {_fmt_plata(0, sym)} y menor "
                            f"que el total ({_fmt_plata(total, sym)})", 400)
@@ -2862,7 +2879,9 @@ def cobrar(oid):
         if pend:
             _log_en(db, "Envió a cocina", f"{nom} — {pend} item{'s' if pend != 1 else ''}")
         return jsonify({"ok":True,"total":total})
-    return _en_tx(hacer)
+    r = _en_tx(hacer)
+    _log_tope_rechazado()
+    return r
 
 # ─── Cobro parcial ────────────────────────────────────────────────────────────
 # Se separan productos de una mesa ABIERTA a una orden nueva ya 'pagada' (parcial_de =
@@ -3089,7 +3108,8 @@ def cobrar_parcial(oid):
         total = round(max(0, subtotal - desc), 2)
         if abs(total - round(total_visto, 2)) > 0.005:
             raise _Rechazo(_MSG_MESA_CAMBIO, 409, total=total)
-        _controlar_tope(tope, desc, dpct, subtotal)
+        if tope is not None:
+            _controlar_tope(tope, desc, dpct, subtotal, _nom_log_en(db, o), sym, " (cobro parcial)")
         cur = db.execute(
             "INSERT INTO ordenes (mesa_id,mesero_id,estado,abierta_at,cerrada_at,subtotal,descuento,total,forma_pago,"
             "forma_pago2,monto_pago2,observaciones,referencia,parcial_de,cobrado_por,mesa_ref,descuento_pct) "
@@ -3116,7 +3136,9 @@ def cobrar_parcial(oid):
         if dpct is not None:
             res["descuento_pct"] = dpct
         return jsonify(res)
-    return _en_tx(hacer)
+    r = _en_tx(hacer)
+    _log_tope_rechazado()
+    return r
 
 _MSG_PARCIAL_SALDO_COBRADO = ("La mesa ya se cobró completa (el saldo está cobrado): este parcial ya no se puede anular. "
                               "Si hay que corregir el medio de pago, usá Editar pago")

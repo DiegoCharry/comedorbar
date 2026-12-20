@@ -495,8 +495,10 @@ Pages.pedido._topeDesc = function() {
   const t = Pages.pedido._pctCent(v);
   return t === null || t >= 10000 ? null : t;
 };
-Pages.pedido._msgTope = t => `Tu usuario puede aplicar hasta ${Pages.pedido._pctTxt(t)}% de descuento: pedile a caja o administración`;
-Pages.pedido._topeEtq = t => t === null ? '' : ` <span class="desc-tope">máx. ${Pages.pedido._pctTxt(t)}%</span>`;
+Pages.pedido._msgTope = t => t === 0 ? 'Tu usuario no puede aplicar descuentos: pedile a caja o administración'
+  : `Tu usuario puede aplicar hasta ${Pages.pedido._pctTxt(t)}% de descuento: pedile a caja o administración`;
+Pages.pedido._topeTxt = t => t === 0 ? 'sin descuentos' : `máx. ${Pages.pedido._pctTxt(t)}%`;
+Pages.pedido._topeEtq = t => t === null ? '' : ` <span class="desc-tope">${Pages.pedido._topeTxt(t)}</span>`;
 /* excede: el descuento pasa el tope (en %: el % pedido; en $: monto / subtotal), como el servidor.
    descC y subC en centavos, pct en centésimas. Sin descuento (o un % que da $0) no se controla. */
 Pages.pedido._excedeTope = (t, modo, ok, descC, pct, subC) =>
@@ -511,7 +513,7 @@ Pages.pedido._topeDelServidor = function(e, scope, pre) {
   if (lab && t !== null) {
     let b = lab.querySelector('.desc-tope');
     if (!b) { lab.insertAdjacentHTML('beforeend', Pages.pedido._topeEtq(t)); b = lab.querySelector('.desc-tope'); }
-    b.textContent = `máx. ${Pages.pedido._pctTxt(t)}%`;
+    b.textContent = Pages.pedido._topeTxt(t);
   }
   return true;
 };
@@ -738,6 +740,7 @@ Pages.pedido._descEq = function(el, c, sym) {
     el.classList.toggle('desc-eq-error', mal);
     if (c.excede) el.textContent = Pages.pedido._msgTope(c.tope);
     else if (c.modo === '%' && !c.ok) el.textContent = Pages.pedido._MSG_PCT;
+    else if (c.tope === 0) el.textContent = '';                 // tope 0: el rótulo ya dice «sin descuentos»
     else if (c.modo === '%' && c.pct) el.textContent = `${Pages.pedido._pctTxt(c.pct)}% = ${UI.money(Pages.pedido._pesos(c.desc), sym)} (máximo ${tt}%)`;
     else if (c.modo === '%' || !c.sub) el.textContent = `Máximo ${tt}%`;
     else el.textContent = `Máximo ${UI.money(Pages.pedido._pesos(maxC), sym)} (${tt}% del subtotal)`;
