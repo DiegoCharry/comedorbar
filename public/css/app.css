@@ -1014,6 +1014,7 @@ textarea.form-control { resize:vertical; min-height:72px; }
 .desc-eq { font-size:13px; color:var(--text2); margin-top:6px; min-height:0; }
 .desc-eq:empty { display:none; }
 .desc-eq-error { color:var(--red); }
+.desc-tope { text-transform:none; letter-spacing:0; font-weight:700; color:var(--amber); margin-left:2px; }
 .desc-pct-fila { font-size:11px; font-weight:500; color:var(--text3); }
 .pp-medios { margin-bottom:0; }
 .pp-modal .modal-footer { flex-direction:column; align-items:stretch; gap:10px; }

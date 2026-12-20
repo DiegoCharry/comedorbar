@@ -373,6 +373,27 @@ Pages.config = async function() {
       </div>
       </div>` : ''}
 
+      <!-- ── Descuentos: tope de los mozos (solo admin/owner) ── -->
+      ${['admin', 'owner'].includes(App.user()?.rol) ? `
+      <div class="card mb-16">
+        ${_secHdr('descuentos', 'Descuentos')}
+          <p style="font-size:13px;color:var(--text2);margin-bottom:12px;line-height:1.5">
+            Tope del descuento que puede aplicar un usuario con rol Mozo al cobrar (también en cobros parciales y
+            cuentas individuales). Un descuento en $ cuenta como su % del subtotal. Caja, administración y owner no
+            tienen tope. Con 100 no hay tope.
+          </p>
+          <div style="display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap">
+            <div class="form-group" style="margin:0"><label for="cfg-desc-max-mesero">Descuento máximo para mozos (%)</label>
+              <input class="form-control" id="cfg-desc-max-mesero" type="number" min="0" max="100" step="0.01" inputmode="decimal"
+                style="max-width:160px" value="${UI.fmt.esc(cfg.descuento_max_mesero || '100')}"
+                oninput="document.getElementById('cfg-desc-max-error').textContent=''"></div>
+            <button class="btn btn-primary" onclick="Pages.config._guardarDescMax()">Guardar</button>
+          </div>
+          <div class="desc-eq desc-eq-error" id="cfg-desc-max-error"></div>
+        </div>
+      </div>
+      </div>` : ''}
+
       <!-- ── Respaldos (solo admin/owner) ────────────────── -->
       ${['admin', 'owner'].includes(App.user()?.rol) ? `
       <div class="card mb-16">
@@ -1325,6 +1346,25 @@ Pages.config._guardarRedondeo = async function() {
   } catch (e) { UI.toast(e.message, 'error'); }
 };
 
+/* ── Descuento máximo para mozos (0 a 100, hasta 2 decimales; 100 = sin tope) ─────── */
+Pages.config._guardarDescMax = async function() {
+  const inp = document.getElementById('cfg-desc-max-mesero');
+  const err = document.getElementById('cfg-desc-max-error');
+  const v = String(inp.value || '').trim().replace(',', '.');
+  if (!/^\d{1,3}(\.\d{1,2})?$/.test(v) || parseFloat(v) > 100) {
+    err.textContent = 'Usá un número de 0 a 100, con hasta 2 decimales (100 = sin tope)';
+    inp.focus(); return;
+  }
+  try {
+    await API.put('/api/config', { descuento_max_mesero: v });      // el servidor solo acepta texto
+    const n = String(parseFloat(v));
+    Pages.config._cfg.descuento_max_mesero = n;
+    inp.value = n;
+    UI.toast(parseFloat(v) >= 100 ? 'Descuento de los mozos: sin tope' : `Descuento máximo para mozos: ${n.replace('.', ',')}%`);
+    Pages.config._guardado('descmax');
+  } catch (e) { err.textContent = e.message; }
+};
+
 /* ── Cambios sin guardar ────────────────────────────────────
    Los campos que se guardan con un botón Guardar (el resto se guarda solo al
    tocarlo: interruptores de sector, formas de pago, logos). Al dibujar la página se
@@ -1337,6 +1377,7 @@ Pages.config._GRUPOS = {
   cocina:  { nombre: 'Impresora de cocina',   ids: ['cfg-printer-ip', 'cfg-printer-nom', 'cfg-cliente-cocina'] },
   barra:   { nombre: 'Impresora de barra',    ids: ['cfg-printer-ip-barra', 'cfg-printer-nom-barra', 'cfg-cliente-barra'] },
   tabla:   { nombre: 'Tabla de caracteres de la impresora', ids: ['cfg-tabla-caracteres'] },
+  descmax: { nombre: 'Descuento máximo para mozos', ids: ['cfg-desc-max-mesero'] },
 };
 Pages.config._valorGrupo = function(g) {
   return Pages.config._GRUPOS[g].ids.map(id => {

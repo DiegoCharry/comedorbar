@@ -2734,6 +2734,48 @@ def _rotulo_descuento(orden):
     p = orden.get("descuento_pct")
     return "Descuento" if p is None else f"Descuento {_desc_pct_txt(p)}%"
 
+# ─── Tope de descuento para mozos (1.0.20) ─────────────────────────────────────
+# Config descuento_max_mesero «Descuento máximo para mozos (%)»: 0 a 100 con hasta 2
+# decimales; sin la clave = 100 (sin tope). Lo controla el servidor en Cobrar y Cobro
+# parcial (cuentas individuales incluidas) para el rol mesero: en % se compara el % pedido;
+# en $ el % equivalente (monto / subtotal; en el parcial, sobre lo elegido). caja, admin y
+# owner no tienen tope. Pasarse -> 403 con el tope, sin cobrar nada.
+_CFG_DESC_MAX = "descuento_max_mesero"
+_RE_TOPE = _re_red.compile(r"[0-9]{1,3}(\.[0-9]{1,2})?")
+
+def _tope_de_texto(v):
+    """'10', '12.5' o '12,5' -> Decimal de 0 a 100 (hasta 2 decimales); None si no es válido."""
+    if v is None or isinstance(v, (bool, list, dict)):
+        return None
+    s_ = str(v).strip().replace(",", ".")
+    if not _RE_TOPE.fullmatch(s_):
+        return None
+    t = decimal.Decimal(s_)
+    return t if t <= 100 else None
+
+def _tope_desc_usuario(cfg):
+    """Tope (Decimal) del usuario actual, o None si no tiene: caja/admin/owner, tope 100 o sin
+    configurar (un valor guardado inválido también cuenta como sin tope: el PUT no lo deja pasar)."""
+    if (g.user or {}).get("rol") != "mesero":
+        return None
+    t = _tope_de_texto(cfg.get(_CFG_DESC_MAX))
+    return None if t is None or t >= 100 else t
+
+def _msg_tope(t):
+    return f"Tu usuario puede aplicar hasta {_desc_pct_txt(t)}% de descuento: pedile a caja o administración"
+
+def _controlar_tope(tope, desc, dpct, subtotal):
+    """_Rechazo 403 si el descuento pasa el tope del mozo. Sin descuento (o un % que da $0) no se controla."""
+    if tope is None or not desc:
+        return
+    if dpct is not None:
+        excede = decimal.Decimal(str(dpct)) > tope
+    else:
+        sub = decimal.Decimal(str(round(float(subtotal or 0), 2)))
+        excede = decimal.Decimal(str(round(float(desc), 2))) * 100 > tope * sub
+    if excede:
+        raise _Rechazo(_msg_tope(tope), 403, tope=float(tope))
+
 _MSG_MESA_CAMBIO_COBRO = "La mesa cambió mientras cobrabas: revisá el total"
 
 @app.post("/api/ordenes/<int:oid>/cobrar")
@@ -2774,7 +2816,9 @@ def cobrar(oid):
         if total_visto is None:
             return jsonify({"error": "Total inválido (total_visto)"}), 400
     obs = d.get("observaciones", "")
-    sym = get_config_dict().get("moneda", "$")
+    cfg_ = get_config_dict()
+    sym = cfg_.get("moneda", "$")
+    tope = _tope_desc_usuario(cfg_)
     corte = _jornada_corte()
     def hacer(db):
         o = _orden_abierta_en(db, oid)
@@ -2789,6 +2833,7 @@ def cobrar(oid):
         total = max(0, subtotal - desc)
         if total_visto is not None and abs(round(total, 2) - round(total_visto, 2)) > 0.005:
             raise _Rechazo(_MSG_MESA_CAMBIO_COBRO, 409, total=round(total, 2))
+        _controlar_tope(tope, desc, dpct, subtotal)
         if dividido and not (0 < mp2 < round(total, 2)):
             raise _Rechazo(f"El monto del segundo método tiene que ser mayor que {_fmt_plata(0, sym)} y menor "
                            f"que el total ({_fmt_plata(total, sym)})", 400)
@@ -3020,7 +3065,9 @@ def cobrar_parcial(oid):
         return jsonify({"error": "Falta el total que se ve en pantalla (total_visto)"}), 400
     nombre = _ref_cliente(d.get("nombre", ""))
     obs = " ".join(_sin_control(d.get("observaciones", "") or "").split())[:_OBS_MAX]
-    sym, corte = get_config_dict().get("moneda", "$"), _jornada_corte()
+    cfg_ = get_config_dict()
+    sym, corte = cfg_.get("moneda", "$"), _jornada_corte()
+    tope = _tope_desc_usuario(cfg_)
     medio_txt = _MEDIO_NOMBRE.get(fp.lower(), fp)
     def hacer(db):
         o = _orden_abierta_en(db, oid)
@@ -3042,6 +3089,7 @@ def cobrar_parcial(oid):
         total = round(max(0, subtotal - desc), 2)
         if abs(total - round(total_visto, 2)) > 0.005:
             raise _Rechazo(_MSG_MESA_CAMBIO, 409, total=total)
+        _controlar_tope(tope, desc, dpct, subtotal)
         cur = db.execute(
             "INSERT INTO ordenes (mesa_id,mesero_id,estado,abierta_at,cerrada_at,subtotal,descuento,total,forma_pago,"
             "forma_pago2,monto_pago2,observaciones,referencia,parcial_de,cobrado_por,mesa_ref,descuento_pct) "
@@ -7290,7 +7338,8 @@ def _clave_sensible(nombre):
     ticket_pie, moneda, mostrar_nombre, medios_pago, cocina_activa, barra_activa,
     printer_ip(_barra), printer_nombre(_barra), impresora_tabla, jornada_corte."""
     return bool(_RE_CLAVE_SENSIBLE.search(str(nombre)))
-_CONFIG_PANTALLAS  = ("nombre_local", "mostrar_nombre", "logo", "moneda", "medios_pago", "mostrar_orden")
+_CONFIG_PANTALLAS  = ("nombre_local", "mostrar_nombre", "logo", "moneda", "medios_pago", "mostrar_orden",
+                      "descuento_max_mesero")     # el tope del mozo, para mostrarlo en Cobrar (1.0.20)
 
 @app.get("/api/config")
 @auth_required
@@ -7329,7 +7378,8 @@ _CFG_SI_NO = ("mostrar_nombre", "mostrar_orden", "mostrar_alias_pre_ticket", "co
               "comanda_cliente_cocina", "comanda_cliente_barra", "individuales_activas")
 _CFG_PROPIAS = ("alias_transferencia", "titular_transferencia", "medios_pago", "impresora_tabla",
                 "redondeo_precios", "jornada_corte",          # validadas más abajo, como antes
-                "individuales_cantidad")                     # 1.._IND_MAX, ver set_config
+                "individuales_cantidad",                     # 1.._IND_MAX, ver set_config
+                "descuento_max_mesero")                      # 0..100 con hasta 2 decimales, ver set_config
 _CONFIG_PUT = frozenset(_CFG_TEXTO) | frozenset(_CFG_IP) | frozenset(_CFG_SI_NO) | frozenset(_CFG_PROPIAS)
 _RE_CFG_IP = _re_red.compile(r"[A-Za-z0-9.\-]{1,64}")
 _CFG_NO_PUT = {"logo": "el logo se cambia subiendo la imagen",
@@ -7417,6 +7467,17 @@ def set_config():
         r = _ind_rechazo(_ind_abiertas_en(get_db()), *_ind_pedido(_ind_config(), d))
         if r:
             return jsonify({"error": r.msg, **r.extra}), r.status
+    tope_log = None
+    if _CFG_DESC_MAX in d:
+        t = _tope_de_texto(d[_CFG_DESC_MAX])
+        if t is None:
+            return jsonify({"error": "El descuento máximo para mozos tiene que ser un número de 0 a 100, con hasta "
+                                     "2 decimales. No se guardó ningún cambio.", "clave": _CFG_DESC_MAX}), 400
+        antes_t = _tope_de_texto(get_config_dict().get(_CFG_DESC_MAX))
+        antes_t = decimal.Decimal(100) if antes_t is None else antes_t
+        d[_CFG_DESC_MAX] = _desc_pct_txt(t).replace(",", ".")
+        if t != antes_t:
+            tope_log = f"{_desc_pct_txt(antes_t)}% → {_desc_pct_txt(t)}%"
     redondeo_log = None
     for k, sector in (("comanda_cliente_cocina", "cocina"), ("comanda_cliente_barra", "barra")):
         if k in d:
@@ -7557,6 +7618,8 @@ def set_config():
         log_action("Cambió el redondeo de precios", redondeo_log)
     if corte_log:
         log_action("Cambió la hora de corte", f"{corte_log} (vale para todas las jornadas, también las anteriores)")
+    if tope_log:
+        log_action("Cambió el descuento máximo para mozos", tope_log)
     return jsonify({"ok":True})
 
 @app.get("/api/local-ip")

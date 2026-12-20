@@ -485,6 +485,36 @@ Pages.pedido._descCalc = function(subC, modo, raw) {
   return { desc, pct: null, ok: v >= 0 && desc <= subC, body: v };
 };
 Pages.pedido._MSG_PCT = 'El porcentaje de descuento tiene que estar entre 0 y 100, con hasta 2 decimales';
+/* Tope de descuento del mozo (1.0.20): centésimas de % (1000 = 10%), o null si no tiene tope
+   (caja/admin/owner, tope 100 o sin configurar). Lo controla el servidor; acá se muestra y se
+   avisa antes de enviar. Sin tope, el modal es el de siempre. */
+Pages.pedido._topeDesc = function() {
+  if ((App.user() || {}).rol !== 'mesero') return null;
+  const v = App.config().descuento_max_mesero;
+  if (v === undefined || v === null || String(v).trim() === '') return null;
+  const t = Pages.pedido._pctCent(v);
+  return t === null || t >= 10000 ? null : t;
+};
+Pages.pedido._msgTope = t => `Tu usuario puede aplicar hasta ${Pages.pedido._pctTxt(t)}% de descuento: pedile a caja o administración`;
+Pages.pedido._topeEtq = t => t === null ? '' : ` <span class="desc-tope">máx. ${Pages.pedido._pctTxt(t)}%</span>`;
+/* excede: el descuento pasa el tope (en %: el % pedido; en $: monto / subtotal), como el servidor.
+   descC y subC en centavos, pct en centésimas. Sin descuento (o un % que da $0) no se controla. */
+Pages.pedido._excedeTope = (t, modo, ok, descC, pct, subC) =>
+  t !== null && ok && descC > 0 && (modo === '%' ? pct > t : descC * 10000 > t * subC);
+/* 403 del servidor por el tope (la pantalla tenía un tope viejo): se guarda el tope que mandó el
+   servidor, se marca en el rótulo y quien llama redibuja el equivalente. */
+Pages.pedido._topeDelServidor = function(e, scope, pre) {
+  if (!(e && e.status === 403 && e.data && e.data.tope !== undefined)) return false;
+  App.config().descuento_max_mesero = String(e.data.tope);
+  const t = Pages.pedido._topeDesc();
+  const lab = scope.querySelector(`#${pre}-desc-modo`)?.closest('.form-group')?.querySelector('label');
+  if (lab && t !== null) {
+    let b = lab.querySelector('.desc-tope');
+    if (!b) { lab.insertAdjacentHTML('beforeend', Pages.pedido._topeEtq(t)); b = lab.querySelector('.desc-tope'); }
+    b.textContent = `máx. ${Pages.pedido._pctTxt(t)}%`;
+  }
+  return true;
+};
 /* Selector «$ | %»: al cambiar de modo se vacía el campo (1000 en $ no es 1000%). */
 Pages.pedido._descModo = function(cont, input, alCambiar) {
   cont.querySelectorAll('.desc-seg').forEach(b => b.onclick = () => {
@@ -593,7 +623,7 @@ Pages.pedido._abrirCobro = function(ordenId) {
           <input class="form-control" id="cobro-recibido" type="number" step="0.01" placeholder="${ord.total}" oninput="calcVuelto()">
         </div>
         <div id="cobro-vuelto" style="font-size:15px;color:var(--green);font-weight:600;display:none;margin:-4px 0 16px">Vuelto: <span id="vuelto-val"></span></div>
-        <div class="form-group"><label>Descuento (opcional)</label>
+        <div class="form-group"><label>Descuento (opcional)${Pages.pedido._topeEtq(Pages.pedido._topeDesc())}</label>
           <div class="desc-fila">${Pages.pedido._segHtml('cobro')}
             <input class="form-control" id="cobro-desc" type="number" step="0.01" min="0" placeholder="0.00" oninput="calcDesc()"></div>
           <div class="desc-eq" id="cobro-desc-eq"></div>
@@ -623,6 +653,7 @@ Pages.pedido._abrirCobro = function(ordenId) {
              <button class="btn btn-success btn-lg" onclick="Pages.pedido._confirmarCobro(${ordenId})">${UI.icons.check} Confirmar Cobro</button>`
   });
   Pages.pedido._descModo(document.getElementById('cobro-desc-modo'), document.getElementById('cobro-desc'), () => calcDesc());
+  if (Pages.pedido._topeDesc() !== null) calcDesc();          // mozo con tope: el máximo se ve desde que abre
   setTimeout(() => document.getElementById('cobro-recibido')?.focus(), 100);
 };
 
@@ -637,7 +668,9 @@ Pages.pedido._cobroCentavos = function() {
   const sub  = Pages.pedido._cent(ord.subtotal != null ? ord.subtotal : ord.total);
   const modo = Pages.pedido._modoDe(document.getElementById('cobro-desc-modo'));
   const d    = Pages.pedido._descCalc(sub, modo, document.getElementById('cobro-desc')?.value);
-  return { sub, desc: d.desc, pct: d.pct, ok: d.ok, body: d.body, modo, total: Math.max(0, sub - d.desc) };
+  const tope = Pages.pedido._topeDesc();
+  return { sub, desc: d.desc, pct: d.pct, ok: d.ok, body: d.body, modo, total: Math.max(0, sub - d.desc),
+           tope, excede: Pages.pedido._excedeTope(tope, modo, d.ok, d.desc, d.pct, sub) };
 };
 
 window.calcMetodo1 = function() {
@@ -698,6 +731,18 @@ window.calcDesc = function() {
 /* Equivalente en vivo del %: «10% = $1.250,00» (o el aviso si el % no es válido). */
 Pages.pedido._descEq = function(el, c, sym) {
   if (!el) return;
+  if (c.tope != null) {
+    // Mozo con tope: el equivalente muestra el máximo, y en rojo si se pasa
+    const tt = Pages.pedido._pctTxt(c.tope), maxC = Math.floor((c.sub || 0) * c.tope / 10000);
+    const mal = c.excede || (c.modo === '%' && !c.ok);
+    el.classList.toggle('desc-eq-error', mal);
+    if (c.excede) el.textContent = Pages.pedido._msgTope(c.tope);
+    else if (c.modo === '%' && !c.ok) el.textContent = Pages.pedido._MSG_PCT;
+    else if (c.modo === '%' && c.pct) el.textContent = `${Pages.pedido._pctTxt(c.pct)}% = ${UI.money(Pages.pedido._pesos(c.desc), sym)} (máximo ${tt}%)`;
+    else if (c.modo === '%' || !c.sub) el.textContent = `Máximo ${tt}%`;
+    else el.textContent = `Máximo ${UI.money(Pages.pedido._pesos(maxC), sym)} (${tt}% del subtotal)`;
+    return;
+  }
   el.classList.toggle('desc-eq-error', c.modo === '%' && !c.ok);
   if (c.modo !== '%') el.textContent = '';
   else if (!c.ok) el.textContent = Pages.pedido._MSG_PCT;
@@ -711,6 +756,7 @@ Pages.pedido._confirmarCobro = async function(ordenId) {
   const obs       = document.getElementById('cobro-obs').value;
   const split     = document.getElementById('cobro-split')?.checked;
   const subtotal  = Pages.pedido._orden?.subtotal || 0;
+  if (cc.excede) { UI.toast(Pages.pedido._msgTope(cc.tope), 'error'); return; }
   if (cc.modo === '%' && !cc.ok) { UI.toast(Pages.pedido._MSG_PCT, 'error'); return; }
   if (cc.modo === '$' && (descuento < 0 || descuento > subtotal)) {
     UI.toast(`El descuento tiene que estar entre ${UI.money(0, App.config().moneda || '$')} y el subtotal (${UI.money(subtotal, App.config().moneda || '$')})`, 'error');
@@ -744,6 +790,7 @@ Pages.pedido._confirmarCobro = async function(ordenId) {
       if (!ord) App.navigate('mesas');
       return;
     }
+    if (Pages.pedido._topeDelServidor(e, document, 'cobro')) { calcDesc(); UI.toast(e.message, 'error', 4500); return; }
     UI.toast(e.message,'error');
   }
 };
@@ -808,7 +855,7 @@ Pages.pedido._abrirParcial = function(ordenId, estado) {
           <div class="pago-tabs pp-medios">${medios.map(m => `<div class="pago-tab${m === st.medio ? ' active' : ''}" data-pago="${m}">${UI.medioNombre(m)}</div>`).join('')}</div>
         </div>
         <div class="form-row">
-          <div class="form-group"><label>Descuento (opcional)</label>
+          <div class="form-group"><label>Descuento (opcional)${Pages.pedido._topeEtq(Pages.pedido._topeDesc())}</label>
             <div class="desc-fila">${Pages.pedido._segHtml('pp', st.modo)}
               <input class="form-control" id="pp-desc" type="number" step="0.01" min="0" placeholder="${st.modo === '%' ? '0' : '0.00'}" value="${UI.fmt.esc(st.descuento)}"></div>
             <div class="desc-eq" id="pp-desc-eq"></div></div>
@@ -892,15 +939,18 @@ Pages.pedido._ppCalculo = function(ov) {
   sub = Math.round(sub * 100) / 100;
   const raw = ov.querySelector('#pp-desc').value;
   const modo = Pages.pedido._modoDe(ov.querySelector('#pp-desc-modo'));
+  const tope = Pages.pedido._topeDesc(), subC = Pages.pedido._cent(sub);   // el tope, sobre lo elegido
   if (modo === '%') {
     // % sobre lo elegido, en centavos enteros (como el servidor)
-    const subC = Pages.pedido._cent(sub), d = Pages.pedido._descCalc(subC, '%', raw);
+    const d = Pages.pedido._descCalc(subC, '%', raw);
     return { items, sub, uds, todo: uds > 0 && uds >= total_uds, modo, ok: d.ok, pct: d.pct, body: d.body,
-             desc: Pages.pedido._pesos(d.desc), total: Pages.pedido._pesos(Math.max(0, subC - d.desc)) };
+             desc: Pages.pedido._pesos(d.desc), total: Pages.pedido._pesos(Math.max(0, subC - d.desc)),
+             tope, excede: Pages.pedido._excedeTope(tope, '%', d.ok, d.desc, d.pct, subC) };
   }
-  const desc = raw === '' ? 0 : parseFloat(raw);
-  return { items, sub, uds, todo: uds > 0 && uds >= total_uds, modo, ok: desc >= 0 && desc <= sub, pct: null, body: desc || 0,
-           desc, total: Math.round(Math.max(0, sub - (desc || 0)) * 100) / 100 };
+  const desc = raw === '' ? 0 : parseFloat(raw), ok = desc >= 0 && desc <= sub;
+  return { items, sub, uds, todo: uds > 0 && uds >= total_uds, modo, ok, pct: null, body: desc || 0,
+           desc, total: Math.round(Math.max(0, sub - (desc || 0)) * 100) / 100,
+           tope, excede: Pages.pedido._excedeTope(tope, '$', ok, Pages.pedido._cent(desc), null, subC) };
 };
 
 Pages.pedido._ppTotales = function(ov) {
@@ -910,7 +960,9 @@ Pages.pedido._ppTotales = function(ov) {
   const descL = ov.querySelector('#pp-desc-l');
   descL.style.display = c.desc > 0 ? '' : 'none';
   descL.firstElementChild.textContent = c.pct ? `Descuento ${Pages.pedido._pctTxt(c.pct)}%` : 'Descuento';
-  Pages.pedido._descEq(ov.querySelector('#pp-desc-eq'), { modo: c.modo, ok: c.ok, pct: c.pct, desc: Pages.pedido._cent(c.desc) }, sym);
+  Pages.pedido._descEq(ov.querySelector('#pp-desc-eq'), c.tope === null
+    ? { modo: c.modo, ok: c.ok, pct: c.pct, desc: Pages.pedido._cent(c.desc) }
+    : { modo: c.modo, ok: c.ok, pct: c.pct, desc: Pages.pedido._cent(c.desc), sub: Pages.pedido._cent(c.sub), tope: c.tope, excede: c.excede }, sym);
   ov.querySelector('#pp-desc-v').textContent = '- ' + UI.money(c.desc || 0, sym);
   ov.querySelector('#pp-total').textContent = UI.money(c.total, sym);
   // D1: con todo elegido no hay parcial: se ofrece «Cobrar mesa completa» (cobro normal)
@@ -934,6 +986,7 @@ Pages.pedido._ppConfirmar = async function(ov) {
   const st = Pages.pedido._ppEstado(ov);
   const c = Pages.pedido._ppCalculo(ov);
   if (!c.uds) return;
+  if (c.excede) { UI.toast(Pages.pedido._msgTope(c.tope), 'error'); return; }
   if (c.modo === '%' && !c.ok) { UI.toast(Pages.pedido._MSG_PCT, 'error'); return; }
   if (c.modo === '$' && (!(c.desc >= 0) || c.desc > c.sub)) {
     UI.toast(`El descuento tiene que estar entre ${UI.money(0, sym)} y el subtotal elegido (${UI.money(c.sub, sym)})`, 'error'); return;
@@ -969,6 +1022,7 @@ Pages.pedido._ppConfirmar = async function(ov) {
       await Pages.pedido._ppRefrescar(ov, 'La mesa cambió mientras elegías: revisá lo elegido');
       return;
     }
+    if (Pages.pedido._topeDelServidor(e, ov, 'pp')) { Pages.pedido._ppTotales(ov); UI.toast(e.message, 'error', 4500); return; }
     if (e.status === 409 || e.status === 404) {
       // La mesa ya no está abierta (la cobró o la canceló otro usuario)
       UI.closeModal(ov);
@@ -1015,6 +1069,7 @@ Pages.pedido._cobrarCompletoDesde = async function(ov) {
     setTimeout(() => App.navigate('mesas'), 500);
   } catch (e) {
     btn.disabled = false;
+    if (Pages.pedido._topeDelServidor(e, ov, 'pp')) { Pages.pedido._ppTotales(ov); UI.toast(e.message, 'error', 4500); return; }
     if (e.status === 409) {
       UI.closeModal(ov); UI.toast(e.message, 'error', 4500);
       const ord = await Pages.pedido._recargar().catch(() => null);
