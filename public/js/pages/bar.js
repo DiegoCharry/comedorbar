@@ -186,7 +186,7 @@ Pages.bar._imprimir = async function(pid) {
       delete btn.dataset.printing;
     }, 1200);
   } catch(e) {
-    UI.toast(e.message, 'error');
+    UI.toast(UI.errImpresion(e, 'la ficha'), 'error', 6000);
     btn.classList.remove('printing');
     delete btn.dataset.printing;
   }

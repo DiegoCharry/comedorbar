@@ -466,7 +466,7 @@ Pages.delivery.imprimirComanda = async function(pid) {
   try {
     const res = await API.post(`/api/delivery/${pid}/imprimir-comanda`);
     UI.toast(res.skipped ? 'Sin ítems para imprimir' : 'Comanda enviada', res.skipped ? 'warn' : 'ok', 1800);
-  } catch(e) { UI.toast(e.message,'error'); }
+  } catch(e) { UI.toast(UI.errImpresion(e, 'la comanda'), 'error', 6000); }
 };
 
 /* ── Entregar ────────────────────────────────────────────── */
@@ -477,7 +477,7 @@ Pages.delivery.entregar = function(pid, nombre) {
       await API.post(`/api/delivery/${pid}/entregar`);
       UI.toast(`Pedido #${pid} entregado ✓`, 'ok', 2500);
       Pages.delivery();
-    } catch(e) { UI.toast(e.message,'error'); }
+    } catch(e) { UI.toast(UI.errImpresion(e, 'el ticket'), 'error', 6000); }
   });
 };
 

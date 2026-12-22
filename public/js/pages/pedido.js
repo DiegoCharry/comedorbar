@@ -442,14 +442,14 @@ Pages.pedido.imprimirComanda = async function(ordenId, todos = false) {
   try {
     const res = await API.post(`/api/ordenes/${ordenId}/imprimir-comanda`, { todos });
     if (!res.skipped) UI.toast('Comanda enviada a cocina', 'ok', 1500);
-  } catch(e) { UI.toast(e.message, 'error'); }
+  } catch(e) { UI.toast(UI.errImpresion(e, 'la comanda'), 'error', 6000); }
 };
 
 Pages.pedido.imprimirPreTicket = async function(ordenId) {
   try {
     await API.post(`/api/ordenes/${ordenId}/imprimir-ticket`);
     UI.toast('Pre-Ticket enviado', 'ok', 1500);
-  } catch(e) { UI.toast(e.message, 'error'); }
+  } catch(e) { UI.toast(UI.errImpresion(e, 'el pre-ticket'), 'error', 6000); }
 };
 
 /* ── Cobrar ────────────────────────────────────────────── */

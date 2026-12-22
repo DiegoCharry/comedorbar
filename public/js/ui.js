@@ -133,6 +133,13 @@ const UI = {
     ov.querySelector('#_confirm_btn').onclick = () => { this.closeModal(ov); action(); };
   },
 
+  /* ── Falla de impresora (1.0.21) ────────────────── */
+  /* Un 500 de una ruta que imprime trae el motivo legible (sin códigos de Windows): se muestra
+     «No se pudo imprimir <que> (motivo)». Cualquier otro error (caja cerrada, permiso…) va tal cual. */
+  errImpresion(e, que) {
+    return e && e.status === 500 ? `No se pudo imprimir ${que} (${e.message})` : (e && e.message) || String(e);
+  },
+
   /* ── Formas de pago activas (Configuración) ─────── */
   MEDIOS: ['efectivo', 'tarjeta', 'transferencia'],     // 'qr' ya no es medio de pago (cobros viejos: etiqueta QR)
   medioNombre(m) {

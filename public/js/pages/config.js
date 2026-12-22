@@ -646,7 +646,7 @@ Pages.config._guardarTabla = async function() {
 Pages.config._testImpresora = async function(sector) {
   const url = sector === 'cocina' ? '/api/bar/test-impresora' : '/api/bar/test-impresora-barra';
   try { await API.post(url); UI.toast(`Prueba enviada a ${sector}`); }
-  catch(e) { UI.toast(e.message, 'error'); }
+  catch(e) { UI.toast(UI.errImpresion(e, 'la prueba'), 'error', 6000); }
 };
 
 Pages.config._verImpresoras = async function() {

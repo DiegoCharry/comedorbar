@@ -5120,14 +5120,14 @@ def delivery_imprimir_comanda(pid):
     errors = []; printed = 0
     if cfg.get("cocina_activa","1")=="1" and cocina_items:
         try: _enviar_impresora(build(cocina_items,"COCINA"), cfg); printed += 1
-        except Exception as ex: errors.append(f"Cocina: {ex}")
+        except Exception as ex: errors.append(f"Cocina: {_fallo_impresora(ex, cfg, 'Comanda delivery cocina')}")
     if cfg.get("barra_activa","1")=="1" and barra_items:
         try:
             bc = dict(cfg)
             if cfg.get("printer_ip_barra","").strip():     bc["printer_ip"]     = cfg["printer_ip_barra"]
             if cfg.get("printer_nombre_barra","").strip(): bc["printer_nombre"] = cfg["printer_nombre_barra"]
             _enviar_impresora(build(barra_items,"BARRA"), bc); printed += 1
-        except Exception as ex: errors.append(f"Barra: {ex}")
+        except Exception as ex: errors.append(f"Barra: {_fallo_impresora(ex, bc, 'Comanda delivery barra')}")
     if errors:    return jsonify({"error": "; ".join(errors)}), 500
     if printed==0: return jsonify({"ok":True,"skipped":True})
     return jsonify({"ok":True})
@@ -5182,7 +5182,7 @@ def delivery_imprimir_ticket(pid):
         _enviar_impresora(e.build(), cfg)
         return jsonify({"ok":True})
     except Exception as ex:
-        return jsonify({"error":str(ex)}), 500
+        return jsonify({"error":_fallo_impresora(ex, cfg, "Ticket delivery")}), 500
 
 @app.post("/api/delivery/<int:pid>/entregar")
 @auth_required
@@ -8043,6 +8043,59 @@ def _enviar_impresora(datos: bytes, cfg: dict):
             win32print.ClosePrinter(h)
 
 
+# Motivo legible de una falla de impresora (1.0.21). Antes la pantalla mostraba str(ex) tal
+# cual: «(1801, 'OpenPrinter', 'El nombre de la impresora no es válido.')», «timed out»,
+# «[Errno 11001] getaddrinfo failed». Ahora el motivo sin código técnico, con qué revisar;
+# el texto crudo queda en el Registro («Error de impresora») para soporte. Una excepción
+# que no se reconoce sale como antes (str(ex)).
+_WINERR_IMPRESORA = {
+    1801: "Windows no encuentra la impresora «{nombre}»: revisá el nombre en Configuración › Impresoras",
+    5:    "Windows no dio permiso para usar la impresora «{nombre}»",
+    1722: "el servicio de impresión de Windows no responde: reiniciá la PC o la cola de impresión",
+    1726: "el servicio de impresión de Windows no responde: reiniciá la PC o la cola de impresión",
+    1797: "falta el controlador de la impresora «{nombre}» en Windows",
+}
+_SOCK_ERR_INALCANZABLE = {10051, 10065, 113, 101}    # red / equipo inalcanzable (Windows y Linux)
+
+def _motivo_impresora(ex, cfg=None):
+    """Texto para la pantalla a partir de la excepción de _enviar_impresora (sin códigos)."""
+    cfg    = cfg or {}
+    ip     = str(cfg.get("printer_ip") or "").strip()
+    nombre = str(cfg.get("printer_nombre") or "").strip() or "POS"
+    if isinstance(ex, ImportError):
+        return "falta el componente de impresión de Windows: ejecutá INSTALAR.bat"
+    if type(ex).__module__ == "pywintypes" or (
+            len(getattr(ex, "args", ())) == 3 and isinstance(ex.args[0], int) and isinstance(ex.args[1], str)
+            and isinstance(ex.args[2], str) and not isinstance(ex, OSError)):
+        cod = ex.args[0] if ex.args else None
+        if cod in _WINERR_IMPRESORA:
+            return _WINERR_IMPRESORA[cod].format(nombre=nombre)
+        txt = str(ex.args[2] if len(ex.args) >= 3 else "").strip().rstrip(".")
+        return (f"Windows no pudo usar la impresora «{nombre}»" + (f": {txt[:1].lower() + txt[1:]}" if txt else ""))
+    if ip:
+        if isinstance(ex, (socket.timeout, TimeoutError)):
+            return f"la impresora de red ({ip}) no responde: revisá que esté prendida y conectada"
+        if isinstance(ex, ConnectionRefusedError):
+            return f"la impresora de red ({ip}) rechazó la conexión: revisá la IP en Configuración › Impresoras"
+        if isinstance(ex, socket.gaierror):
+            return f"no se encuentra «{ip}» en la red: revisá la IP en Configuración › Impresoras"
+        if isinstance(ex, OSError) and (getattr(ex, "winerror", None) in _SOCK_ERR_INALCANZABLE
+                                        or getattr(ex, "errno", None) in _SOCK_ERR_INALCANZABLE):
+            return f"no se llega a la impresora de red ({ip}): revisá el cable o el wifi"
+        if isinstance(ex, (ConnectionResetError, BrokenPipeError, ConnectionAbortedError)):
+            return f"se cortó la conexión con la impresora de red ({ip})"
+    return str(ex)
+
+def _fallo_impresora(ex, cfg=None, que="Impresión"):
+    """Motivo legible para la respuesta + línea «Error de impresora» en el Registro con el
+    texto crudo (que: «Comanda cocina», «Ficha de barra»…)."""
+    try:
+        log_action("Error de impresora", f"{que}: {type(ex).__name__}: {ex}")
+    except Exception:
+        pass
+    return _motivo_impresora(ex, cfg)
+
+
 # ─── BAR ──────────────────────────────────────────────────────────────────────
 # La pantalla Barra (fichas de mostrador) es de caja, admin y owner: el mozo no la
 # usa. Lo que el mozo carga en una mesa sale a la impresora de barra por
@@ -8122,7 +8175,7 @@ def bar_imprimir():
         log_action("Imprimió BAR", f"{v['nombre_snapshot']} — {_MEDIO_NOMBRE.get(medio, medio)}")
         return jsonify({"ok": True})
     except Exception as ex:
-        return jsonify({"error": str(ex)}), 500
+        return jsonify({"error": _fallo_impresora(ex, cfg, "Ficha de barra")}), 500
 
 
 @app.post("/api/bar/test-impresora")
@@ -8140,7 +8193,7 @@ def bar_test():
         _enviar_impresora(e.build(), cfg)
         return jsonify({"ok": True})
     except Exception as ex:
-        return jsonify({"error": str(ex)}), 500
+        return jsonify({"error": _fallo_impresora(ex, cfg, "Prueba impresora cocina")}), 500
 
 
 @app.post("/api/bar/test-impresora-barra")
@@ -8163,7 +8216,7 @@ def bar_test_barra():
         _enviar_impresora(e.build(), barra_cfg)
         return jsonify({"ok": True})
     except Exception as ex:
-        return jsonify({"error": str(ex)}), 500
+        return jsonify({"error": _fallo_impresora(ex, barra_cfg, "Prueba impresora barra")}), 500
 
 
 @app.get("/api/bar/impresoras")
@@ -8175,7 +8228,7 @@ def bar_list_printers():
         printers = [p[2] for p in win32print.EnumPrinters(win32print.PRINTER_ENUM_LOCAL | win32print.PRINTER_ENUM_CONNECTIONS)]
         return jsonify({"impresoras": printers})
     except Exception as ex:
-        return jsonify({"impresoras": [], "error": str(ex)})
+        return jsonify({"impresoras": [], "error": _motivo_impresora(ex)})
 
 @app.get("/api/bar/ventas")
 @auth_required
@@ -8781,7 +8834,7 @@ def imprimir_comanda_escpos(oid):
             _enviar_impresora(build_comanda(cocina_items, "COCINA"), cfg)
             printed += 1
         except Exception as ex:
-            errors.append(f"Cocina: {ex}")
+            errors.append(f"Cocina: {_fallo_impresora(ex, cfg, f'Comanda cocina #{oid}')}")
             fallidos.update(it["id"] for it in cocina_items)
 
     if barra_activa and barra_items:
@@ -8794,7 +8847,7 @@ def imprimir_comanda_escpos(oid):
             _enviar_impresora(build_comanda(barra_items, "BARRA"), barra_cfg)
             printed += 1
         except Exception as ex:
-            errors.append(f"Barra: {ex}")
+            errors.append(f"Barra: {_fallo_impresora(ex, barra_cfg, f'Comanda barra #{oid}')}")
             fallidos.update(it["id"] for it in barra_items)
 
     if errors:
@@ -8957,7 +9010,7 @@ def imprimir_ticket_escpos(oid):
     try:
         _enviar_impresora(e.build(), cfg)
     except Exception as ex:
-        return jsonify({"error": str(ex)}), 500
+        return jsonify({"error": _fallo_impresora(ex, cfg, f"Ticket #{oid}")}), 500
     # Pre-ticket impreso: la mesa lo muestra en Mesas (hora; reimprimir la actualiza).
     # Solo si la impresion salio bien y la mesa sigue abierta.
     if es_preticket:
