@@ -7930,8 +7930,9 @@ def _barcode_str(nombre: str, dt) -> str:
     return f"{clean}|{ts}"                         # total ≤ 23 chars
 
 
-def _build_vale(logo_path, nombre, desc, precio_str, hora_str):
-    """Genera un bitmap 576px con logo izquierda / detalle derecha."""
+def _build_vale(logo_path, nombre, desc, precio_str, hora_str, pago_str=None):
+    """Genera un bitmap 576px con logo izquierda / detalle derecha.
+    pago_str (1.0.21): «Pago: Efectivo», debajo del precio. Sin él, el vale de siempre."""
     from PIL import Image, ImageDraw, ImageFont
     import os
 
@@ -7959,6 +7960,7 @@ def _build_vale(logo_path, nombre, desc, precio_str, hora_str):
     f_precio = try_font(["arialbd.ttf", "LiberationSans-Bold.ttf", "DejaVuSans-Bold.ttf"], 36)
     f_hora   = try_font(["arial.ttf",   "LiberationSans-Regular.ttf", "DejaVuSans.ttf"],   19)
     f_desc   = try_font(["arial.ttf",   "LiberationSans-Regular.ttf", "DejaVuSans.ttf"],   18)
+    f_pago   = try_font(["arialbd.ttf", "LiberationSans-Bold.ttf", "DejaVuSans-Bold.ttf"], 24) if pago_str else None
 
     # Logo
     logo = Image.open(logo_path).convert('L')
@@ -8003,6 +8005,8 @@ def _build_vale(logo_path, nombre, desc, precio_str, hora_str):
     if desc:
         rows.append((desc, f_desc, 4))
     rows.append((precio_str, f_precio, 4))
+    if pago_str:
+        rows.append((pago_str, f_pago, 4))
     rows.append((hora_str,   f_hora,   0))
 
     text_block_h = sum(th(t, f) + sp for t, f, sp in rows)
@@ -8135,6 +8139,10 @@ def bar_imprimir():
     hora_str   = datetime.now().strftime('%d/%m/%Y %H:%M')
     nombre     = _nfc(v['nombre_snapshot'])    # "Rubia – Pinta" con formatos; NFC: el vale se dibuja como imagen
     desc       = _nfc(prod.get('descripcion') or '')
+    # 1.0.21: la ficha lleva su forma de pago (una sola: las fichas no tienen pago dividido). Nunca vacía:
+    # sin medio_pago en el pedido se registra efectivo (arriba) y eso es lo que se imprime. Si después se
+    # corrige el medio de la ficha (Caja), no se reimprime.
+    pago_str   = f"Pago: {_MEDIO_NOMBRE.get(medio, medio.capitalize())}"
 
     e = ESCPOS().init(cfg)
 
@@ -8147,7 +8155,7 @@ def bar_imprimir():
 
     if logo_abs:
         try:
-            bitmap = _build_vale(logo_abs, nombre, desc, precio_str, hora_str)
+            bitmap = _build_vale(logo_abs, nombre, desc, precio_str, hora_str, pago_str)
             e.image_pil(bitmap)
         except Exception:
             # Fallback texto si Pillow falla
@@ -8159,6 +8167,7 @@ def bar_imprimir():
             e.text(desc + '\n')
         linea = precio_str + hora_str.rjust(32 - len(precio_str))
         e.bold(True).text(linea + '\n').bold(False)
+        e.bold(True).text(pago_str + '\n').bold(False)
 
     # Código de barras CODE128 — 4 mm alto × ancho completo del papel
     bc = _barcode_str(nombre, datetime.now())
