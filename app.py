@@ -8856,14 +8856,9 @@ def imprimir_comanda_escpos(oid):
         # como enviado solo eso. Una pantalla vieja no lo lee y sigue como antes.
         return jsonify({"error": "; ".join(errors),
                         "ids_ok": [it["id"] for it in items if it["id"] not in fallidos]}), 500
-    # 1.0.21: con {"sectores": true} (la pantalla nueva) se agrega qué comandas salieron y qué sectores
-    # tenían productos pero la impresión apagada, para decir «Enviado a barra (cocina sin impresión)».
-    # Sin pedirlo, la respuesta es la de siempre.
-    extra = {}
-    if (request.get_json(silent=True) or {}).get("sectores") is True:
-        extra = {"sectores": impresos,
-                 "sin_impresion": [s for s, its, act in (("cocina", cocina_items, cocina_activa), ("barra", barra_items, barra_activa))
-                                   if its and not act]}
+    # 1.0.21: con {"sectores": true} (la pantalla nueva) se agrega qué comandas salieron, para decir
+    # «Enviado a barra». Sin pedirlo, la respuesta es la de siempre.
+    extra = {"sectores": impresos} if (request.get_json(silent=True) or {}).get("sectores") is True else {}
     if printed == 0:
         return jsonify({"ok": True, "skipped": True, **extra})
     return jsonify({"ok": True, **extra})
