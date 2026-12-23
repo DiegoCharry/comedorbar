@@ -412,6 +412,25 @@ Pages.config = async function() {
       </div>
       </div>` : ''}
 
+      <!-- ── Cierre de caja (solo admin/owner) ────────────── -->
+      ${['admin', 'owner'].includes(App.user()?.rol) ? `
+      <div class="card mb-16">
+        ${_secHdr('cierre', 'Cierre de caja')}
+          <div id="cfg-cierre" style="display:flex;align-items:center;gap:12px 16px;padding:12px 14px;background:var(--bg3);border:1px solid var(--border);border-radius:var(--radius)">
+            <label class="cfg-toggle" style="margin:0;flex-shrink:0">
+              <input type="checkbox" id="cfg-cierre-esperado" ${cfg.cierre_mostrar_esperado === '1' ? 'checked' : ''}
+                onchange="Pages.config._guardarCaja(this, 'cierre_mostrar_esperado', this.checked ? '1' : '0')">
+              <span class="cfg-toggle-track"></span>
+            </label>
+            <label for="cfg-cierre-esperado" style="cursor:pointer;flex:1;min-width:0">
+              <div style="font-size:13px;font-weight:600;color:var(--text)">Mostrar efectivo esperado al cierre de caja</div>
+              <div style="font-size:11px;color:var(--text3);margin-top:2px;line-height:1.4">Fondo inicial + efectivo cobrado, sin restar gastos. Lo ven caja, administración y owner antes de contar, y sale en el impreso del cierre. Se guarda al tocarlo</div>
+            </label>
+          </div>
+        </div>
+      </div>
+      </div>` : ''}
+
       <!-- ── Respaldos (solo admin/owner) ────────────────── -->
       ${['admin', 'owner'].includes(App.user()?.rol) ? `
       <div class="card mb-16">
@@ -637,11 +656,12 @@ Pages.config._toggleSector = async function(sector, activa) {
   } catch(e) { UI.toast(e.message, 'error'); }
 };
 
-/* Impresos de caja: se guardan al tocarlos; si el servidor no los guarda, el control vuelve atrás. */
+/* Impresos y cierre de caja: se guardan al tocarlos; si el servidor no los guarda, el control vuelve atrás. */
 Pages.config._guardarCaja = async function(el, clave, valor) {
   try {
     await API.put('/api/config', { [clave]: valor });
     UI.toast(clave === 'impresora_caja' ? 'Impresora de caja guardada'
+      : clave === 'cierre_mostrar_esperado' ? `Efectivo esperado al cierre: ${valor === '1' ? 'se muestra' : 'no se muestra'}`
       : `Impresión de apertura y cierre ${valor === '1' ? 'activada' : 'desactivada'}`);
   } catch(e) {
     if (el.type === 'checkbox') el.checked = !el.checked;

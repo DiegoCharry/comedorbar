@@ -590,6 +590,7 @@ Pages.caja._cargarPrevio = async function(sym) {
       + (p.cortado_en_fin_jornada ? `<div style="color:var(--amber);margin-top:4px">⚠ La jornada del ${p.fecha.split('-').reverse().join('/').slice(0, 5)} fue hasta las ${String(p.corte_at || '').slice(11, 16)} del ${String(p.corte_at || '').slice(8, 10)}/${String(p.corte_at || '').slice(5, 7)} (hora de corte): el cierre incluye las ventas hasta el corte. Lo cobrado después es de la jornada siguiente.</div>` : '')
       + (p.fondo_inicial > 0 ? `<div style="margin-top:4px">Fondo inicial: <b>${UI.money(p.fondo_inicial, sym)}</b></div>` : '')
       + Pages.caja._avisoDeliveries(p.deliveries_pendientes, sym);
+    Pages.caja._mostrarEsperado(p, sym);
     med.innerHTML = (p.medios_mostrar || []).map(m => `
       <div class="form-group"><label>${UI.medioNombre(m)} <span style="font-weight:400;color:var(--text3)">según el sistema</span></label>
         <input class="form-control font-mono" id="cc-sis-${m}" readonly tabindex="-1" style="opacity:.8" value="${UI.money(p.cobrado[m], sym)}">
@@ -599,6 +600,22 @@ Pages.caja._cargarPrevio = async function(sym) {
           ? `<div style="font-size:11px;color:var(--text3);margin-top:3px">Incluye ${UI.money(p.barra[m], sym)} de barra.</div>` : ''}
       </div>`).join('');
   } catch(e) { box.textContent = e.message; }
+};
+
+/* Efectivo esperado arriba de «Efectivo contado» (1.0.21): solo si el servidor manda mostrar_esperado
+   (Configuración › Cierre de caja). Sin eso no se agrega nada: el cierre sigue a ciegas. */
+Pages.caja._mostrarEsperado = function(p, sym) {
+  document.getElementById('cc-esperado')?.remove();
+  if (!p.mostrar_esperado) return;
+  const cobrado = (p.cobrado || {}).efectivo || 0, barra = (p.barra || {}).efectivo || 0;
+  document.getElementById('cc-ef')?.closest('.form-group').insertAdjacentHTML('beforebegin', `
+    <div id="cc-esperado" style="margin-bottom:12px;padding:10px 12px;background:var(--bg3);border:1px solid var(--border);border-radius:var(--radius)">
+      <div style="display:flex;justify-content:space-between;align-items:baseline;gap:4px 10px;flex-wrap:wrap">
+        <span style="font-size:13px;color:var(--text2)">Efectivo esperado</span>
+        <b class="font-mono" style="font-size:16px;color:var(--text)">${UI.money(p.efectivo_esperado, sym)}</b>
+      </div>
+      <div style="font-size:11px;color:var(--text3);margin-top:4px;line-height:1.4">Fondo ${UI.money(p.fondo_inicial, sym)} + efectivo cobrado ${UI.money(cobrado, sym)}${barra > 0 ? ` (incluye ${UI.money(barra, sym)} de barra)` : ''}</div>
+    </div>`);
 };
 
 Pages.caja._cerrar = async function() {

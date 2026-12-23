@@ -5477,6 +5477,11 @@ def cierre_mesas_abiertas():
     if g.user["rol"] not in ("caja","admin","owner"): return jsonify({"error":"Sin permiso"}), 403
     return jsonify(_mesas_con_consumo())
 
+def _muestra_esperado(cfg):
+    """config cierre_mostrar_esperado (1.0.21): con «1» el efectivo esperado se ve en la pantalla del cierre
+    (caja, admin y owner por igual) y sale en su impreso. Ausente o «0»: el cierre es a ciegas."""
+    return str(cfg.get("cierre_mostrar_esperado") or "").strip() == "1"
+
 @app.get("/api/cierre/previo")
 @auth_required
 def cierre_previo():
@@ -5486,7 +5491,10 @@ def cierre_previo():
     est = _estado_caja()
     if not _turno_a_cerrar(est):
         return jsonify({"error": "No hay un turno abierto"}), 409
-    return jsonify({**_calculo_cierre(_turno_a_cerrar(est), _ahora()), "deliveries_pendientes": _deliveries_pendientes()})
+    r = {**_calculo_cierre(_turno_a_cerrar(est), _ahora()), "deliveries_pendientes": _deliveries_pendientes()}
+    if _muestra_esperado(get_config_dict()):
+        r["mostrar_esperado"] = True               # solo prendida: apagada, la respuesta es la de siempre
+    return jsonify(r)
 
 @app.post("/api/cierre")
 @auth_required
@@ -7407,7 +7415,8 @@ _CFG_TEXTO = {   # clave: (mínimo, máximo, cómo se nombra en el mensaje)
 _CFG_IP = {"printer_ip": "la IP de la impresora de cocina", "printer_ip_barra": "la IP de la impresora de barra"}
 _CFG_SI_NO = ("mostrar_nombre", "mostrar_orden", "mostrar_alias_pre_ticket", "cocina_activa", "barra_activa",
               "comanda_cliente_cocina", "comanda_cliente_barra", "individuales_activas",
-              "imprimir_caja")                             # 1.0.21, ausente = sí
+              "imprimir_caja",                             # 1.0.21, ausente = sí
+              "cierre_mostrar_esperado")                   # 1.0.21, ausente = no
 _CFG_PROPIAS = ("alias_transferencia", "titular_transferencia", "medios_pago", "impresora_tabla",
                 "redondeo_precios", "jornada_corte",          # validadas más abajo, como antes
                 "individuales_cantidad",                     # 1.._IND_MAX, ver set_config
@@ -7603,7 +7612,8 @@ def set_config():
         d["jornada_corte"] = v
     caja_logs = []
     for k, defecto, accion in (("imprimir_caja", "1", "Cambió imprimir apertura y cierre de caja"),
-                               ("impresora_caja", "principal", "Cambió la impresora de los impresos de caja")):
+                               ("impresora_caja", "principal", "Cambió la impresora de los impresos de caja"),
+                               ("cierre_mostrar_esperado", "0", "Cambió mostrar el efectivo esperado al cierre de caja")):
         if k in d:
             antes = get_config_dict().get(k) or defecto
             if antes != d[k]:
@@ -8242,7 +8252,7 @@ def _resultado_cierre(c, sym):
 def _papel_cierre(cfg, c):
     """El cierre tal como quedó guardado. Cocina y Barra salen de la ventana exacta del cierre
     (_ventana_de_cierre) y concilian con su total: Cocina + Barra - Descuentos (+ Ajuste, si algo se
-    modificó después) = Total. No imprime el efectivo esperado."""
+    modificó después) = Total. El efectivo esperado (el guardado) sale solo con cierre_mostrar_esperado."""
     p = _PapelCaja(cfg, "CIERRE DE CAJA", c["fecha"])
     if c["reabierta"]:
         p.texto(f"REEMPLAZADO: reabierto {_fh_caja(c.get('reabierto_at'))}", True)
@@ -8279,6 +8289,8 @@ def _papel_cierre(cfg, c):
     p.plata("= Total", total, True)
     p.raya()
     p.plata("Fondo inicial", c["fondo_inicial"] or 0)
+    if _muestra_esperado(cfg):
+        p.plata("Efectivo esperado", c["efectivo_esperado"] or 0)
     if c.get("efectivo_no_contado"):
         p.fila("Efectivo contado", "Sin contar")
     else:
