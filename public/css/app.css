@@ -1111,3 +1111,18 @@ textarea.form-control { resize:vertical; min-height:72px; }
 /* Cabecera de una individual que no entra: botones secundarios solo con el ícono */
 .header-actions.hdr-compacto .btn-ghost { font-size:0; gap:0; padding-left:8px; padding-right:8px; }
 .header-actions.hdr-compacto .btn-ghost svg { margin:0; }
+
+/* Cabecera del Reporte en tablet: fechas y botones no entran en una fila con «Imprimir resumen».
+   Sin rótulos ni reloj, y el botón dice «Resumen»; si aun así no alcanza, la fila se desliza. */
+@media(min-width:769px) and (max-width:1120px) {
+  .header-actions.hdr-reporte { gap:5px; min-width:0; overflow-x:auto; scrollbar-width:none; }
+  .header-actions.hdr-reporte label, .header-actions.hdr-reporte ~ #clock, .hdr-reporte .rep-imp { display:none; }
+  .header-actions.hdr-reporte input[type=date] { width:126px !important; flex-shrink:0; }
+  .header-actions.hdr-reporte .btn { flex-shrink:0; }
+  .hdr-reporte .rep-res { text-transform:capitalize; }
+}
+@media(min-width:769px) and (max-width:900px) {
+  .header-actions.hdr-reporte input[type=date] { width:112px !important; padding:4px 5px !important; font-size:12px; }
+  .header-actions.hdr-reporte .btn { padding-left:8px; padding-right:8px; }
+  .header-actions.hdr-reporte .btn-primary svg, .hdr-reporte #rep-resumen svg { display:none; }
+}

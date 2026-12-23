@@ -8198,11 +8198,11 @@ def _fh_caja(ts):
 
 class _PapelCaja:
     """Impreso de caja de 42 columnas, con el mismo inicio, tabla y corte que el pre-ticket."""
-    def __init__(self, cfg, titulo, jornada):
+    def __init__(self, cfg, titulo, jornada, subtitulo=None):
         self.sym = cfg.get("moneda", "$")
         self.e = ESCPOS().init(cfg)
         self.e.align(1).bold(True).size(1, 2).text(titulo + "\n").size(1, 1).bold(False)
-        self.e.text(f"Jornada del {jornada[8:10]}/{jornada[5:7]}/{jornada[:4]}\n").align(0)
+        self.e.text((subtitulo or f"Jornada del {jornada[8:10]}/{jornada[5:7]}/{jornada[:4]}") + "\n").align(0)
     def texto(self, s, negrita=False):
         for parte in textwrap.wrap(_txt_caja(s), _LINEA_CAJA, break_on_hyphens=False):
             if negrita: self.e.bold(True)
@@ -8364,6 +8364,191 @@ def caja_imprimir():
       (tipo, fila["id"], ahora, g.user.get("nombre", "")))
     log_action(f"Imprimió {_QUE_CAJA[tipo]} de caja", f"Jornada {fila['fecha']}")
     return jsonify({"ok": True, "impreso": True, "impreso_at": ahora})
+
+
+# ─── RESUMEN DEL REPORTE (1.0.21): impreso corto, directo a la impresora de caja ──
+# Por jornada: total, medios, sectores, descuentos, cierre y excepciones. Las líneas de ventas son fijas: el
+# largo no depende de cuántas mesas hubo. No tiene que ver con imprimir_caja (esa clave es de los impresos
+# automáticos): se imprime a pedido. El reporte completo (/print/reporte) no cambia.
+_RESUMEN_MAX_DIAS = 62
+_DIAS_SEMANA = ("Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo")
+
+def _medios_vendidos(w):
+    """{medio: monto} cobrado en la ventana w (mesas con su pago dividido, deliveries y fichas), con el
+    criterio del cierre: el QR viejo cuenta como transferencia."""
+    tot = {}
+    def sumar(medio, monto):
+        k = _medio_cierre(medio); tot[k] = tot.get(k, 0.0) + float(monto or 0)
+    for o in q(f"SELECT total, forma_pago, forma_pago2, monto_pago2 FROM ordenes WHERE estado='pagada' AND {_sql_en('cerrada_at', w)}", _sql_args(w)):
+        mp2 = float(o["monto_pago2"] or 0) if o["forma_pago2"] else 0.0
+        sumar(o["forma_pago"], float(o["total"] or 0) - mp2)
+        if mp2 > 0: sumar(o["forma_pago2"], mp2)
+    for d in q(f"SELECT total, forma_pago FROM pedidos_delivery WHERE estado='entregado' AND {_sql_en('entregado_at', w)}", _sql_args(w)):
+        sumar(d["forma_pago"], d["total"])
+    for m, v in _barra_por_medio(w).items():
+        sumar(m, v)
+    return tot
+
+def _resumen_jornada(f):
+    """Datos del resumen de la jornada f (YYYY-MM-DD)."""
+    w = ventana_jornadas(f); W = _sql_args(w)
+    v = _ventas_por_sector(w)
+    cuenta = lambda sql, args=W: int(qone(sql, args)[0] or 0)
+    # medios corregidos: ventas de mesa de esta jornada con «Editar pago» y fichas (quedan solo en el Registro)
+    en_log = "SELECT COUNT(*) FROM activity_log WHERE accion=? AND created_at >= ? AND created_at < ?"
+    lim = (w[0][:19], w[2][:19])
+    correg = cuenta(f"SELECT COUNT(*) FROM ordenes WHERE estado='pagada' AND pago_modificado_at IS NOT NULL AND {_sql_en('cerrada_at', w)}") \
+           + cuenta(en_log, ("Cambió medio de ficha de barra",) + lim)
+    reemp = rows_to_list(q("SELECT * FROM cierres_caja WHERE fecha=? AND reabierta=1 ORDER BY id", (f,)))
+    d = {"fecha": f, "total": v["total"], "medios": _medios_vendidos(w),
+         "sectores": {s["sector"]: s["importe"] for s in v["sectores"]},
+         "mostrador": sum((s.get("mostrador") or {}).get("importe", 0) for s in v["sectores"]),
+         "descuentos": v["descuentos"], "ajuste": v["ajuste"],
+         "delivery": float(qone(f"SELECT COALESCE(SUM(total),0) FROM pedidos_delivery WHERE estado='entregado' AND {_sql_en('entregado_at', w)}", W)[0] or 0),
+         "mesas_an": _mesas_anuladas(w), "parciales_an": _parciales_anulados(w), "fichas_an": _fichas_anuladas(w),
+         "deliv_an": _deliveries_cancelados(w), "corregidos": correg, "rechazados": cuenta(en_log, (_LOG_TOPE,) + lim),
+         "reaperturas": len(reemp), "reemplazado": reemp[-1] if reemp else None, "cierre": _cierre_vigente(f)}
+    d["ventas"] = bool(v["sectores"]) or abs(d["total"]) >= 0.005 or any(abs(x) >= 0.005 for x in d["medios"].values())
+    d["excepciones"] = bool(correg or d["rechazados"] or reemp or any(d[k]["cantidad"] for k in _ANULADOS))
+    return d
+
+_ANULADOS = {"mesas_an": "Mesas anuladas", "parciales_an": "Parciales anulados", "fichas_an": "Fichas anuladas",
+             "deliv_an": "Deliveries cancelados"}
+
+def _resumen_ventas(p, d, tarjeta):
+    """Total, medios y Cocina + Barra - Descuentos = Total. Todas las líneas salen siempre (también en $0)."""
+    p.plata("Total ventas", d["total"], True)
+    for m in ("efectivo", "transferencia") + (("tarjeta",) if tarjeta else ()):
+        p.plata("  " + _MEDIO_NOMBRE[m], d["medios"].get(m, 0))
+    for m in sorted(set(d["medios"]) - {"efectivo", "transferencia", "tarjeta"}):
+        p.plata("  " + _txt_caja(m.capitalize()), d["medios"][m])
+    p.plata("Cocina", d["sectores"].get("cocina", 0))
+    p.plata("Barra", d["sectores"].get("barra", 0))
+    p.e.text(f"  (mostrador {_plata_caja(d['mostrador'], p.sym)})\n")
+    for s in sorted(set(d["sectores"]) - set(_ORDEN_SECTORES)):
+        p.plata(_txt_caja(s.capitalize()), d["sectores"][s])
+    p.plata("Descuentos", -d["descuentos"] if d["descuentos"] else 0)
+    if abs(d["ajuste"]) >= 0.005:
+        p.plata("Ajuste", d["ajuste"])
+    p.plata("= Total", d["total"], True)
+    p.plata("Delivery (incluido arriba)", d["delivery"])
+
+def _resumen_cierre(p, d, cfg):
+    """El cierre vigente de la jornada: fondo, contado y resultado (esperado solo con cierre_mostrar_esperado)."""
+    c = d["cierre"]
+    if not c:
+        t = _estado_caja()["turno"]
+        p.texto("Caja abierta, sin cerrar" if t and t["fecha"] == d["fecha"] else "Sin cierre de caja")
+        return
+    if (c.get("version_calculo") or 1) < 2:
+        p.plata("Cierre (cálculo anterior): dif.", c["diferencia"] or 0)
+        return
+    p.texto(f"Cierre automático (corte {_txt_corte(c['fecha'])})" if c.get("cierre_automatico") else f"Cierre {_fh_caja(c['created_at'])}")
+    p.plata("  Fondo inicial", c["fondo_inicial"] or 0)
+    if _muestra_esperado(cfg):
+        p.plata("  Efectivo esperado", c["efectivo_esperado"] or 0)
+    if c.get("conteo_estado") == "pendiente":
+        p.fila("  Efectivo contado", "Pendiente", True)
+    elif c.get("efectivo_no_contado"):
+        p.fila("  Efectivo contado", "Sin contar", True)
+    else:
+        p.plata("  Efectivo contado", c["efectivo"] or 0)
+        p.texto(_resultado_cierre(c, p.sym), True)
+
+def _resumen_excepciones(p, d):
+    """Un renglón por tipo de excepción (cantidad e importe), nunca uno por mesa."""
+    for k, nom in _ANULADOS.items():
+        if d[k]["cantidad"]:
+            p.texto(f"{nom}: {d[k]['cantidad']} ({_plata_caja(d[k]['total'], p.sym)})")
+    for k, nom in (("corregidos", "Medios de pago corregidos"), ("rechazados", "Descuentos rechazados"), ("reaperturas", "Reaperturas de caja")):
+        if d[k]:
+            p.texto(f"{nom}: {d[k]}")
+    r = d.get("reemplazado")
+    if r and (r.get("version_calculo") or 1) >= 2:
+        p.texto(f"Antes de reabrir: {_resultado_cierre(r, p.sym)}")
+
+def _papel_resumen(cfg, desde, hasta, dias):
+    """dias: las jornadas a imprimir. Cada una es un bloque entero; el papel se corta una sola vez, al final."""
+    fd = lambda f: f"{f[8:10]}/{f[5:7]}/{f[:4]}"
+    rango = desde != hasta
+    con_dia = lambda f: f"{_DIAS_SEMANA[date.fromisoformat(f).weekday()]} {fd(f)}"
+    p = _PapelCaja(cfg, "RESUMEN DE VENTAS", desde, f"Del {fd(desde)} al {fd(hasta)}" if rango else con_dia(desde))
+    datos = [_resumen_jornada(f) for f in dias]
+    tarjeta = "tarjeta" in medios_activos() or any(abs(d["medios"].get("tarjeta", 0)) >= 0.005 for d in datos)
+    p.raya()
+    for d in datos:
+        if not (d["ventas"] or d["cierre"] or d["excepciones"]):
+            p.fila(con_dia(d["fecha"]), "Sin movimientos") if rango else p.texto("Sin movimientos")
+            p.raya()
+            continue
+        if rango:
+            p.texto(con_dia(d["fecha"]), True)
+        if d["ventas"]:
+            _resumen_ventas(p, d, tarjeta)
+        else:
+            p.texto("Sin ventas")
+        p.raya()
+        _resumen_cierre(p, d, cfg)
+        if d["excepciones"]:
+            p.texto("Excepciones", True)
+            _resumen_excepciones(p, d)
+        p.raya()
+    if rango:
+        t = {k: round(sum(d[k] for d in datos), 2) for k in ("total", "mostrador", "descuentos", "ajuste", "delivery")}
+        for k in ("medios", "sectores"):
+            t[k] = {x: round(sum(d[k].get(x, 0) for d in datos), 2) for x in {x for d in datos for x in d[k]}}
+        for k in _ANULADOS:
+            t[k] = {x: sum(d[k][x] for d in datos) for x in ("cantidad", "total")}
+        for k in ("corregidos", "rechazados", "reaperturas"):
+            t[k] = sum(d[k] for d in datos)
+        con_ventas = [d for d in datos if d["ventas"]]
+        p.texto(f"TOTAL DEL RANGO ({len(con_ventas)} {'día' if len(con_ventas) == 1 else 'días'} con ventas)", True)
+        _resumen_ventas(p, t, tarjeta)
+        cs = [d["cierre"] for d in datos if d["cierre"]]
+        p.texto(f"Cierres de caja: {len(cs)}")
+        contados = [float(c["diferencia"] or 0) for c in cs if (c.get("version_calculo") or 1) >= 2 and not c.get("efectivo_no_contado")
+                    and c.get("conteo_estado") != "pendiente"]
+        for nom, ds in (("Faltantes", [x for x in contados if x <= -0.005]), ("Sobrantes", [x for x in contados if x >= 0.005])):
+            if ds:
+                p.texto(f"{nom}: {len(ds)} ({_plata_caja(abs(sum(ds)), p.sym)})", True)
+        pend = sum(1 for c in cs if c.get("conteo_estado") == "pendiente")
+        sin_contar = sum(1 for c in cs if c.get("efectivo_no_contado")) - pend
+        for nom, n in (("Sin contar", sin_contar), ("Pendientes de conteo", pend), ("Días con ventas y sin cierre", sum(1 for d in con_ventas if not d["cierre"]))):
+            if n > 0:
+                p.texto(f"{nom}: {n}")
+        _resumen_excepciones(p, t)
+        p.raya()
+    p.texto(f"Impreso {_ahora().strftime('%d/%m/%Y %H:%M')} - {g.user.get('nombre') or '-'}")
+    return p.bytes()
+
+@app.post("/api/reporte/imprimir-resumen")
+@auth_required
+@role(*_ROLES_CAJA, msg=_MSG_VENTAS)
+def reporte_imprimir_resumen():
+    """{desde, hasta}: jornadas YYYY-MM-DD, hasta inclusive (sin hasta: una sola). Las que todavía no
+    empezaron no se imprimen."""
+    d = _json_obj()
+    try:
+        desde, hasta = (date.fromisoformat(x) if isinstance(x, str) and len(x) == 10 else None for x in (d.get("desde"), d.get("hasta") or d.get("desde")))
+    except ValueError:
+        desde = hasta = None
+    if not desde or not hasta:
+        return jsonify({"error": "Revisá las fechas del resumen"}), 400
+    if hasta < desde:
+        return jsonify({"error": "La fecha «Hasta» es anterior a «Desde»"}), 400
+    if (hasta - desde).days >= _RESUMEN_MAX_DIAS:
+        return jsonify({"error": f"El resumen se imprime de hasta {_RESUMEN_MAX_DIAS} días por vez: achicá el rango"}), 400
+    tope = max(desde, min(hasta, jornada_de(_ahora())))
+    dias = [(desde + _td_jornada(days=i)).isoformat() for i in range((tope - desde).days + 1)]
+    cfg = _cfg_impresora_caja(get_config_dict())
+    desde, hasta = desde.isoformat(), hasta.isoformat()
+    datos = _papel_resumen(cfg, desde, hasta, dias)
+    try:
+        _enviar_impresora(datos, cfg)
+    except Exception as ex:
+        return jsonify({"error": _fallo_impresora(ex, cfg, "Resumen del reporte")}), 500
+    log_action("Imprimió el resumen del reporte", f"Jornada {desde}" if desde == hasta else f"Jornadas {desde} a {hasta}")
+    return jsonify({"ok": True, "impreso": True})
 
 
 # ─── BAR ──────────────────────────────────────────────────────────────────────

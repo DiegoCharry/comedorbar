@@ -373,6 +373,18 @@ Pages.caja._IMP = {
   reapertura: { que: 'la reapertura', hecho: 'La caja ya quedó reabierta.' },
   cierre:     { que: 'el cierre',     hecho: 'El cierre ya quedó guardado.' },
 };
+/* «No se pudo imprimir…» con el motivo y Reintentar (también lo usa el resumen del Reporte). */
+Pages.caja._avisoImpresion = function(e, que, hecho, reintentar) {
+  const ov = UI.modal({
+    title: `No se pudo imprimir ${que}`, size: 'modal-sm', cierre: 'fuera',
+    body: `<p style="color:var(--text2);line-height:1.5">${hecho}</p>
+               <p style="color:var(--amber);line-height:1.5;margin-top:8px" data-imp="motivo">${UI.fmt.esc(UI.errImpresion(e, que))}</p>`,
+    footer: `<button class="btn btn-ghost" data-imp="cerrar">Cerrar</button>
+                 <button class="btn btn-primary" data-imp="reintentar">Reintentar</button>`
+  });
+  ov.querySelector('[data-imp="cerrar"]').onclick = () => UI.closeModal(ov);
+  ov.querySelector('[data-imp="reintentar"]').onclick = () => { UI.closeModal(ov); reintentar(); };
+};
 Pages.caja._imprimir = function(tipo, id, manual) {
   const { que, hecho } = Pages.caja._IMP[tipo];
   const p = (async () => {
@@ -380,15 +392,7 @@ Pages.caja._imprimir = function(tipo, id, manual) {
       const r = await API.post('/api/caja/imprimir', id ? { tipo, id } : { tipo });
       if (manual && r.impreso) UI.toast(`Se imprimió ${que}`, 'ok');
     } catch(e) {
-      const ov = UI.modal({
-        title: `No se pudo imprimir ${que}`, size: 'modal-sm', cierre: 'fuera',
-        body: `<p style="color:var(--text2);line-height:1.5">${hecho}</p>
-               <p style="color:var(--amber);line-height:1.5;margin-top:8px" data-imp="motivo">${UI.fmt.esc(UI.errImpresion(e, que))}</p>`,
-        footer: `<button class="btn btn-ghost" data-imp="cerrar">Cerrar</button>
-                 <button class="btn btn-primary" data-imp="reintentar">Reintentar</button>`
-      });
-      ov.querySelector('[data-imp="cerrar"]').onclick = () => UI.closeModal(ov);
-      ov.querySelector('[data-imp="reintentar"]').onclick = () => { UI.closeModal(ov); Pages.caja._imprimir(tipo, id, true); };
+      Pages.caja._avisoImpresion(e, que, hecho, () => Pages.caja._imprimir(tipo, id, true));
     }
   })();
   Pages.caja._impEnCurso = p;

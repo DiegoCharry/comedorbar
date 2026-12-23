@@ -18,7 +18,10 @@ Pages.reporte = async function() {
     <button class="btn btn-ghost btn-sm" title="Solo hoy"
       onclick="document.getElementById('rep-desde').value='${hoy}';document.getElementById('rep-hasta').value='${hoy}';Pages.reporte._load()">Hoy</button>
     <button class="btn btn-ghost btn-sm" onclick="Pages.reporte._load()">${UI.icons.reload}</button>
-    <button class="btn btn-primary btn-sm" onclick="Pages.reporte._print()">${UI.icons.print} Imprimir</button>`;
+    <button class="btn btn-primary btn-sm" onclick="Pages.reporte._print()">${UI.icons.print} Imprimir</button>
+    <button class="btn btn-ghost btn-sm" id="rep-resumen" title="Resumen corto, directo a la impresora de caja"
+      onclick="Pages.reporte._imprimirResumen()">${UI.icons.print} <span><span class="rep-imp">Imprimir </span><span class="rep-res">resumen</span></span></button>`;
+  hdrAct.classList.add('hdr-reporte');
 
   content.innerHTML = `<div class="spinner" style="margin:40px auto;display:block"></div>`;
   Pages.reporte._load();
@@ -607,6 +610,30 @@ Pages.reporte._print = function() {
   const desde = Pages.reporte._desde || App.jornada();
   const hasta = Pages.reporte._hasta || desde;
   printWindow(`/print/reporte?desde=${desde}&hasta=${hasta}`);
+};
+
+/* Resumen corto (1.0.21): lo imprime el servidor en la impresora de caja, sin ventana de Windows.
+   Mismas fechas que «Imprimir»: las del reporte en pantalla. Más de una semana: avisa el largo. */
+Pages.reporte._imprimirResumen = function() {
+  const desde = Pages.reporte._desde || App.jornada();
+  const hasta = Pages.reporte._hasta || desde;
+  const hoy   = App.jornada();
+  const dias  = Math.round((Date.parse(hasta < hoy ? hasta : hoy) - Date.parse(desde)) / 864e5) + 1;
+  const enviar = async () => {
+    const b = document.getElementById('rep-resumen');
+    if (b) b.disabled = true;
+    try {
+      await API.post('/api/reporte/imprimir-resumen', { desde, hasta });
+      UI.toast('Se imprimió el resumen', 'ok');
+    } catch(e) {
+      if (e.status && e.status < 500) UI.toast(e.message, 'error', 5000);      // fechas o permiso: reintentar no lo arregla
+      else Pages.caja._avisoImpresion(e, 'el resumen', 'El reporte no cambió: se puede volver a pedir.', enviar);
+    }
+    if (b) b.disabled = false;
+  };
+  if (dias <= 7) return enviar();
+  // unas 22 líneas de 3,75 mm por día
+  UI.confirm(`El resumen de ${dias} días puede ocupar hasta unos <b>${String(Math.ceil(dias * 22 * 3.75 / 100) / 10).replace('.', ',')} metros</b> de papel. ¿Imprimirlo?`, enviar);
 };
 
 Pages.reporte._desde = null;
