@@ -583,20 +583,29 @@ Pages.pedido._abrirCobroSiAbierta = function(ordenId) {
    impresora falla (apagada, sin configurar, error de red), lo que no salió queda sin enviar.
    Devuelve {ok:true} | {ok:false, error:'texto'} (no se pudo imprimir) | {ok:false} (otro error). */
 Pages.pedido._enviarSinPerder = async function(ordenId) {
-  let fallo = null, idsOk = [];
+  let fallo = null, idsOk = [], a = 'cocina', sinImpresion = false, omitidos = '';
   try {
-    const res = await API.post(`/api/ordenes/${ordenId}/imprimir-comanda`, { todos: false });
-    if (!res.skipped) UI.toast('Comanda enviada a cocina', 'ok', 1500);
+    const res = await API.post(`/api/ordenes/${ordenId}/imprimir-comanda`, { todos: false, sectores: true });
+    a = Pages.pedido._aSectores(res.sectores);
+    sinImpresion = !!res.skipped;
+    if (Array.isArray(res.sin_impresion) && res.sin_impresion.length) omitidos = ` (${res.sin_impresion.join(' y ')} sin impresión)`;
+    if (!res.skipped) UI.toast(`Comanda enviada a ${a}`, 'ok', 1500);
   } catch (e) {
     fallo = e.message || 'Error de impresora';
     idsOk = (e.data && Array.isArray(e.data.ids_ok)) ? e.data.ids_ok : [];
   }
   try {
-    if (!fallo) { await API.post(`/api/ordenes/${ordenId}/enviar-cocina`, {}); UI.toast('Enviado a cocina'); }
+    if (!fallo) { await API.post(`/api/ordenes/${ordenId}/enviar-cocina`, {}); UI.toast(sinImpresion ? 'Marcado como enviado (sin impresión)' : `Enviado a ${a}${omitidos}`); }
     else if (idsOk.length) await API.post(`/api/ordenes/${ordenId}/enviar-cocina`, { itemIds: idsOk });
     await Pages.pedido._recargar();
   } catch (e) { UI.toast(e.message, 'error'); return { ok: false }; }
   return fallo ? { ok: false, error: fallo } : { ok: true };
+};
+
+/* «cocina», «barra» o «cocina y barra» según las comandas que salieron (1.0.21). Sin el dato: «cocina», como antes. */
+Pages.pedido._aSectores = function(s) {
+  const l = Array.isArray(s) ? s.filter(x => x === 'cocina' || x === 'barra') : [];
+  return l.length === 2 ? 'cocina y barra' : (l[0] || 'cocina');
 };
 
 Pages.pedido._avisoNoImprimio = function(ordenId, detalle) {

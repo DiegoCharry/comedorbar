@@ -8827,12 +8827,13 @@ def imprimir_comanda_escpos(oid):
 
     errors  = []
     printed = 0
+    impresos = []         # sectores cuya comanda salió (1.0.21: la pantalla dice «Enviado a barra»)
     fallidos = set()      # ids de los items cuya comanda no salió (sector con error de impresora)
 
     if cocina_activa and cocina_items:
         try:
             _enviar_impresora(build_comanda(cocina_items, "COCINA"), cfg)
-            printed += 1
+            printed += 1; impresos.append("cocina")
         except Exception as ex:
             errors.append(f"Cocina: {_fallo_impresora(ex, cfg, f'Comanda cocina #{oid}')}")
             fallidos.update(it["id"] for it in cocina_items)
@@ -8845,7 +8846,7 @@ def imprimir_comanda_escpos(oid):
             if cfg.get("printer_nombre_barra", "").strip():
                 barra_cfg["printer_nombre"] = cfg["printer_nombre_barra"]
             _enviar_impresora(build_comanda(barra_items, "BARRA"), barra_cfg)
-            printed += 1
+            printed += 1; impresos.append("barra")
         except Exception as ex:
             errors.append(f"Barra: {_fallo_impresora(ex, barra_cfg, f'Comanda barra #{oid}')}")
             fallidos.update(it["id"] for it in barra_items)
@@ -8855,9 +8856,17 @@ def imprimir_comanda_escpos(oid):
         # como enviado solo eso. Una pantalla vieja no lo lee y sigue como antes.
         return jsonify({"error": "; ".join(errors),
                         "ids_ok": [it["id"] for it in items if it["id"] not in fallidos]}), 500
+    # 1.0.21: con {"sectores": true} (la pantalla nueva) se agrega qué comandas salieron y qué sectores
+    # tenían productos pero la impresión apagada, para decir «Enviado a barra (cocina sin impresión)».
+    # Sin pedirlo, la respuesta es la de siempre.
+    extra = {}
+    if (request.get_json(silent=True) or {}).get("sectores") is True:
+        extra = {"sectores": impresos,
+                 "sin_impresion": [s for s, its, act in (("cocina", cocina_items, cocina_activa), ("barra", barra_items, barra_activa))
+                                   if its and not act]}
     if printed == 0:
-        return jsonify({"ok": True, "skipped": True})
-    return jsonify({"ok": True})
+        return jsonify({"ok": True, "skipped": True, **extra})
+    return jsonify({"ok": True, **extra})
 
 
 @app.post("/api/ordenes/<int:oid>/imprimir-ticket")
