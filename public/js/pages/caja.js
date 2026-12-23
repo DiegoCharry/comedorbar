@@ -64,8 +64,10 @@ Pages.caja = async function() {
           <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
             <button class="btn btn-primary" onclick="App.navigate('reporte')">Ver Reporte del día</button>
             ${puedeReabrir ? `<button class="btn btn-ghost" onclick="Pages.caja._reabrir(${c.id})">Reabrir Caja</button>` : ''}
+            <span data-imp-caja="cierre:${c.id}" style="display:contents"></span>
           </div>
         </div>`;
+      Pages.caja._botonImprimir();
       return;
     }
 
@@ -216,10 +218,12 @@ Pages.caja = async function() {
           </div>
           <button class="btn btn-primary w-full" style="justify-content:center"
             onclick="Pages.caja._cerrar()">Cerrar Caja y Backup</button>
+          <div data-imp-caja="apertura" style="text-align:center"></div>
         </div>
 
       </div>`;
     Pages.caja._cargarPrevio(sym);
+    Pages.caja._botonImprimir();
 
   } catch(e) {
     content.innerHTML = `<div class="empty-state"><p class="text-red">${UI.fmt.esc(e.message)}</p></div>`;
@@ -352,11 +356,58 @@ Pages.caja._confirmarReabrir = async function(cid) {
     App.setCajaAbierta(true);
     await App.checkCaja();
     UI.toast('Caja reabierta');
+    Pages.caja._imprimir('reapertura', cid);
   } catch(e) {
     UI.toast(e.message, 'error', 6000);     // jornada terminada o turno posterior: mensaje del servidor
     await App.checkCaja();
   }
   Pages.caja();
+};
+
+/* ── Impresos de caja (1.0.21): apertura, reapertura y cierre ──────────────────
+   Se piden DESPUÉS de la operación, que ya quedó hecha: si la impresora falla se avisa con el
+   motivo y «Reintentar». Con la impresión apagada (Configuración) o sin impresora, el servidor
+   responde impreso:false y acá no se muestra nada. */
+Pages.caja._IMP = {
+  apertura:   { que: 'la apertura',   hecho: 'El turno ya quedó abierto.' },
+  reapertura: { que: 'la reapertura', hecho: 'La caja ya quedó reabierta.' },
+  cierre:     { que: 'el cierre',     hecho: 'El cierre ya quedó guardado.' },
+};
+Pages.caja._imprimir = function(tipo, id, manual) {
+  const { que, hecho } = Pages.caja._IMP[tipo];
+  const p = (async () => {
+    try {
+      const r = await API.post('/api/caja/imprimir', id ? { tipo, id } : { tipo });
+      if (manual && r.impreso) UI.toast(`Se imprimió ${que}`, 'ok');
+    } catch(e) {
+      const ov = UI.modal({
+        title: `No se pudo imprimir ${que}`, size: 'modal-sm', cierre: 'fuera',
+        body: `<p style="color:var(--text2);line-height:1.5">${hecho}</p>
+               <p style="color:var(--amber);line-height:1.5;margin-top:8px" data-imp="motivo">${UI.fmt.esc(UI.errImpresion(e, que))}</p>`,
+        footer: `<button class="btn btn-ghost" data-imp="cerrar">Cerrar</button>
+                 <button class="btn btn-primary" data-imp="reintentar">Reintentar</button>`
+      });
+      ov.querySelector('[data-imp="cerrar"]').onclick = () => UI.closeModal(ov);
+      ov.querySelector('[data-imp="reintentar"]').onclick = () => { UI.closeModal(ov); Pages.caja._imprimir(tipo, id, true); };
+    }
+  })();
+  Pages.caja._impEnCurso = p;
+  return p.then(() => Pages.caja._botonImprimir());
+};
+
+/* Botón Reimprimir en cada [data-imp-caja] de la pantalla ("apertura" o "cierre:<id>"). Queda vacío si la
+   impresión de caja está apagada o no hay impresora. Espera al impreso en curso, para decir si salió. */
+Pages.caja._botonImprimir = async function() {
+  await Pages.caja._impEnCurso;
+  for (const el of document.querySelectorAll('[data-imp-caja]')) {
+    const [tipo, id] = el.dataset.impCaja.split(':');
+    let r;
+    try { r = await API.get('/api/caja/impresion' + (id ? `?cierre=${id}` : '')); } catch { continue; }
+    if (!r.activa) { el.innerHTML = ''; continue; }
+    const verbo = r.impreso_at ? 'Reimprimir' : 'Imprimir';
+    el.innerHTML = `<button class="btn btn-ghost btn-sm"${tipo === 'apertura' ? ' style="margin-top:10px"' : ''} title="${r.impreso_at ? `Impreso: ${UI.fmtDateTime(r.impreso_at)}` : 'Todavía no se imprimió'}">${UI.icons.print} ${verbo} ${tipo}</button>`;
+    el.firstElementChild.onclick = e => { e.currentTarget.disabled = true; Pages.caja._imprimir(tipo, id ? +id : null, true); };
+  }
 };
 
 /* Texto de la diferencia de un cierre: v2 = solo efectivo; v1 = calculo anterior. */
@@ -440,6 +491,7 @@ Pages.caja._enviarConteo = async function(cid) {
     UI.toast(r.conteo_estado === 'sin_contar' ? 'El cierre quedó Sin contar'
       : d === 0 ? 'Conteo cargado: sin diferencia'
       : `Conteo cargado. ${d < 0 ? 'Faltante' : 'Sobrante'} de efectivo: ${UI.money(Math.abs(d), sym)}`, 'ok', 4000);
+    Pages.caja._imprimir('cierre', cid);
     await App.checkCaja();
     if (App.page && App.page() === 'caja') Pages.caja();          // saca el aviso de la pantalla
   } catch(e) {
@@ -599,6 +651,7 @@ Pages.caja._enviarCierre = async function() {
     UI.toast(res.no_contado ? 'Caja cerrada (efectivo sin contar)'
       : d === 0 ? 'Caja cerrada sin diferencia'
       : `Caja cerrada. ${d < 0 ? 'Faltante' : 'Sobrante'} de efectivo: ${UI.money(Math.abs(d), sym)}`, 'ok', 4000);
+    Pages.caja._imprimir('cierre', res.id);
     Pages.caja();
   } catch(e) {
     if (e.status === 409 && e.data && e.data.requiere === 'diferencia') return Pages.caja._confirmarDiferencia(e.data);

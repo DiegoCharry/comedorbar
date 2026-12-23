@@ -479,6 +479,7 @@ const App = (() => {
       await checkCaja();
       await navigate(_page);
       _avisarConteo(res && res.conteos_pendientes);   // no bloquea: la caja ya quedo abierta
+      Pages.caja._imprimir('apertura');
     } catch(e) {
       // La jornada anterior quedo sin cerrar: confirmar que se abre igual, o ir a cerrarla.
       if (e.status === 409 && e.data && e.data.requiere === 'jornada_sin_cerrar') {

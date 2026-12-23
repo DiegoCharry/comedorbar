@@ -788,6 +788,15 @@ def init_db():
     for col in ("anulada_at", "anulada_por", "anulada_motivo"):     # ficha anulada: no cuenta
         if col not in bcols:
             db.execute(f"ALTER TABLE bar_ventas ADD COLUMN {col} TEXT")
+    # 1.0.21: impresos de caja que salieron (tipo: apertura -> aperturas_caja.id; reapertura y cierre ->
+    # cierres_caja.id). Tabla aparte: las filas de cierres_caja van enteras en las respuestas de la API.
+    db.execute("""CREATE TABLE IF NOT EXISTS impresiones_caja (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        tipo       TEXT NOT NULL,
+        ref_id     INTEGER NOT NULL,
+        impreso_at TEXT NOT NULL,
+        usuario    TEXT NOT NULL DEFAULT ''
+    )""")
     db.commit()
     _migrar_formatos(db)
     _migrar_orden_productos(db)
@@ -7397,11 +7406,13 @@ _CFG_TEXTO = {   # clave: (mínimo, máximo, cómo se nombra en el mensaje)
 }
 _CFG_IP = {"printer_ip": "la IP de la impresora de cocina", "printer_ip_barra": "la IP de la impresora de barra"}
 _CFG_SI_NO = ("mostrar_nombre", "mostrar_orden", "mostrar_alias_pre_ticket", "cocina_activa", "barra_activa",
-              "comanda_cliente_cocina", "comanda_cliente_barra", "individuales_activas")
+              "comanda_cliente_cocina", "comanda_cliente_barra", "individuales_activas",
+              "imprimir_caja")                             # 1.0.21, ausente = sí
 _CFG_PROPIAS = ("alias_transferencia", "titular_transferencia", "medios_pago", "impresora_tabla",
                 "redondeo_precios", "jornada_corte",          # validadas más abajo, como antes
                 "individuales_cantidad",                     # 1.._IND_MAX, ver set_config
-                "descuento_max_mesero")                      # 0..100 con hasta 2 decimales, ver set_config
+                "descuento_max_mesero",                      # 0..100 con hasta 2 decimales, ver set_config
+                "impresora_caja")                            # principal (ausente) | barra
 _CONFIG_PUT = frozenset(_CFG_TEXTO) | frozenset(_CFG_IP) | frozenset(_CFG_SI_NO) | frozenset(_CFG_PROPIAS)
 _RE_CFG_IP = _re_red.compile(r"[A-Za-z0-9.\-]{1,64}")
 _CFG_NO_PUT = {"logo": "el logo se cambia subiendo la imagen",
@@ -7513,6 +7524,12 @@ def set_config():
             if antes != d[k]:
                 log_action(f"Cambió imprimir el nombre del cliente en la comanda de {sector}",
                            f"{'sí' if antes == '1' else 'no'} → {'sí' if d[k] == '1' else 'no'}")
+    if "impresora_caja" in d:
+        v = d["impresora_caja"].strip()
+        if v not in _IMPRESORAS_CAJA:
+            return jsonify({"error": "impresora_caja tiene que ser principal o barra. No se guardó ningún cambio.",
+                            "clave": "impresora_caja"}), 400
+        d["impresora_caja"] = v
     if "impresora_tabla" in d:
         v = d["impresora_tabla"]
         if not isinstance(v, str) or v.strip() not in TABLAS_IMPRESORA:
@@ -7584,6 +7601,14 @@ def set_config():
                 return jsonify({"error": msg}), 409
             corte_log = f"{actual} → {v}"
         d["jornada_corte"] = v
+    caja_logs = []
+    for k, defecto, accion in (("imprimir_caja", "1", "Cambió imprimir apertura y cierre de caja"),
+                               ("impresora_caja", "principal", "Cambió la impresora de los impresos de caja")):
+        if k in d:
+            antes = get_config_dict().get(k) or defecto
+            if antes != d[k]:
+                nom = {"1": "sí", "0": "no"}
+                caja_logs.append((accion, f"{nom.get(antes, antes)} → {nom.get(d[k], d[k])}"))
     alias_logs = []
     for clave, nombre in _ALIAS_CFG:
         if clave in d:
@@ -7634,7 +7659,7 @@ def set_config():
     else:
         for k, v in d.items():
             q("INSERT OR REPLACE INTO config (clave,valor) VALUES (?,?)", (k, v))
-    for accion, detalle in alias_logs:
+    for accion, detalle in caja_logs + alias_logs:
         log_action(accion, detalle)
     if redondeo_log:
         log_action("Cambió el redondeo de precios", redondeo_log)
@@ -8098,6 +8123,235 @@ def _fallo_impresora(ex, cfg=None, que="Impresión"):
     except Exception:
         pass
     return _motivo_impresora(ex, cfg)
+
+
+# ─── IMPRESOS DE CAJA (1.0.21): apertura, reapertura y cierre ─────────────────
+# La pantalla los pide DESPUÉS de abrir, reabrir, cerrar o cargar el conteo de un cierre automático:
+# esas rutas no cambian, y una falla de la impresora nunca deshace ni demora la operación.
+#   - config imprimir_caja: «0» = no se imprime, no se avisa y no hay botones (como la 1.0.20). Ausente = sí.
+#   - config impresora_caja: principal (por defecto) o barra (con lo que barra tenga vacío, la principal).
+#   - impresiones_caja: una fila por impreso que SALIÓ (si falla, no queda nada).
+_LINEA_CAJA = 42
+_IMPRESORAS_CAJA = ("principal", "barra")
+_NOMBRES_FABRICA = ("", "POS", "POS-80C")      # printer_nombre de una instalación que nunca eligió impresora
+_QUE_CAJA = {"apertura": "la apertura", "reapertura": "la reapertura", "cierre": "el cierre"}
+
+def _cfg_impresora_caja(cfg):
+    """La config con la impresora que usan los impresos de caja puesta en printer_ip/printer_nombre."""
+    c = dict(cfg)
+    if str(cfg.get("impresora_caja") or "").strip() == "barra":
+        if str(cfg.get("printer_ip_barra") or "").strip():
+            c["printer_ip"] = cfg["printer_ip_barra"]
+        if str(cfg.get("printer_nombre_barra") or "").strip():
+            c["printer_nombre"] = cfg["printer_nombre_barra"]
+    return c
+
+def _hay_impresora(cfg):
+    """False solo si el local no tiene impresora: sin IP, con el nombre vacío o el de fábrica, y Windows no
+    tiene ninguna con ese nombre. Una IP o un nombre elegido por el usuario cuentan como impresora (si
+    falla, se avisa)."""
+    nombre = str(cfg.get("printer_nombre") or "").strip()
+    if str(cfg.get("printer_ip") or "").strip() or nombre not in _NOMBRES_FABRICA:
+        return True
+    try:
+        import win32print
+    except ImportError:
+        return False
+    try:
+        win32print.ClosePrinter(win32print.OpenPrinter(nombre or "POS"))
+        return True
+    except Exception as ex:
+        return getattr(ex, "winerror", None) != 1801       # 1801 = no existe; otra falla: la impresora está
+
+def _caja_imprime(cfg):
+    return str(cfg.get("imprimir_caja") or "1").strip() != "0" and _hay_impresora(_cfg_impresora_caja(cfg))
+
+_CAJA_SIMBOLOS = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"', "\u2026": "...", "\u2013": "-",
+                                "\u2014": "-", "\u2022": "-", "\u20ac": "EUR", "\u00a0": " "})
+
+def _txt_caja(s):
+    """Una línea que la térmica puede imprimir: tildes compuestas, comillas y puntos suspensivos comunes, y
+    sin lo que no está en PC850 (emojis: se quitan, no salen como «?»)."""
+    s = _nfc(s).translate(_CAJA_SIMBOLOS)
+    s = "".join(ch if ch.isprintable() else " " for ch in s).encode("cp850", "ignore").decode("cp850")
+    return " ".join(s.split())
+
+def _plata_caja(x, sym):
+    s = _fmt_plata(x, _txt_caja(sym))
+    return s[:-3] if s.endswith(",00") else s
+
+def _fh_caja(ts):
+    try:
+        return datetime.fromisoformat(str(ts).strip().replace(" ", "T")[:19]).strftime("%d/%m/%Y %H:%M")
+    except ValueError:
+        return str(ts or "")
+
+class _PapelCaja:
+    """Impreso de caja de 42 columnas, con el mismo inicio, tabla y corte que el pre-ticket."""
+    def __init__(self, cfg, titulo, jornada):
+        self.sym = cfg.get("moneda", "$")
+        self.e = ESCPOS().init(cfg)
+        self.e.align(1).bold(True).size(1, 2).text(titulo + "\n").size(1, 1).bold(False)
+        self.e.text(f"Jornada del {jornada[8:10]}/{jornada[5:7]}/{jornada[:4]}\n").align(0)
+    def texto(self, s, negrita=False):
+        for parte in textwrap.wrap(_txt_caja(s), _LINEA_CAJA, break_on_hyphens=False):
+            if negrita: self.e.bold(True)
+            self.e.text(parte + "\n")
+            if negrita: self.e.bold(False)
+    def raya(self):
+        self.e.text("-" * _LINEA_CAJA + "\n")
+    def fila(self, izq, der, negrita=False):
+        if negrita: self.e.bold(True)
+        self.e.text(izq + " " * max(1, _LINEA_CAJA - len(izq) - len(der)) + der + "\n")
+        if negrita: self.e.bold(False)
+    def plata(self, izq, x, negrita=False):
+        self.fila(izq, _plata_caja(x, self.sym), negrita)
+    def bytes(self):
+        return self.e.feed(3).cut().build()
+
+def _nombre_usuario(uid):
+    u = qone("SELECT nombre FROM usuarios WHERE id=?", (uid,))
+    return (u["nombre"] if u else "") or "-"
+
+def _papel_apertura(cfg, ap):
+    p = _PapelCaja(cfg, "APERTURA DE CAJA", ap["fecha"])
+    p.raya()
+    p.texto(f"Abierta: {_fh_caja(ap['created_at'])}")
+    p.texto(f"Usuario: {_nombre_usuario(ap['usuario_id'])}")
+    p.raya()
+    p.plata("Fondo inicial", ap.get("fondo_inicial") or 0, True)
+    return p.bytes()
+
+def _papel_reapertura(cfg, c):
+    p = _PapelCaja(cfg, "REAPERTURA DE CAJA", c["fecha"])
+    p.raya()
+    p.texto(f"Reabierta: {_fh_caja(c['reabierto_at'])}")
+    p.texto(f"Usuario: {c.get('reabierto_por') or '-'}")
+    p.texto(f"Motivo: {_txt_caja(c.get('reabierto_motivo') or '') or 'sin motivo'}")
+    p.raya()
+    p.plata("Fondo inicial (sin cambios)", c.get("fondo_inicial") or 0, True)
+    return p.bytes()
+
+def _resultado_cierre(c, sym):
+    """Observación del cierre según el efectivo contado."""
+    if c.get("efectivo_no_contado"):
+        return "Efectivo sin contar"
+    d = round(float(c.get("diferencia") or 0), 2)
+    return "Sin diferencia" if abs(d) < 0.005 else f"{'Faltante' if d < 0 else 'Sobrante'} {_plata_caja(abs(d), sym)}"
+
+def _papel_cierre(cfg, c):
+    """El cierre tal como quedó guardado. Cocina y Barra salen de la ventana exacta del cierre
+    (_ventana_de_cierre) y concilian con su total: Cocina + Barra - Descuentos (+ Ajuste, si algo se
+    modificó después) = Total. No imprime el efectivo esperado."""
+    p = _PapelCaja(cfg, "CIERRE DE CAJA", c["fecha"])
+    if c["reabierta"]:
+        p.texto(f"REEMPLAZADO: reabierto {_fh_caja(c.get('reabierto_at'))}", True)
+    p.raya()
+    if c.get("cierre_automatico"):
+        p.texto(f"Cierre automático (corte {_txt_corte(c['fecha'])})")
+        p.texto(f"{'No se pudo contar' if c['conteo_estado'] == 'sin_contar' else 'Contado'}: {_fh_caja(c['conteo_at'])}")
+        p.texto(f"Usuario: {c.get('conteo_por') or '-'}")
+    else:
+        p.texto(f"Cerrado: {_fh_caja(c['created_at'])}")
+        p.texto(f"Usuario: {_nombre_usuario(c['usuario_id'])}")
+    p.raya()
+    total = float(c["total_ventas"] or 0)
+    # efectivo cobrado = lo que el cierre sumó al fondo inicial (los importes guardados, no se recalculan)
+    efectivo = round(float(c["efectivo_esperado"] or 0) - float(c["fondo_inicial"] or 0), 2)
+    p.plata("Total ventas", total, True)
+    p.plata("  Efectivo", efectivo)
+    p.plata("  Transferencia", c["transferencia"] or 0)
+    if float(c["tarjeta"] or 0) or "tarjeta" in medios_activos():
+        p.plata("  Tarjeta", c["tarjeta"] or 0)
+    p.raya()
+    v = _ventas_por_sector(_ventana_de_cierre(c))
+    sect = {s["sector"]: s for s in v["sectores"]}
+    for k in ["cocina", "barra"] + [x for x in sect if x not in _ORDEN_SECTORES]:
+        s = sect.get(k) or {"importe": 0}
+        p.plata(_txt_caja(k.capitalize()), s["importe"])
+        if (s.get("mostrador") or {}).get("importe"):
+            p.e.text(f"  (mostrador {_plata_caja(s['mostrador']['importe'], p.sym)})\n")
+    if v["descuentos"]:
+        p.plata("Descuentos", -v["descuentos"])
+    ajuste = round(total - (v["subtotal"] - v["descuentos"]), 2)
+    if abs(ajuste) >= 0.005:
+        p.plata("Ajuste", ajuste)
+    p.plata("= Total", total, True)
+    p.raya()
+    p.plata("Fondo inicial", c["fondo_inicial"] or 0)
+    if c.get("efectivo_no_contado"):
+        p.fila("Efectivo contado", "Sin contar")
+    else:
+        p.plata("Efectivo contado", c["efectivo"] or 0)
+    p.texto(f"Obs.: {_resultado_cierre(c, p.sym)}", True)
+    if _txt_caja(c.get("observaciones") or ""):
+        p.texto(f"Obs.: {c['observaciones']}")
+    return p.bytes()
+
+def _cierre_imprimible(c):
+    """(mensaje, status) si ese cierre no se puede imprimir; None si se puede."""
+    if not c:
+        return "Cierre no encontrado", 404
+    if (c.get("version_calculo") or 1) < 2:
+        return "Ese cierre es de una versión anterior (otro cálculo): no se puede imprimir", 409
+    if c.get("conteo_estado") == "pendiente":
+        return "El cierre automático se imprime al cargar el conteo del efectivo", 409
+    return None
+
+@app.get("/api/caja/impresion")
+@auth_required
+@role(*_ROLES_CAJA, msg=_MSG_VENTAS)
+def caja_impresion_estado():
+    """Para los botones Reimprimir: {activa, impreso_at} del cierre ?cierre=<id> o, sin él, de la apertura
+    del turno abierto. activa = la impresión de caja está prendida, hay impresora y eso se puede imprimir."""
+    cid = request.args.get("cierre", type=int)
+    if cid is None:
+        ap = _estado_caja()["turno"]
+        tipo, ref, puede = "apertura", ap["id"] if ap else 0, bool(ap)
+    else:
+        c = row_to_dict(qone("SELECT * FROM cierres_caja WHERE id=?", (cid,)))
+        tipo, ref, puede = "cierre", cid, _cierre_imprimible(c) is None
+    u = qone("SELECT impreso_at FROM impresiones_caja WHERE tipo=? AND ref_id=? ORDER BY id DESC LIMIT 1", (tipo, ref))
+    return jsonify({"activa": puede and _caja_imprime(get_config_dict()), "impreso_at": u["impreso_at"] if u else None})
+
+@app.post("/api/caja/imprimir")
+@auth_required
+@role(*_ROLES_CAJA, msg=_MSG_VENTAS)
+def caja_imprimir():
+    """{tipo: apertura | reapertura | cierre, id: del cierre (reapertura y cierre)}. La apertura es la del
+    turno abierto. Con la impresión de caja apagada o sin impresora: {ok, impreso: false}, sin error."""
+    d = request.get_json(silent=True)
+    d = d if isinstance(d, dict) else {}
+    tipo, cid = d.get("tipo"), d.get("id")
+    if not isinstance(tipo, str) or tipo not in _QUE_CAJA:
+        return jsonify({"error": "tipo tiene que ser apertura, reapertura o cierre"}), 400
+    if tipo != "apertura" and (isinstance(cid, bool) or not isinstance(cid, int)):
+        return jsonify({"error": "Falta el id del cierre"}), 400
+    cfg = get_config_dict()
+    if not _caja_imprime(cfg):
+        return jsonify({"ok": True, "impreso": False})
+    if tipo == "apertura":
+        fila = _estado_caja()["turno"]
+        if not fila:
+            return jsonify({"error": "No hay un turno abierto"}), 409
+    else:
+        fila = row_to_dict(qone("SELECT * FROM cierres_caja WHERE id=?", (cid,)))
+        no = _cierre_imprimible(fila)
+        if no is None and tipo == "reapertura" and not fila["reabierta"]:
+            no = ("Ese cierre no fue reabierto", 409)
+        if no:
+            return jsonify({"error": no[0]}), no[1]
+    cfg = _cfg_impresora_caja(cfg)
+    datos = {"apertura": _papel_apertura, "reapertura": _papel_reapertura, "cierre": _papel_cierre}[tipo](cfg, fila)
+    try:
+        _enviar_impresora(datos, cfg)
+    except Exception as ex:
+        return jsonify({"error": _fallo_impresora(ex, cfg, f"{tipo.capitalize()} de caja")}), 500
+    ahora = _ts(_ahora())
+    q("INSERT INTO impresiones_caja (tipo, ref_id, impreso_at, usuario) VALUES (?,?,?,?)",
+      (tipo, fila["id"], ahora, g.user.get("nombre", "")))
+    log_action(f"Imprimió {_QUE_CAJA[tipo]} de caja", f"Jornada {fila['fecha']}")
+    return jsonify({"ok": True, "impreso": True, "impreso_at": ahora})
 
 
 # ─── BAR ──────────────────────────────────────────────────────────────────────

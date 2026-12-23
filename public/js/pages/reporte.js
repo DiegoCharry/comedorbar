@@ -597,8 +597,10 @@ Pages.reporte._detalleCierre = function(i) {
           ${c.reabierto_motivo ? `<br>Motivo: ${esc(c.reabierto_motivo)}` : ''}
           <br><span style="color:var(--text3)">No cuenta: lo reemplaza el cierre vigente de esa jornada.</span></div>`
         : c.veces_reabierto ? `<div style="margin-top:10px;font-size:12px;color:var(--amber)">Reabierto ${c.veces_reabierto} ${c.veces_reabierto === 1 ? 'vez' : 'veces'}: este cierre incluye todo el turno.</div>` : ''}`,
-    footer: `<button class="btn btn-primary" onclick="UI.closeModal(this)">Cerrar</button>`
+    footer: `<span data-imp-caja="cierre:${c.id}" style="display:contents"></span>
+             <button class="btn btn-primary" onclick="UI.closeModal(this)">Cerrar</button>`
   });
+  Pages.caja._botonImprimir();
 };
 
 Pages.reporte._print = function() {

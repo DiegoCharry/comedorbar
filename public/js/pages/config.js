@@ -235,6 +235,24 @@ Pages.config = async function() {
               </div>
             </div>
           </div>
+          <div id="cfg-caja-imp" style="display:flex;align-items:center;gap:12px 16px;flex-wrap:wrap;margin-top:16px;padding:12px 14px;background:var(--bg3);border:1px solid var(--border);border-radius:var(--radius)">
+            <label class="cfg-toggle" style="margin:0;flex-shrink:0">
+              <input type="checkbox" id="cfg-imprimir-caja" ${cfg.imprimir_caja !== '0' ? 'checked' : ''}
+                onchange="Pages.config._guardarCaja(this, 'imprimir_caja', this.checked ? '1' : '0')">
+              <span class="cfg-toggle-track"></span>
+            </label>
+            <label for="cfg-imprimir-caja" style="cursor:pointer;flex:1 1 220px;min-width:0">
+              <div style="font-size:13px;font-weight:600;color:var(--text)">Imprimir apertura y cierre de caja</div>
+              <div style="font-size:11px;color:var(--text3);margin-top:2px">También la reapertura. Se guarda al tocarlo</div>
+            </label>
+            <div class="form-group" style="margin:0;flex:1 1 200px;min-width:0">
+              <label for="cfg-impresora-caja">IMPRESORA DE CAJA</label>
+              <select class="form-control" id="cfg-impresora-caja" onchange="Pages.config._guardarCaja(this, 'impresora_caja', this.value)">
+                <option value="principal" ${cfg.impresora_caja !== 'barra' ? 'selected' : ''}>Principal (la de cocina)</option>
+                <option value="barra" ${cfg.impresora_caja === 'barra' ? 'selected' : ''}>Barra</option>
+              </select>
+            </div>
+          </div>
         </div>
       </div>
       </div>
@@ -617,6 +635,19 @@ Pages.config._toggleSector = async function(sector, activa) {
     await API.put('/api/config', { [key]: activa ? '1' : '0' });
     UI.toast(`Sector ${sector} ${activa ? 'activado' : 'desactivado'}`);
   } catch(e) { UI.toast(e.message, 'error'); }
+};
+
+/* Impresos de caja: se guardan al tocarlos; si el servidor no los guarda, el control vuelve atrás. */
+Pages.config._guardarCaja = async function(el, clave, valor) {
+  try {
+    await API.put('/api/config', { [clave]: valor });
+    UI.toast(clave === 'impresora_caja' ? 'Impresora de caja guardada'
+      : `Impresión de apertura y cierre ${valor === '1' ? 'activada' : 'desactivada'}`);
+  } catch(e) {
+    if (el.type === 'checkbox') el.checked = !el.checked;
+    else el.value = valor === 'barra' ? 'principal' : 'barra';
+    UI.toast(e.message, 'error');
+  }
 };
 
 Pages.config._guardarSector = async function(sector) {
