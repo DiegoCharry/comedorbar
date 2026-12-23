@@ -8078,7 +8078,7 @@ def _enviar_impresora(datos: bytes, cfg: dict):
 # el texto crudo queda en el Registro («Error de impresora») para soporte. Una excepción
 # que no se reconoce sale como antes (str(ex)).
 _WINERR_IMPRESORA = {
-    1801: "Windows no encuentra la impresora «{nombre}»: revisá el nombre en Configuración › Impresoras",
+    1801: "Windows no encuentra la impresora «{nombre}»: revisá el nombre en Configuración › Sectores de Comanda",
     5:    "Windows no dio permiso para usar la impresora «{nombre}»",
     1722: "el servicio de impresión de Windows no responde: reiniciá la PC o la cola de impresión",
     1726: "el servicio de impresión de Windows no responde: reiniciá la PC o la cola de impresión",
@@ -8105,9 +8105,9 @@ def _motivo_impresora(ex, cfg=None):
         if isinstance(ex, (socket.timeout, TimeoutError)):
             return f"la impresora de red ({ip}) no responde: revisá que esté prendida y conectada"
         if isinstance(ex, ConnectionRefusedError):
-            return f"la impresora de red ({ip}) rechazó la conexión: revisá la IP en Configuración › Impresoras"
+            return f"la impresora de red ({ip}) rechazó la conexión: revisá la IP en Configuración › Sectores de Comanda"
         if isinstance(ex, socket.gaierror):
-            return f"no se encuentra «{ip}» en la red: revisá la IP en Configuración › Impresoras"
+            return f"no se encuentra «{ip}» en la red: revisá la IP en Configuración › Sectores de Comanda"
         if isinstance(ex, OSError) and (getattr(ex, "winerror", None) in _SOCK_ERR_INALCANZABLE
                                         or getattr(ex, "errno", None) in _SOCK_ERR_INALCANZABLE):
             return f"no se llega a la impresora de red ({ip}): revisá el cable o el wifi"
