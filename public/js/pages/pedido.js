@@ -407,11 +407,19 @@ Pages.pedido.enviarCocina = async function(ordenId, despues) {
 
 Pages.pedido._unidadesSinEnviar = ord => ((ord && ord.items) || []).filter(i => !i.enviado_cocina && (i.cantidad || 0) > 0)
                                                                .reduce((s, i) => s + (i.cantidad || 0), 0);
-/* «No se pudo imprimir la comanda (detalle). N unidades siguen sin enviar.» */
+/* «No se pudo imprimir la comanda (detalle). N unidades siguen sin enviar.»
+   Si fallan las dos impresoras («Cocina: …; Barra: …», 1.0.21): un renglón por sector, mismo texto. */
 Pages.pedido._txtNoImprimio = function(detalle) {
   const pend = Pages.pedido._unidadesSinEnviar(Pages.pedido._orden);
+  const resto = pend ? `${pend} unidad${pend !== 1 ? 'es siguen' : ' sigue'} sin enviar.` : '';
+  const d = String(detalle ?? ''), i = d.indexOf('; Barra: ');
+  if (d.startsWith('Cocina: ') && i > 0) {
+    const fila = t => `<br><span class="comanda-falla-sector" style="color:var(--text3)">${UI.fmt.esc(t)}</span>`;
+    return `<b>No se pudo imprimir la comanda</b>:${fila(d.slice(0, i))}${fila(d.slice(i + 2))}
+          ${resto ? `<br>${resto}` : ''}`;
+  }
   return `<b>No se pudo imprimir la comanda</b> <span style="color:var(--text3)">(${UI.fmt.esc(detalle)})</span>.
-          ${pend ? `${pend} unidad${pend !== 1 ? 'es siguen' : ' sigue'} sin enviar.` : ''}`;
+          ${resto}`;
 };
 
 Pages.pedido._avisoComandaFallo = function(ordenId, detalle, despues) {
