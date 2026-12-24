@@ -69,6 +69,8 @@ Pages.reporte._load = async function() {
     const parcAnTxt = pa => pa && pa.cantidad ? `Parciales anulados: ${pa.cantidad} (${UI.money(pa.total, sym)})` : '';
     const delivCanTxt = dc => dc && dc.cantidad ? `Deliveries cancelados: ${dc.cantidad} (${UI.money(dc.total, sym)})` : '';
     const delivCanRep = delivCanTxt(rep.deliveries_cancelados);
+    const cantAnul = [rep.fichas_anuladas, rep.mesas_anuladas, rep.parciales_anulados, rep.deliveries_cancelados]
+      .reduce((s, x) => s + ((x && x.cantidad) || 0), 0);
     const dvList        = delivery || [];
     const cantCobros    = mesas.length + dvList.length;
     // Ticket promedio POR VISITA: los cobros parciales de una mesa son una sola visita
@@ -143,11 +145,11 @@ Pages.reporte._load = async function() {
       const sumC = por_dia.reduce((s,d)=>s+d.cant,0);
 
       porDiaHtml = `
-        <div class="card" style="margin-bottom:14px">
-          <div class="card-header">
+        <details class="card rep-sec">
+          <summary class="card-header">
             <div class="card-title">📅 Ventas por día</div>
             <span class="badge" style="background:var(--bg3);color:var(--text2);border:1px solid var(--border)">${por_dia.length} día${por_dia.length!==1?'s':''}</span>
-          </div>
+          </summary>
           <div class="table-wrap">
             <table>
               <thead><tr>
@@ -171,7 +173,7 @@ Pages.reporte._load = async function() {
               </tr></tfoot>
             </table>
           </div>
-        </div>`;
+        </details>`;
     }
 
     /* ── Top productos ── */
@@ -262,8 +264,16 @@ Pages.reporte._load = async function() {
 
     content.innerHTML = `
 
+      <!-- Totales del período: los mismos importes que «Imprimir resumen» -->
+      ${Pages.reporte._totales(rep, sym)}
+
+      <!-- El detalle, en secciones plegadas -->
       <!-- ① Stats principales -->
-      <div class="stats-row">
+      <details class="card rep-sec" id="rep-sec-detalle">
+      <summary class="card-header"><div class="card-title">📊 Detalle del período</div>
+        ${cantAnul ? `<span class="badge badge-amber">${cantAnul} ${cantAnul === 1 ? 'anulación' : 'anulaciones'}</span>` : ''}
+        ${esRango ? '' : cierre ? `<span class="badge badge-green">Cerrado</span>` : `<span class="badge badge-amber">Sin cierre</span>`}</summary>
+      <div class="stats-row" style="margin:0">
         <div class="stat-card">
           <div class="stat-label">Mesas</div>
           <div class="stat-value">${UI.money(totalMesas, sym)}</div>
@@ -306,25 +316,26 @@ Pages.reporte._load = async function() {
           <div class="stat-sub" id="rep-parciales-anulados">${rep.parciales_anulados.cantidad} parcial${rep.parciales_anulados.cantidad !== 1 ? 'es' : ''} · no suman</div>
         </div>` : ''}
       </div>
+      </details>
 
       <!-- ② Formas de pago -->
       ${fpCards ? `
-      <div class="card" style="margin-bottom:14px">
-        <div class="card-header"><div class="card-title">💳 Ingresos por forma de pago</div></div>
-        <div class="stats-row" style="margin:0;padding:0 14px 14px">${fpCards}</div>
-      </div>` : ''}
+      <details class="card rep-sec">
+        <summary class="card-header"><div class="card-title">💳 Ingresos por forma de pago</div></summary>
+        <div class="stats-row" style="margin:0">${fpCards}</div>
+      </details>` : ''}
 
       <!-- ③ Ventas por día (solo rango) -->
       ${porDiaHtml}
 
       <!-- ④ Historial de cierres -->
-      <div class="card" style="margin-bottom:14px">
-        <div class="card-header">
+      <details class="card rep-sec">
+        <summary class="card-header">
           <div class="card-title">📋 Historial de Cierres</div>
           <span class="badge" style="background:var(--bg3);color:var(--text2);border:1px solid var(--border)">
             ${historial.length} cierre${historial.length !== 1 ? 's' : ''}
           </span>
-        </div>
+        </summary>
         <div class="table-wrap" style="max-height:420px;overflow-y:auto">
           <table>
             <thead><tr>
@@ -342,17 +353,16 @@ Pages.reporte._load = async function() {
             ${histTotales}
           </table>
         </div>
-      </div>
+      </details>
 
-      <!-- ⑤ Top productos + Barra (2 col) -->
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;align-items:start;margin-bottom:14px">
+      <!-- ⑤ Top productos + Barra -->
 
         <!-- Top 10 productos -->
-        <div class="card">
-          <div class="card-header">
+        <details class="card rep-sec">
+          <summary class="card-header">
             <div class="card-title">🏆 Top productos</div>
             <span class="badge" style="background:var(--bg3);color:var(--text2);border:1px solid var(--border)">${topList.length}</span>
-          </div>
+          </summary>
           <div class="table-wrap" style="max-height:380px;overflow-y:auto">
             <table>
               <thead><tr>
@@ -364,15 +374,15 @@ Pages.reporte._load = async function() {
               <tbody>${topFilas}</tbody>
             </table>
           </div>
-        </div>
+        </details>
 
         <!-- Barra -->
-        <div class="card">
-          <div class="card-header">
+        <details class="card rep-sec">
+          <summary class="card-header">
             <div class="card-title">🍺 Barra</div>
             <span class="badge" style="background:var(--bg3);color:var(--text2);border:1px solid var(--border)">${bar.reduce((s,b)=>s+b.qty,0)} ítems · ${bar.length} prod.</span>
             <span class="badge" style="background:var(--blue);color:#fff;margin-left:4px">${UI.money(totalBar, sym)}</span>
-          </div>
+          </summary>
           <div class="table-wrap" style="max-height:420px;overflow-y:auto">
             <table>
               <thead><tr>
@@ -400,47 +410,43 @@ Pages.reporte._load = async function() {
             </table>
             ${anuladasRep ? `<div id="rep-anuladas" style="padding:8px 4px 0;font-size:12px;color:var(--amber)">${anuladasRep} — no suman en los totales.</div>` : ''}
           </div>
-        </div>
-
-      </div>
+        </details>
 
       <!-- Ventas por sector (unidades e importe; concilia con el total de ventas) -->
       ${Pages.reporte._porSector(rep.por_sector, sym)}
 
       <!-- ⑥ Mesas cobradas + Delivery -->
       ${esRango ? `
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;align-items:start">
-        <div class="card">
-          <div class="card-header">
+        <details class="card rep-sec">
+          <summary class="card-header">
             <div class="card-title">Mesas cobradas</div>
             <span class="badge badge-amber">${UI.money(totalMesas, sym)}</span>
-          </div>
+          </summary>
           <div style="padding:20px;text-align:center;color:var(--text3)">
             <div style="font-size:28px;margin-bottom:8px">📋</div>
             <div style="font-size:13px;margin-bottom:4px">${mesas.length} cobro${mesas.length!==1?'s':''} en el período</div>
             <div style="font-size:11px">Seleccioná un día específico para ver el detalle completo</div>
           </div>
-        </div>
-        <div class="card">
-          <div class="card-header">
+        </details>
+        <details class="card rep-sec">
+          <summary class="card-header">
             <div class="card-title">🛵 Delivery</div>
             <span class="badge" style="background:var(--green);color:#fff">${UI.money(totalDelivery, sym)}</span>
-          </div>
+          </summary>
           <div style="padding:20px;text-align:center;color:var(--text3)">
             <div style="font-size:28px;margin-bottom:8px">🛵</div>
             <div style="font-size:13px;margin-bottom:4px">${dvList.length} pedido${dvList.length!==1?'s':''} en el período</div>
             <div style="font-size:11px">Seleccioná un día específico para ver el detalle completo</div>
           </div>
-        </div>
-      </div>` : `
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;align-items:start">
+        </details>
+      ` : `
 
         <!-- Mesas (detalle solo en vista de 1 día) -->
-        <div class="card">
-          <div class="card-header">
+        <details class="card rep-sec">
+          <summary class="card-header">
             <div class="card-title">Mesas cobradas</div>
             <span class="badge badge-amber">${UI.money(totalMesas, sym)}</span>
-          </div>
+          </summary>
           <div class="table-wrap" style="max-height:420px;overflow-y:auto">
             <table>
               <thead><tr>
@@ -472,14 +478,14 @@ Pages.reporte._load = async function() {
               </tr></tfoot>` : ''}
             </table>
           </div>
-        </div>
+        </details>
 
         <!-- Delivery (detalle solo en vista de 1 día) -->
-        <div class="card">
-          <div class="card-header">
+        <details class="card rep-sec">
+          <summary class="card-header">
             <div class="card-title">🛵 Delivery</div>
             <span class="badge" style="background:var(--green);color:#fff">${UI.money(totalDelivery, sym)}</span>
-          </div>
+          </summary>
           <div class="table-wrap" style="max-height:420px;overflow-y:auto">
             <table>
               <thead><tr>
@@ -506,9 +512,8 @@ Pages.reporte._load = async function() {
               </tr></tfoot>` : ''}
             </table>
           </div>
-        </div>
-
-      </div>`}
+        </details>
+      `}
 `;
 
     Pages.reporte._desde = desde;
@@ -517,6 +522,32 @@ Pages.reporte._load = async function() {
   } catch(e) {
     content.innerHTML = `<div class="empty-state"><p class="text-red">${UI.fmt.esc(e.message)}</p></div>`;
   }
+};
+
+/* Totales del período, arriba de todo. Sale de los mismos datos que el resumen impreso: Cocina, Barra, mostrador,
+   descuentos y ajuste son los de _ventas_por_sector (por_sector); el QR viejo cuenta como transferencia. */
+Pages.reporte._totales = function(rep, sym) {
+  const v = rep.por_sector, imp = {}, medios = {};
+  v.sectores.forEach(s => { imp[s.sector] = s.importe; });
+  (rep.por_forma_pago || []).forEach(f => { const m = f.forma_pago === 'qr' ? 'transferencia' : f.forma_pago; medios[m] = (medios[m] || 0) + f.monto; });
+  const mostrador = v.sectores.reduce((a, s) => a + (s.mostrador ? s.mostrador.importe : 0), 0);
+  const nom  = s => UI.fmt.esc(s.charAt(0).toUpperCase() + s.slice(1));
+  const plata = n => `${n < 0 ? '-' : ''}${UI.money(Math.abs(n), sym)}`;      // -$700, como en el papel
+  const fila = (k, txt, val) => `<div class="rep-tot-fila" data-k="${UI.fmt.esc(k)}"><span>${txt}</span><b class="font-mono">${val}</b></div>`;
+  const fijos = ['efectivo', 'transferencia', ...(UI.mediosActivos().includes('tarjeta') || medios.tarjeta ? ['tarjeta'] : [])];
+  const otros = Object.keys(medios).filter(m => !['efectivo', 'transferencia', 'tarjeta'].includes(m)).sort();
+  return `<div class="card rep-totales" id="rep-totales">
+      <div class="rep-tot-total" data-k="total"><span>Total ventas</span><b class="font-mono">${UI.money(v.total, sym)}</b></div>
+      <div>${[...fijos, ...otros].map(m => fila(m, UI.fmt.esc(UI.medioNombre(m)), UI.money(medios[m], sym))).join('')}</div>
+      <div>
+        ${fila('cocina', 'Cocina', UI.money(imp.cocina, sym))}
+        ${fila('barra', `Barra <small data-k="mostrador">(mostrador ${UI.money(mostrador, sym)})</small>`, UI.money(imp.barra, sym))}
+        ${Object.keys(imp).filter(s => s !== 'cocina' && s !== 'barra').sort().map(s => fila(s, nom(s), UI.money(imp[s], sym))).join('')}
+        ${fila('descuentos', 'Descuentos', plata(-v.descuentos))}
+        ${v.ajuste ? fila('ajuste', 'Ajuste', plata(v.ajuste)) : ''}
+        ${fila('delivery', 'Delivery <small>(incluido arriba)</small>', UI.money(rep.total_delivery, sym))}
+      </div>
+    </div>`;
 };
 
 /* Ventas por sector: por producto, unidades e importe; fichas de barra como
@@ -543,9 +574,9 @@ Pages.reporte._porSector = function(v, sym) {
     }
     return h;
   }).join('');
-  return `<div class="card" id="rep-por-sector" style="margin-bottom:14px">
-      <div class="card-header"><div class="card-title">Ventas por sector</div>
-        <span class="badge" style="background:var(--bg3);color:var(--text2);border:1px solid var(--border)">${v.sectores.reduce((a, s) => a + s.unidades, 0)} unid.</span></div>
+  return `<details class="card rep-sec" id="rep-por-sector">
+      <summary class="card-header"><div class="card-title">Ventas por sector</div>
+        <span class="badge" style="background:var(--bg3);color:var(--text2);border:1px solid var(--border)">${v.sectores.reduce((a, s) => a + s.unidades, 0)} unid.</span></summary>
       <div class="table-wrap"><table>
         <thead><tr><th>Producto</th><th style="text-align:center">Unid.</th><th style="text-align:right">Importe</th></tr></thead>
         <tbody>${filas || '<tr><td colspan="3" style="text-align:center;color:var(--text3);padding:20px">Sin ventas en el período</td></tr>'}</tbody>
@@ -556,7 +587,7 @@ Pages.reporte._porSector = function(v, sym) {
           ${tr('<b>Total</b> (= total de ventas)', '', `<b>${UI.money(v.total, sym)}</b>`)}
         </tfoot>
       </table></div>
-    </div>`;
+    </details>`;
 };
 
 /* ── Imprimir ──────────────────────────────────────────────── */
@@ -633,7 +664,7 @@ Pages.reporte._imprimirResumen = function() {
   };
   if (dias <= 7) return enviar();
   // unas 22 líneas de 3,75 mm por día
-  UI.confirm(`El resumen de ${dias} días puede ocupar hasta unos <b>${String(Math.ceil(dias * 22 * 3.75 / 100) / 10).replace('.', ',')} metros</b> de papel. ¿Imprimirlo?`, enviar);
+  UI.confirm(`El resumen de ${dias} días puede ocupar hasta unos <b>${String(Math.ceil(dias * 22 * 3.75 / 100) / 10).replace('.', ',')} metros</b> de papel. ¿Imprimirlo?`, enviar, 'btn-primary');
 };
 
 Pages.reporte._desde = null;

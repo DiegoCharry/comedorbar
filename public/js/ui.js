@@ -122,13 +122,14 @@ const UI = {
   closeAllModals() { [...this._modals].forEach(m => this.closeModal(m)); },
 
   /* ── Confirm ────────────────────────────────────── */
-  confirm(msg, action) {
+  /* clase: color del botón (por defecto el rojo de lo destructivo) */
+  confirm(msg, action, clase = 'btn-danger') {
     const ov = this.modal({
       title: 'Confirmar',
       size: 'modal-sm', cierre: 'fuera',
       body: `<p style="color:var(--text2)">${msg}</p>`,
       footer: `<button class="btn btn-ghost" onclick="UI.closeModal(this)">Cancelar</button>
-               <button class="btn btn-danger" id="_confirm_btn">Confirmar</button>`
+               <button class="btn ${clase}" id="_confirm_btn">Confirmar</button>`
     });
     ov.querySelector('#_confirm_btn').onclick = () => { this.closeModal(ov); action(); };
   },
