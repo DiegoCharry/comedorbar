@@ -826,6 +826,9 @@ def _migrar_formatos(db):
     ccols = [r[1] for r in db.execute("PRAGMA table_info(categorias)").fetchall()]
     if "usa_formatos" not in ccols:
         db.execute("ALTER TABLE categorias ADD COLUMN usa_formatos INTEGER NOT NULL DEFAULT 0")
+    # 1.0.21: «Permitir modificar por cajero» (ver PRODUCTOS DEL CAJERO)
+    if "cajero_edita" not in ccols:
+        db.execute("ALTER TABLE categorias ADD COLUMN cajero_edita INTEGER NOT NULL DEFAULT 0")
     db.execute("""CREATE TABLE IF NOT EXISTS formatos (
         id            INTEGER PRIMARY KEY AUTOINCREMENT,
         categoria_id  INTEGER NOT NULL REFERENCES categorias(id),
@@ -3360,7 +3363,10 @@ def _recalc(oid):
 @app.get("/api/productos/categorias")
 @auth_required
 def get_cats():
-    return jsonify(rows_to_list(q("SELECT * FROM categorias WHERE activa=1 ORDER BY orden,nombre")))
+    cats = rows_to_list(q("SELECT * FROM categorias WHERE activa=1 ORDER BY orden,nombre"))
+    for c in cats:                     # cajero_edita solo viaja si está prendido
+        if not c.get("cajero_edita"): c.pop("cajero_edita", None)
+    return jsonify(cats)
 
 _RE_COLOR_CAT = _re_red.compile(r"#[0-9A-Fa-f]{6}")
 _MSG_COLOR_CAT = "El color tiene que ser #rrggbb (por ejemplo #1a3a5c). No se guardó ningún cambio."
@@ -3411,7 +3417,7 @@ def delete_cat(cid):
         q("UPDATE productos SET categoria_id=? WHERE categoria_id=?", (sin_id, cid))
         for pid in movidos:                     # pasan a "Sin Categoría": sin formatos de esta
             _descartar_formatos_ajenos(pid, motivo="se borró su categoría")
-    q("UPDATE categorias SET activa=0 WHERE id=?", (cid,))
+    q("UPDATE categorias SET activa=0,cajero_edita=0 WHERE id=?", (cid,))
     # Formatos de la categoria: se desactivan si alguna venta los usa (la foto los nombra);
     # sin uso se borran (con la configuracion de productos que quedara).
     for f in rows_to_list(q("SELECT id,nombre FROM formatos WHERE categoria_id=?", (cid,))):
@@ -3557,6 +3563,7 @@ def _productos_para(prods):
 @app.post("/api/productos")
 @auth_required
 def create_producto():
+    if g.user["rol"] == "caja": return _cajero_crear_producto()
     if g.user["rol"] not in ("admin","owner"): return jsonify({"error":"Sin permiso"}), 403
     d   = request.form
     precio = d.get("precio_base", d.get("precio"))     # precio = precio_base (factor 1)
@@ -3591,6 +3598,7 @@ def _precio_base_valido(v):
 @app.put("/api/productos/<int:pid>")
 @auth_required
 def update_producto(pid):
+    if g.user["rol"] == "caja": return _cajero_editar_producto(pid)
     if g.user["rol"] not in ("admin","owner"): return jsonify({"error":"Sin permiso"}), 403
     old = row_to_dict(qone("SELECT * FROM productos WHERE id=?", (pid,)))
     if not old: return jsonify({"error":"No encontrado"}), 404
@@ -3639,9 +3647,153 @@ def _descartar_formatos_ajenos(pid, motivo):
 @app.delete("/api/productos/<int:pid>")
 @auth_required
 def delete_producto(pid):
+    if g.user["rol"] == "caja": return _cajero_quitar_producto(pid)
     if g.user["rol"] not in ("admin","owner"): return jsonify({"error":"Sin permiso"}), 403
     q("UPDATE productos SET activo=0 WHERE id=?", (pid,))
     return jsonify({"ok":True})
+
+# ─── PRODUCTOS DEL CAJERO (1.0.21) ────────────────────────────────────────────
+# categorias.cajero_edita («Permitir modificar por cajero», 0 por defecto; lo cambian solo admin y
+# owner, nunca en una categoría con formatos). En esas categorías el cajero puede crear productos,
+# cambiarles nombre y precio, y quitarlos. Nada más: ni imagen, ni orden, ni descripción, ni moverlos.
+# Sin ninguna categoría permitida, el cajero recibe el mismo 403 de siempre.
+_MSG_CAJERO_FORMATOS = "«{}» vende en formatos: ahí los precios los maneja administración y no se puede permitir que los modifique el cajero"
+
+@app.put("/api/productos/categorias/<int:cid>/cajero")
+@auth_required
+@role(*_ROLES_ADMIN, msg="Solo administración y owner pueden permitir que el cajero modifique una categoría")
+def set_categoria_cajero(cid):
+    """{cajero_edita: true|false}"""
+    v = _json_obj().get("cajero_edita")
+    if not isinstance(v, bool):
+        return jsonify({"error": "Falta cajero_edita (true o false)"}), 400
+    def hacer(db):
+        cat = db.execute("SELECT * FROM categorias WHERE id=? AND activa=1", (cid,)).fetchone()
+        if not cat:
+            raise _Rechazo("Categoría no encontrada", 404)
+        if v and cat["usa_formatos"]:
+            raise _Rechazo(_MSG_CAJERO_FORMATOS.format(cat["nombre"]), 400)
+        db.execute("UPDATE categorias SET cajero_edita=? WHERE id=?", (int(v), cid))
+        return cat["nombre"], bool(cat["cajero_edita"]) != v
+    r = _en_tx(hacer, ocupada=_MSG_PROD_OCUPADO)
+    if not isinstance(r[0], str): return r
+    if r[1]:
+        log_action("Permiso del cajero en categoría", f"{r[0]}: «Permitir modificar por cajero» {'activado' if v else 'desactivado'}{_rol_log()}")
+    return jsonify({"ok": True, "cajero_edita": v})
+
+_MSG_PROD_OCUPADO = "El sistema está ocupado con otra operación: probá de nuevo. No se guardó ningún cambio."
+_ROL_NOMBRE = {"caja": "Cajero", "admin": "Administrador", "owner": "Owner"}
+
+def _rol_log():
+    return f" — rol: {_ROL_NOMBRE.get(g.user['rol'], g.user['rol'])}"
+
+def _cats_cajero(db=None):
+    """{id: nombre} de las categorías que el cajero puede modificar."""
+    sql = "SELECT id,nombre FROM categorias WHERE activa=1 AND cajero_edita=1 AND usa_formatos=0"
+    return {r["id"]: r["nombre"] for r in (db.execute(sql).fetchall() if db else q(sql))}
+
+def _cajero_datos(permitidos):
+    """El formulario del cajero, ya validado: {nombre?, precio?, categoria_id?}. Un campo de más se
+    rechaza (no se ignora): el cajero no puede creer que guardó algo que no se guardó."""
+    d = request.form
+    if (set(d) | set(request.files)) - set(permitidos) - {"precio_base"}:
+        raise _Rechazo("El cajero solo puede cambiar el nombre y el precio", 403)
+    out = {}
+    if "nombre" in d:
+        out["nombre"] = " ".join(_nfc(_sin_control(d["nombre"])).split())
+        if not out["nombre"]: raise _Rechazo("El producto necesita un nombre", 400)
+        if len(out["nombre"]) > 80: raise _Rechazo("El nombre puede tener hasta 80 caracteres", 400)
+    if "precio" in d or "precio_base" in d:
+        try: out["precio"] = _precio_base_valido(d.get("precio_base", d.get("precio")))
+        except PrecioError as ex: raise _Rechazo(str(ex), 400)
+    if "categoria_id" in d:
+        try: out["categoria_id"] = int(d["categoria_id"])
+        except ValueError: raise _Rechazo("Categoría inválida", 400)
+    return out
+
+def _cajero_en_tx(fn):
+    """fn(db, cats) en una transacción. 403 si no hay ninguna categoría permitida."""
+    def hacer(db):
+        cats = _cats_cajero(db)
+        if not cats: raise _Rechazo("Sin permiso", 403)
+        return fn(db, cats)
+    return _en_tx(hacer, ocupada=_MSG_PROD_OCUPADO)
+
+def _cajero_producto_en(db, cats, pid):
+    p = db.execute("SELECT * FROM productos WHERE id=? AND activo=1", (pid,)).fetchone()
+    if not p: raise _Rechazo("El producto ya no está: actualizá la pantalla", 404)
+    if p["categoria_id"] not in cats: raise _Rechazo("El cajero no puede modificar los productos de esta categoría", 403)
+    return p
+
+def _cajero_nombre_libre(db, nombre, cat_id, cat, salvo=None):
+    """Dos productos activos iguales en la categoría no; el de uno desactivado o borrado se reusa."""
+    for r in db.execute("SELECT id,nombre FROM productos WHERE categoria_id=? AND activo=1", (cat_id,)).fetchall():
+        if r["id"] != salvo and _nfc(r["nombre"]).strip().casefold() == nombre.casefold():
+            raise _Rechazo(f"Ya hay un producto «{r['nombre']}» en {cat}", 409)
+
+def _cajero_crear_producto():
+    def hacer(db, cats):
+        d = _cajero_datos(("nombre", "precio", "categoria_id"))
+        if len(d) < 3: raise _Rechazo("Nombre, precio y categoría requeridos", 400)
+        cat = cats.get(d["categoria_id"])
+        if not cat: raise _Rechazo("El cajero no puede agregar productos en esta categoría", 403)
+        _cajero_nombre_libre(db, d["nombre"], d["categoria_id"], cat)
+        pid = db.execute("INSERT INTO productos (nombre,categoria_id,precio,descripcion,imagen) VALUES (?,?,?,'','')",
+                         (d["nombre"], d["categoria_id"], d["precio"])).lastrowid
+        return {"id": pid, "nombre": d["nombre"], "precio": d["precio"], "cat": cat}
+    r = _cajero_en_tx(hacer)
+    if not isinstance(r, dict): return r
+    log_action("Creó producto", f"{r['nombre']} ({r['cat']}) — precio base {_fmt_plata(r['precio'])}{_rol_log()}")
+    return jsonify({"id": r["id"], "imagen": ""})
+
+def _cajero_editar_producto(pid):
+    def hacer(db, cats):
+        p = _cajero_producto_en(db, cats, pid)
+        d = _cajero_datos(("nombre", "precio", "categoria_id"))
+        if d.get("categoria_id", p["categoria_id"]) != p["categoria_id"]:
+            raise _Rechazo("El cajero no puede mover productos de categoría", 403)
+        nombre, precio = d.get("nombre", p["nombre"]), d.get("precio", float(p["precio"] or 0))
+        cat = cats[p["categoria_id"]]
+        if nombre != p["nombre"]:
+            _cajero_nombre_libre(db, nombre, p["categoria_id"], cat, salvo=pid)
+        db.execute("UPDATE productos SET nombre=?,precio=? WHERE id=?", (nombre, precio, pid))
+        return {"antes": dict(p), "nombre": nombre, "precio": precio, "cat": cat}
+    r = _cajero_en_tx(hacer)
+    if not isinstance(r, dict): return r
+    a, det = r["antes"], []
+    if a["nombre"] != r["nombre"]: det.append(f"nombre → {r['nombre']}")
+    if float(a["precio"] or 0) != r["precio"]: det.append(f"precio base {_fmt_plata(a['precio'] or 0)} → {_fmt_plata(r['precio'])}")
+    if det:
+        log_action("Cambió producto", f"{a['nombre']} ({r['cat']}): {', '.join(det)}{_rol_log()}")
+    return jsonify({"ok": True, "imagen": a.get("imagen") or "", "formatos_descartados": []})
+
+def _cajero_quitar_producto(pid):
+    """Nunca se usó en una venta: se borra. Si no, se desactiva: las ventas lo referencian y conservan
+    el nombre y el precio con que se vendió. {resultado: borrado|en_uso|con_ventas, mensaje}"""
+    def hacer(db, cats):
+        p = _cajero_producto_en(db, cats, pid)
+        hay = lambda sql: db.execute(sql + " LIMIT 1", (pid,)).fetchone() is not None
+        mesa  = hay("SELECT 1 FROM orden_items i JOIN ordenes o ON o.id=i.orden_id WHERE i.producto_id=? AND i.cantidad>0 AND o.estado='abierta'")
+        deliv = hay("SELECT 1 FROM pedido_delivery_items i JOIN pedidos_delivery o ON o.id=i.pedido_id WHERE i.producto_id=? AND o.estado='pendiente'")
+        usado = any(hay(f"SELECT 1 FROM {t} WHERE producto_id=?") for t in ("orden_items", "pedido_delivery_items", "bar_ventas"))
+        res = "en_uso" if mesa or deliv else "con_ventas" if usado else "borrado"
+        if res == "borrado":
+            db.execute("DELETE FROM producto_formatos WHERE producto_id=?", (pid,))
+            try: db.execute("DELETE FROM productos WHERE id=?", (pid,))
+            except sqlite3.IntegrityError: res = "con_ventas"      # otra tabla lo referencia
+        if res != "borrado":
+            db.execute("UPDATE productos SET activo=0 WHERE id=?", (pid,))
+        donde = " y en ".join(x for x, si in (("una mesa abierta", mesa), ("un delivery pendiente", deliv)) if si)
+        return {"nombre": p["nombre"], "precio": p["precio"], "cat": cats[p["categoria_id"]], "res": res, "donde": donde}
+    r = _cajero_en_tx(hacer)
+    if not isinstance(r, dict): return r
+    n = r["nombre"]
+    msg, log = {
+        "en_uso":     (f"«{n}» está en {r['donde']}: se desactivó. Lo ya cargado se cobra igual; no se puede volver a vender.", f"desactivado (está en {r['donde']})"),
+        "con_ventas": (f"«{n}» figura en ventas o pedidos anteriores: se desactivó. Las ventas y los reportes no cambian.", "desactivado (figura en ventas o pedidos anteriores)"),
+        "borrado":    (f"«{n}» nunca se vendió: se borró.", "borrado (nunca se vendió)")}[r["res"]]
+    log_action("Quitó producto", f"{n} ({r['cat']}), precio base {_fmt_plata(r['precio'] or 0)}: {log}{_rol_log()}")
+    return jsonify({"ok": True, "resultado": r["res"], "mensaje": msg})
 
 # ─── Formatos: de categoria y de producto (solo admin/owner) ──────────────────
 # Todo cambio queda en el log con valor anterior y nuevo (el usuario lo pone log_action).
@@ -3705,6 +3857,8 @@ def set_formatos_categoria(cid):
         return jsonify({"error": "Falta la lista de formatos"}), 400
     si = lambda v: v in (True, 1, "1", "true")
     usa = 1 if si(d.get("usa_formatos", cat.get("usa_formatos"))) else 0
+    if usa and cat.get("cajero_edita"):
+        return jsonify({"error": f"El cajero puede modificar «{cat['nombre']}»: para vender en formatos, primero desactivá «Permitir modificar por cajero»"}), 400
     actuales = {f["id"]: f for f in rows_to_list(q("SELECT * FROM formatos WHERE categoria_id=?", (cid,)))}
     nuevos, nombres = [], set()
     try:
@@ -4089,6 +4243,7 @@ def simular_precios():
 # Hoja con los metadatos de categorías (orden, color, sector) en el Excel de
 # productos. Permite migrar el menú completo a una instalación nueva.
 _HOJA_CATEGORIAS = "_categorias"
+_TITULO_CAJERO   = "Cajero modifica"
 _TITULO_HUELLA   = "Instalación"
 
 def _huella_instalacion():
@@ -4126,7 +4281,8 @@ def export_productos():
     filas_cat = []
     for cat in cats:
         titulo = _titulo_hoja(cat["nombre"], usados)
-        filas_cat.append([titulo, cat["nombre"], cat["orden"], cat["color"] or "", cat.get("sector") or "cocina"])
+        filas_cat.append([titulo, cat["nombre"], cat["orden"], cat["color"] or "", cat.get("sector") or "cocina",
+                          "Sí" if cat.get("cajero_edita") else None])
         ws = wb.create_sheet(title=titulo)
         # Cabecera con estilo
         # "Precio base" = productos.precio (factor 1). Orden e ID van AL FINAL (E y F): un
@@ -4153,12 +4309,13 @@ def export_productos():
     ws = wb.create_sheet(title=_HOJA_CATEGORIAS)
     # Columna G: huella de la instalacion (G1 titulo, G2 valor). Una instalacion vieja lee
     # solo A-E de esta hoja.
-    ws.append(["Hoja", "Nombre", "Orden", "Color", "Sector", None, _TITULO_HUELLA])
+    # Columna F: «Permitir modificar por cajero», solo si alguna categoría lo tiene.
+    ws.append(["Hoja", "Nombre", "Orden", "Color", "Sector", _TITULO_CAJERO if any(f[5] for f in filas_cat) else None, _TITULO_HUELLA])
     for cell in ws[1]:
         cell.font = hdr_font
         cell.fill = hdr_fill
     for i, fila in enumerate(filas_cat):
-        ws.append(fila + [None, _huella_instalacion()] if i == 0 else fila)
+        ws.append(fila + [_huella_instalacion()] if i == 0 else fila)
     if not filas_cat:
         ws.append([None] * 6 + [_huella_instalacion()])
     ws.column_dimensions["A"].width = 32
@@ -4186,10 +4343,12 @@ def import_productos():
     # Sin esa hoja (Excel viejo): nombre de hoja = nombre de categoría.
     meta_cats = {}
     huella_xls = None
+    col_cajero = None
     if _HOJA_CATEGORIAS in wb.sheetnames:
         filas_meta = list(wb[_HOJA_CATEGORIAS].iter_rows(min_row=1, max_row=2, values_only=True))
         if filas_meta:
             tit = [str(x).strip() if x is not None else "" for x in filas_meta[0]]
+            col_cajero = tit.index(_TITULO_CAJERO) if _TITULO_CAJERO in tit else None
             if _TITULO_HUELLA in tit and len(filas_meta) > 1:
                 k = tit.index(_TITULO_HUELLA)
                 v = filas_meta[1][k] if k < len(filas_meta[1]) else None
@@ -4208,7 +4367,8 @@ def import_productos():
             if not re.fullmatch(r"#[0-9A-Fa-f]{6}", color): color = "#6b7280"
             sector = str(row[4]).strip().lower() if row[4] is not None else ""
             if sector not in ("cocina", "barra"): sector = "cocina"
-            meta_cats[hoja] = {"nombre": nombre or hoja, "orden": orden, "color": color, "sector": sector}
+            meta_cats[hoja] = {"nombre": nombre or hoja, "orden": orden, "color": color, "sector": sector,
+                               "cajero": col_cajero is not None and str(row[col_cajero] or "").strip().lower() in ("sí", "si")}
 
     # Los IDs (columna ID) solo valen si el Excel se exporto en ESTA instalacion.
     usar_ids = huella_xls is not None and hmac.compare_digest(huella_xls, _huella_instalacion())
@@ -4240,6 +4400,13 @@ def import_productos():
                             (cat_nombre, meta["orden"], meta["color"], meta["sector"]))
         else:
             cat_id = insert("INSERT INTO categorias (nombre,orden,color) VALUES (?,?,?)", (cat_nombre, 99, "#6b7280"))
+        # El permiso del cajero sigue la misma regla que orden/color/sector: se aplica al crear la
+        # categoría o si no tiene productos activos. En una con productos manda lo que tenga esta
+        # instalación: importar no lo prende. Y nunca lo apaga.
+        if meta and meta["cajero"] and qone("SELECT 1 FROM categorias WHERE id=? AND activa=1 AND cajero_edita=0 AND usa_formatos=0", (cat_id,)) \
+           and not qone("SELECT 1 FROM productos WHERE categoria_id=? AND activo=1", (cat_id,)):
+            q("UPDATE categorias SET cajero_edita=1 WHERE id=?", (cat_id,))
+            log_action("Permiso del cajero en categoría", f"{cat_nombre}: «Permitir modificar por cajero» activado (Excel importado){_rol_log()}")
 
         # Columnas: por TITULO si la fila 1 es de encabezados (Nombre, Precio base,
         # Descripcion, Imagen, Orden, ID, en cualquier orden); si no, por posicion A-F
@@ -5423,6 +5590,8 @@ def caja_estado():
         return jsonify(_estado_caja_mesero(est))
     est["conteos_pendientes"] = _conteos_pendientes()
     est["cierre"] = _con_reaperturas(est["cierre"])
+    if g.user.get("rol") == "caja" and _cats_cajero():
+        est["cajero_productos"] = True         # muestra Productos en su menú; sin permisos, no viaja
     return jsonify(est)
 
 def _estado_caja_mesero(est):

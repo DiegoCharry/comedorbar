@@ -1,5 +1,6 @@
 /* pages/productos.js */
 Pages.productos = async function() {
+  if (App.user()?.rol === 'caja') return Pages.productos._cajero();
   const content = document.getElementById('content');
   const hdrAct  = document.getElementById('header-actions');
 
@@ -36,6 +37,7 @@ Pages.productos = async function() {
               <button class="btn btn-ghost btn-sm" onclick="Pages.productos.editCat(${cat.id})">${UI.icons.edit}</button>
             </div>
           </div>
+          ${Pages.productos._permisoHtml(cat)}
           ${catProds.length === 0 ? '<p class="text-muted text-sm">Sin productos</p>' : `
           <div class="table-wrap">
             <table>
@@ -68,6 +70,97 @@ Pages.productos = async function() {
   } catch(e) {
     content.innerHTML = `<div class="empty-state"><p class="text-red">${UI.fmt.esc(e.message)}</p></div>`;
   }
+};
+
+/* ── «Permitir modificar por cajero» (1.0.21) ───────────────────────────────────
+   Interruptor por categoría, solo admin/owner. Con formatos no se puede (el servidor valida igual). */
+Pages.productos._permisoHtml = cat => `
+  <label class="cfg-toggle cat-cajero" ${cat.usa_formatos ? 'title="Esta categoría vende en formatos: no se puede permitir"' : ''}>
+    <input type="checkbox" data-cajero="${cat.id}" ${cat.cajero_edita ? 'checked' : ''} ${cat.usa_formatos ? 'disabled' : ''}
+      onchange="Pages.productos._permitir(${cat.id}, this)">
+    <span class="cfg-toggle-track"></span>
+    <span>Permitir modificar por cajero${cat.usa_formatos ? ' <span class="pres-origen">— no disponible con formatos</span>' : ''}</span>
+  </label>`;
+
+Pages.productos._permitir = async function(cid, input) {
+  input.disabled = true;
+  try {
+    const r = await API.put(`/api/productos/categorias/${cid}/cajero`, { cajero_edita: input.checked });
+    const cat = (Pages.productos._cats || []).find(c => c.id === cid);
+    if (cat) cat.cajero_edita = r.cajero_edita ? 1 : 0;
+    UI.toast(r.cajero_edita ? 'El cajero puede modificar los productos de esta categoría' : 'El cajero ya no puede modificar esta categoría');
+  } catch(e) { input.checked = !input.checked; UI.toast(e.message, 'error', 5000); }
+  input.disabled = false;
+};
+
+/* ── Productos del cajero: solo las categorías permitidas; crear, nombre y precio, y quitar ── */
+Pages.productos._cajero = async function() {
+  const content = document.getElementById('content');
+  const hdrAct  = document.getElementById('header-actions');
+  const esc = UI.fmt.esc, sym = App.config().moneda || '$';
+  content.innerHTML = `<div class="spinner" style="margin:40px auto;display:block"></div>`;
+  try {
+    const [cats, prods] = await Promise.all([API.get('/api/productos/categorias'), API.get('/api/productos')]);
+    const mias = cats.filter(c => c.cajero_edita);
+    Pages.productos._cats = mias; Pages.productos._prods = prods;
+    hdrAct.innerHTML = `<button class="btn btn-ghost btn-sm" onclick="Pages.productos()">${UI.icons.reload}</button>
+      ${mias.length ? `<button class="btn btn-primary btn-sm" onclick="Pages.productos._cajeroForm(null)">${UI.icons.plus} Producto</button>` : ''}`;
+    content.innerHTML = mias.map(cat => {
+      const ps = prods.filter(p => p.categoria_id === cat.id);
+      return `<div class="card mb-16">
+        <div class="card-header"><div class="flex-center gap-8">
+          <span style="width:10px;height:10px;border-radius:50%;background:${esc(cat.color)};display:inline-block"></span>
+          <span class="card-title">${esc(cat.nombre)}</span><span class="text-muted text-sm">(${ps.length})</span></div></div>
+        ${!ps.length ? '<p class="text-muted text-sm">Sin productos</p>' : `<div class="table-wrap"><table>
+          <thead><tr><th>Nombre</th><th style="text-align:right">Precio</th><th></th></tr></thead>
+          <tbody>${ps.map(p => `<tr data-pid="${p.id}"><td class="td-nombre" style="font-weight:600">${esc(p.nombre)}</td>
+            <td class="font-mono" style="color:var(--amber);text-align:right">${UI.money(p.precio, sym)}</td>
+            <td><div class="flex gap-8" style="justify-content:flex-end">
+              <button class="btn btn-ghost btn-sm" title="Cambiar nombre o precio" onclick="Pages.productos._cajeroForm(${p.id})">${UI.icons.edit}</button>
+              <button class="btn btn-ghost btn-sm text-red" title="Quitar" onclick="Pages.productos._cajeroQuitar(${p.id})">${UI.icons.trash}</button>
+            </div></td></tr>`).join('')}</tbody></table></div>`}
+      </div>`;
+    }).join('') || '<div class="empty-state"><p>No hay categorías que puedas modificar. Las habilita administración, en Productos.</p></div>';
+  } catch(e) { content.innerHTML = `<div class="empty-state"><p class="text-red">${esc(e.message)}</p></div>`; }
+};
+
+Pages.productos._cajeroForm = function(id) {
+  const esc = UI.fmt.esc, p = id ? Pages.productos._prods.find(x => x.id === id) : null;
+  if (id && !p) return;
+  UI.modal({
+    title: p ? 'Cambiar producto' : 'Nuevo producto', size: 'modal-sm',
+    body: `<div class="form-group"><label>Nombre *</label><input class="form-control" id="pc-nombre" maxlength="80" value="${esc(p?.nombre || '')}"></div>
+      ${p ? '' : `<div class="form-group"><label>Categoría *</label><select class="form-control" id="pc-cat">
+        ${Pages.productos._cats.map(c => `<option value="${c.id}">${esc(c.nombre)}</option>`).join('')}</select></div>`}
+      <div class="form-group"><label>Precio *</label><input class="form-control" id="pc-precio" type="number" step="0.01" min="0" inputmode="decimal" value="${p?.precio ?? ''}"></div>
+      ${p ? '<p class="text-sm text-muted">Lo ya vendido y lo ya cargado en las mesas no cambia.</p>' : ''}`,
+    footer: `<button class="btn btn-ghost" onclick="UI.closeModal(this)">Cancelar</button>
+             <button class="btn btn-primary" id="pc-ok" onclick="Pages.productos._cajeroGuardar(${id || 'null'})">Guardar</button>`
+  });
+};
+
+Pages.productos._cajeroGuardar = async function(id) {
+  const nombre = document.getElementById('pc-nombre').value.trim(), precio = document.getElementById('pc-precio').value;
+  if (!nombre || precio === '') return UI.toast('Nombre y precio requeridos', 'warn');
+  const fd = new FormData();
+  fd.append('nombre', nombre); fd.append('precio', precio);
+  if (!id) fd.append('categoria_id', document.getElementById('pc-cat').value);
+  const ok = document.getElementById('pc-ok');
+  ok.disabled = true;
+  try {
+    await API.upload(id ? `/api/productos/${id}` : '/api/productos', fd, id ? 'PUT' : 'POST');
+    UI.closeAllModals(); UI.toast(id ? 'Producto actualizado' : 'Producto creado'); Pages.productos();
+  } catch(e) { ok.disabled = false; UI.toast(e.message, 'error', 5000); }
+};
+
+Pages.productos._cajeroQuitar = function(id) {
+  const p = Pages.productos._prods.find(x => x.id === id);
+  if (!p) return;
+  UI.confirm(`¿Quitar <b>${UI.fmt.esc(p.nombre)}</b>?`, async () => {
+    try { const r = await API.del(`/api/productos/${id}`); UI.toast(r.mensaje, 'ok', 6000); }
+    catch(e) { UI.toast(e.message, 'error', 5000); }
+    Pages.productos();
+  });
 };
 
 Pages.productos._formBody = async function(prod = null) {

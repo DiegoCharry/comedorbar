@@ -1154,3 +1154,7 @@ textarea.form-control { resize:vertical; min-height:72px; }
   .header-actions.hdr-reporte .btn { padding-left:8px; padding-right:8px; }
   .header-actions.hdr-reporte .btn-primary svg, .hdr-reporte #rep-resumen svg { display:none; }
 }
+
+/* Productos: «Permitir modificar por cajero» */
+.cat-cajero { gap:10px; margin:-6px 0 14px; font-size:13px; color:var(--text2); }
+.cat-cajero:has(input:disabled) { opacity:.6; cursor:default; }

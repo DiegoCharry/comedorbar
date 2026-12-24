@@ -12,6 +12,7 @@ const App = (() => {
   let _cajaCorte       = '08:00';
   let _jornada         = null;     // jornada actual segun el SERVIDOR (no la fecha del navegador)
   let _conteosPend     = [];       // cierres automaticos con el efectivo pendiente de conteo
+  let _cajeroProductos = false;    // (rol caja) administración le permitió modificar alguna categoría
   let _jornadaSinCerrar = null;  // 'YYYY-MM-DD' de una jornada anterior sin cierre (aviso)
   let _cajaSinApertura = true;
   let _cajaCierre      = null;
@@ -102,8 +103,16 @@ const App = (() => {
       _jornadaSinCerrar = r.jornada_sin_cerrar || null;
       _cajaCorte       = r.corte || '08:00';
       _jornada         = r.jornada || null;
+      _cajeroProductos = !!r.cajero_productos;
     } catch {}
+    _pintarMenuCajero();
     _pintarAvisoJornada();
+  }
+
+  /* «Productos» en el menú del cajero: solo si administración le permitió modificar alguna categoría. */
+  function _pintarMenuCajero() {
+    if (_user?.rol !== 'caja') return;
+    document.querySelector('.nav-item[data-page="productos"]').style.display = _cajeroProductos ? '' : 'none';
   }
 
   /* Aviso visible en todas las pantallas: turno vencido (se sigue vendiendo) o
@@ -199,6 +208,7 @@ const App = (() => {
     document.querySelectorAll('.admin-only').forEach(el => {
       el.style.display = ['admin','owner'].includes(_user.rol) ? '' : 'none';
     });
+    _pintarMenuCajero();
     document.querySelectorAll('.can-shutdown').forEach(el => {
       el.style.display = ['admin','owner','caja'].includes(_user.rol) ? '' : 'none';
     });
@@ -431,6 +441,7 @@ const App = (() => {
   function config()            { return _config; }
   function reloadConfig()      { return loadConfig(); }
   function cajaAbierta()        { return _cajaAbierta; }
+  function cajeroProductos()    { return _cajeroProductos; }
   function cajaSinApertura()    { return _cajaSinApertura; }
   function cajaCierre()         { return _cajaCierre; }
   function setCajaAbierta(v)    { _cajaAbierta = v; if (v) _cajaCierre = null; }
@@ -521,7 +532,7 @@ const App = (() => {
   // Jornada actual (YYYY-MM-DD) segun el servidor; si todavia no respondio, la fecha local.
   function jornada() { return _jornada || new Date().toLocaleDateString('sv'); }
 
-  return { init, logout, cerrarSesion, rolNombre, navigate, setActivePage, toggleTheme, user, config, reloadConfig, jornada, cajaAbierta, cajaSinApertura, cajaCierre, setCajaAbierta, cajaTurnoVencido, jornadaSinCerrar, conteosPendientes, page, checkCaja, abrirCaja, _confirmarApertura, shutdown, veDelivery };
+  return { init, logout, cerrarSesion, rolNombre, navigate, setActivePage, toggleTheme, user, config, reloadConfig, jornada, cajaAbierta, cajaSinApertura, cajaCierre, setCajaAbierta, cajaTurnoVencido, jornadaSinCerrar, conteosPendientes, cajeroProductos, page, checkCaja, abrirCaja, _confirmarApertura, shutdown, veDelivery };
 })();
 
 document.addEventListener('DOMContentLoaded', () => App.init());
@@ -546,6 +557,7 @@ const MobileNav = {
         { page:'gastos',    label:'Gastos',     icon:'💸' },
         { page:'reporte',   label:'Reporte',    icon:'📊' },
       ] : []),
+      ...(rol === 'caja' && App.cajeroProductos() ? [{ page:'productos', label:'Productos', icon:'🛒' }] : []),
       ...(['admin','owner'].includes(rol) ? [
         { page:'productos', label:'Productos',  icon:'🛒' },
         { page:'registro',  label:'Registro',   icon:'📜' },
