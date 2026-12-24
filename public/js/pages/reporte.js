@@ -518,6 +518,7 @@ Pages.reporte._load = async function() {
 
     Pages.reporte._desde = desde;
     Pages.reporte._hasta = hasta;
+    Pages.reporte._papel = Pages.reporte._largoResumen(rep);
 
   } catch(e) {
     content.innerHTML = `<div class="empty-state"><p class="text-red">${UI.fmt.esc(e.message)}</p></div>`;
@@ -643,13 +644,23 @@ Pages.reporte._print = function() {
   printWindow(`/print/reporte?desde=${desde}&hasta=${hasta}`);
 };
 
+/* Papel del resumen de un rango: {dias con ventas, metros}. Cada bloque lleva fecha, total, medios, sectores y raya, y
+   descuentos o ajuste si hubo; el total del rango es un bloque más. Título, pie y corte: 8 líneas. 3,75 mm por línea. */
+Pages.reporte._largoResumen = function(rep) {
+  const v = rep.por_sector, dias = (rep.por_dia || []).length;
+  const medios = new Set(['efectivo', 'transferencia', ...(UI.mediosActivos().includes('tarjeta') ? ['tarjeta'] : []),
+    ...(rep.por_forma_pago || []).map(f => f.forma_pago === 'qr' ? 'transferencia' : f.forma_pago)]);
+  const sectores = new Set(['cocina', 'barra', ...v.sectores.map(s => s.sector)]);
+  const bloque = 3 + medios.size + sectores.size + (v.descuentos ? 1 : 0) + (v.ajuste ? 1 : 0);
+  return { dias, metros: ((dias + 1) * bloque + 8) * 3.75 / 1000 };
+};
+
 /* Resumen corto (1.0.21): lo imprime el servidor en la impresora de caja, sin ventana de Windows.
-   Mismas fechas que «Imprimir»: las del reporte en pantalla. Más de una semana: avisa el largo. */
+   Mismas fechas que «Imprimir»: las del reporte en pantalla. Más de 7 días con ventas: avisa el largo. */
 Pages.reporte._imprimirResumen = function() {
   const desde = Pages.reporte._desde || App.jornada();
   const hasta = Pages.reporte._hasta || desde;
-  const hoy   = App.jornada();
-  const dias  = Math.round((Date.parse(hasta < hoy ? hasta : hoy) - Date.parse(desde)) / 864e5) + 1;
+  const papel = Pages.reporte._papel;
   const enviar = async () => {
     const b = document.getElementById('rep-resumen');
     if (b) b.disabled = true;
@@ -662,9 +673,8 @@ Pages.reporte._imprimirResumen = function() {
     }
     if (b) b.disabled = false;
   };
-  if (dias <= 7) return enviar();
-  // unas 22 líneas de 3,75 mm por día
-  UI.confirm(`El resumen de ${dias} días puede ocupar hasta unos <b>${String(Math.ceil(dias * 22 * 3.75 / 100) / 10).replace('.', ',')} metros</b> de papel. ¿Imprimirlo?`, enviar, 'btn-primary');
+  if (!papel || papel.dias <= 7) return enviar();
+  UI.confirm(`El resumen de ${papel.dias} días con ventas puede ocupar hasta unos <b>${(Math.ceil(papel.metros * 10) / 10).toFixed(1).replace('.', ',')} metros</b> de papel. ¿Imprimirlo?`, enviar, 'btn-primary');
 };
 
 Pages.reporte._desde = null;

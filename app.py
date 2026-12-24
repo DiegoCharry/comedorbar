@@ -8556,8 +8556,8 @@ def caja_imprimir():
 
 
 # ─── RESUMEN DEL REPORTE (1.0.21): impreso corto, directo a la impresora de caja ──
-# Por jornada: total, medios, sectores, descuentos, cierre y excepciones. Las líneas de ventas son fijas: el
-# largo no depende de cuántas mesas hubo. No tiene que ver con imprimir_caja (esa clave es de los impresos
+# Un día: total, medios, sectores, descuentos, cierre y excepciones. Un rango: solo las ventas de los días que
+# tuvieron, y el total. El largo no depende de cuántas mesas hubo. No tiene que ver con imprimir_caja (esa clave es de los impresos
 # automáticos): se imprime a pedido. El reporte completo (/print/reporte) no cambia.
 _RESUMEN_MAX_DIAS = 62
 _DIAS_SEMANA = ("Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo")
@@ -8604,13 +8604,29 @@ def _resumen_jornada(f):
 _ANULADOS = {"mesas_an": "Mesas anuladas", "parciales_an": "Parciales anulados", "fichas_an": "Fichas anuladas",
              "deliv_an": "Deliveries cancelados"}
 
-def _resumen_ventas(p, d, tarjeta):
-    """Total, medios y Cocina + Barra - Descuentos = Total. Todas las líneas salen siempre (también en $0)."""
+def _resumen_medios(p, d, tarjeta):
     p.plata("Total ventas", d["total"], True)
     for m in ("efectivo", "transferencia") + (("tarjeta",) if tarjeta else ()):
         p.plata("  " + _MEDIO_NOMBRE[m], d["medios"].get(m, 0))
     for m in sorted(set(d["medios"]) - {"efectivo", "transferencia", "tarjeta"}):
         p.plata("  " + _txt_caja(m.capitalize()), d["medios"][m])
+
+def _resumen_ventas_rango(p, d, tarjeta_activa):
+    """El bloque de un día (o del total) en un rango. Descuentos, otro sector y Ajuste salen solo si hubo:
+    sin esas líneas Cocina + Barra no daría el total."""
+    _resumen_medios(p, d, tarjeta_activa or abs(d["medios"].get("tarjeta", 0)) >= 0.005)
+    p.plata("Cocina", d["sectores"].get("cocina", 0))
+    p.plata("Barra", d["sectores"].get("barra", 0))
+    for s in sorted(set(d["sectores"]) - set(_ORDEN_SECTORES)):
+        p.plata(_txt_caja(s.capitalize()), d["sectores"][s])
+    if abs(d["descuentos"]) >= 0.005:
+        p.plata("Descuentos", -d["descuentos"])
+    if abs(d["ajuste"]) >= 0.005:
+        p.plata("Ajuste", d["ajuste"])
+
+def _resumen_ventas(p, d, tarjeta):
+    """Total, medios y Cocina + Barra - Descuentos = Total. Todas las líneas salen siempre (también en $0)."""
+    _resumen_medios(p, d, tarjeta)
     p.plata("Cocina", d["sectores"].get("cocina", 0))
     p.plata("Barra", d["sectores"].get("barra", 0))
     p.e.text(f"  (mostrador {_plata_caja(d['mostrador'], p.sym)})\n")
@@ -8657,23 +8673,15 @@ def _resumen_excepciones(p, d):
         p.texto(f"Antes de reabrir: {_resultado_cierre(r, p.sym)}")
 
 def _papel_resumen(cfg, desde, hasta, dias):
-    """dias: las jornadas a imprimir. Cada una es un bloque entero; el papel se corta una sola vez, al final."""
-    fd = lambda f: f"{f[8:10]}/{f[5:7]}/{f[:4]}"
-    rango = desde != hasta
-    con_dia = lambda f: f"{_DIAS_SEMANA[date.fromisoformat(f).weekday()]} {fd(f)}"
-    p = _PapelCaja(cfg, "RESUMEN DE VENTAS", desde, f"Del {fd(desde)} al {fd(hasta)}" if rango else con_dia(desde))
-    datos = [_resumen_jornada(f) for f in dias]
-    tarjeta = "tarjeta" in medios_activos() or any(abs(d["medios"].get("tarjeta", 0)) >= 0.005 for d in datos)
+    """dias: las jornadas a imprimir. Un día: ventas, cierre y excepciones. Dos o más: _papel_resumen_rango."""
+    if desde != hasta:
+        return _papel_resumen_rango(cfg, desde, hasta, dias)
+    p = _PapelCaja(cfg, "RESUMEN DE VENTAS", desde, _dia_resumen(desde))
+    d = _resumen_jornada(desde)
     p.raya()
-    for d in datos:
-        if not (d["ventas"] or d["cierre"] or d["excepciones"]):
-            p.fila(con_dia(d["fecha"]), "Sin movimientos") if rango else p.texto("Sin movimientos")
-            p.raya()
-            continue
-        if rango:
-            p.texto(con_dia(d["fecha"]), True)
+    if d["ventas"] or d["cierre"] or d["excepciones"]:
         if d["ventas"]:
-            _resumen_ventas(p, d, tarjeta)
+            _resumen_ventas(p, d, "tarjeta" in medios_activos() or abs(d["medios"].get("tarjeta", 0)) >= 0.005)
         else:
             p.texto("Sin ventas")
         p.raya()
@@ -8681,32 +8689,39 @@ def _papel_resumen(cfg, desde, hasta, dias):
         if d["excepciones"]:
             p.texto("Excepciones", True)
             _resumen_excepciones(p, d)
+    else:
+        p.texto("Sin movimientos")
+    p.raya()
+    return _pie_resumen(p)
+
+def _papel_resumen_rango(cfg, desde, hasta, dias):
+    """Rango de 2 o más días: solo ventas, y solo los días que tuvieron. Al final, la suma de los días impresos."""
+    p = _PapelCaja(cfg, "RESUMEN DE VENTAS", desde, f"Del {_fd_resumen(desde)} al {_fd_resumen(hasta)}")
+    datos = [d for d in map(_resumen_jornada, dias) if d["ventas"]]
+    activa = "tarjeta" in medios_activos()
+    p.raya()
+    for d in datos:
+        p.texto(_dia_resumen(d["fecha"]), True)
+        _resumen_ventas_rango(p, d, activa)
         p.raya()
-    if rango:
-        t = {k: round(sum(d[k] for d in datos), 2) for k in ("total", "mostrador", "descuentos", "ajuste", "delivery")}
+    if datos:
+        t = {k: round(sum(d[k] for d in datos), 2) for k in ("total", "descuentos", "ajuste")}
         for k in ("medios", "sectores"):
             t[k] = {x: round(sum(d[k].get(x, 0) for d in datos), 2) for x in {x for d in datos for x in d[k]}}
-        for k in _ANULADOS:
-            t[k] = {x: sum(d[k][x] for d in datos) for x in ("cantidad", "total")}
-        for k in ("corregidos", "rechazados", "reaperturas"):
-            t[k] = sum(d[k] for d in datos)
-        con_ventas = [d for d in datos if d["ventas"]]
-        p.texto(f"TOTAL DEL RANGO ({len(con_ventas)} {'día' if len(con_ventas) == 1 else 'días'} con ventas)", True)
-        _resumen_ventas(p, t, tarjeta)
-        cs = [d["cierre"] for d in datos if d["cierre"]]
-        p.texto(f"Cierres de caja: {len(cs)}")
-        contados = [float(c["diferencia"] or 0) for c in cs if (c.get("version_calculo") or 1) >= 2 and not c.get("efectivo_no_contado")
-                    and c.get("conteo_estado") != "pendiente"]
-        for nom, ds in (("Faltantes", [x for x in contados if x <= -0.005]), ("Sobrantes", [x for x in contados if x >= 0.005])):
-            if ds:
-                p.texto(f"{nom}: {len(ds)} ({_plata_caja(abs(sum(ds)), p.sym)})", True)
-        pend = sum(1 for c in cs if c.get("conteo_estado") == "pendiente")
-        sin_contar = sum(1 for c in cs if c.get("efectivo_no_contado")) - pend
-        for nom, n in (("Sin contar", sin_contar), ("Pendientes de conteo", pend), ("Días con ventas y sin cierre", sum(1 for d in con_ventas if not d["cierre"]))):
-            if n > 0:
-                p.texto(f"{nom}: {n}")
-        _resumen_excepciones(p, t)
-        p.raya()
+        p.texto(f"TOTAL DEL RANGO ({len(datos)} {'día' if len(datos) == 1 else 'días'} con ventas)", True)
+        _resumen_ventas_rango(p, t, activa)
+    else:
+        p.texto("Sin movimientos en el período")
+    p.raya()
+    return _pie_resumen(p)
+
+def _fd_resumen(f):
+    return f"{f[8:10]}/{f[5:7]}/{f[:4]}"
+
+def _dia_resumen(f):
+    return f"{_DIAS_SEMANA[date.fromisoformat(f).weekday()]} {_fd_resumen(f)}"
+
+def _pie_resumen(p):
     p.texto(f"Impreso {_ahora().strftime('%d/%m/%Y %H:%M')} - {g.user.get('nombre') or '-'}")
     return p.bytes()
 
