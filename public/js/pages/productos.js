@@ -117,7 +117,7 @@ Pages.productos._cajero = async function() {
             <td class="font-mono" style="color:var(--amber);text-align:right">${UI.money(p.precio, sym)}</td>
             <td><div class="flex gap-8" style="justify-content:flex-end">
               <button class="btn btn-ghost btn-sm" title="Cambiar nombre o precio" onclick="Pages.productos._cajeroForm(${p.id})">${UI.icons.edit}</button>
-              <button class="btn btn-ghost btn-sm text-red" title="Quitar" onclick="Pages.productos._cajeroQuitar(${p.id})">${UI.icons.trash}</button>
+              <button class="btn btn-ghost btn-sm text-red" title="Quitar" onclick="Pages.productos._cajeroQuitar(${p.id}, this)">${UI.icons.trash}</button>
             </div></td></tr>`).join('')}</tbody></table></div>`}
       </div>`;
     }).join('') || '<div class="empty-state"><p>No hay categorías que puedas modificar. Las habilita administración, en Productos.</p></div>';
@@ -153,10 +153,15 @@ Pages.productos._cajeroGuardar = async function(id) {
   } catch(e) { ok.disabled = false; UI.toast(e.message, 'error', 5000); }
 };
 
-Pages.productos._cajeroQuitar = function(id) {
-  const p = Pages.productos._prods.find(x => x.id === id);
-  if (!p) return;
-  UI.confirm(`¿Quitar <b>${UI.fmt.esc(p.nombre)}</b>?`, async () => {
+/* Siempre pide confirmación, y dice antes qué va a pasar (lo calcula el servidor). */
+Pages.productos._cajeroQuitar = async function(id, btn) {
+  let v;
+  btn.disabled = true;
+  try { v = await API.get(`/api/productos/${id}/quitar`); }
+  catch(e) { UI.toast(e.message, 'error', 5000); return Pages.productos(); }
+  finally { btn.disabled = false; }
+  document.querySelectorAll('#toast-container .toast').forEach(t => t.remove());   // en celular, el cartel del anterior tapaba el aviso
+  UI.confirm(`¿Quitar <b>${UI.fmt.esc(v.nombre)}</b>?<br><br>${UI.fmt.esc(v.aviso)}`, async () => {
     try { const r = await API.del(`/api/productos/${id}`); UI.toast(r.mensaje, 'ok', 6000); }
     catch(e) { UI.toast(e.message, 'error', 5000); }
     Pages.productos();

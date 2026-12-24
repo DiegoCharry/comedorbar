@@ -3767,23 +3767,43 @@ def _cajero_editar_producto(pid):
         log_action("Cambió producto", f"{a['nombre']} ({r['cat']}): {', '.join(det)}{_rol_log()}")
     return jsonify({"ok": True, "imagen": a.get("imagen") or "", "formatos_descartados": []})
 
+def _cajero_caso_quitar(db, pid):
+    """(borrado|en_uso|con_ventas, dónde está en uso): qué pasa si el cajero quita el producto."""
+    hay = lambda sql: db.execute(sql + " LIMIT 1", (pid,)).fetchone() is not None
+    mesa  = hay("SELECT 1 FROM orden_items i JOIN ordenes o ON o.id=i.orden_id WHERE i.producto_id=? AND i.cantidad>0 AND o.estado='abierta'")
+    deliv = hay("SELECT 1 FROM pedido_delivery_items i JOIN pedidos_delivery o ON o.id=i.pedido_id WHERE i.producto_id=? AND o.estado='pendiente'")
+    usado = any(hay(f"SELECT 1 FROM {t} WHERE producto_id=?") for t in ("orden_items", "pedido_delivery_items", "bar_ventas"))
+    donde = " y en ".join(x for x, si in (("una mesa abierta", mesa), ("un delivery pendiente", deliv)) if si)
+    return ("en_uso" if donde else "con_ventas" if usado else "borrado"), donde
+
+@app.get("/api/productos/<int:pid>/quitar")
+@auth_required
+def aviso_quitar_producto(pid):
+    """Qué va a pasar si el cajero lo quita, para la confirmación. No cambia nada."""
+    if g.user["rol"] != "caja": return jsonify({"error":"Sin permiso"}), 403
+    def hacer(db, cats):
+        p = _cajero_producto_en(db, cats, pid)
+        return p["nombre"], *_cajero_caso_quitar(db, pid)
+    r = _cajero_en_tx(hacer)
+    if len(r) != 3: return r
+    nombre, res, donde = r
+    return jsonify({"nombre": nombre, "resultado": res, "aviso": {
+        "en_uso":     f"Está en {donde}: se va a desactivar. Lo ya cargado se cobra igual; no se puede volver a vender.",
+        "con_ventas": "Figura en ventas o pedidos anteriores: se va a desactivar. Las ventas y los reportes no cambian.",
+        "borrado":    "Nunca se vendió: se va a borrar. No se puede deshacer."}[res]})
+
 def _cajero_quitar_producto(pid):
     """Nunca se usó en una venta: se borra. Si no, se desactiva: las ventas lo referencian y conservan
     el nombre y el precio con que se vendió. {resultado: borrado|en_uso|con_ventas, mensaje}"""
     def hacer(db, cats):
         p = _cajero_producto_en(db, cats, pid)
-        hay = lambda sql: db.execute(sql + " LIMIT 1", (pid,)).fetchone() is not None
-        mesa  = hay("SELECT 1 FROM orden_items i JOIN ordenes o ON o.id=i.orden_id WHERE i.producto_id=? AND i.cantidad>0 AND o.estado='abierta'")
-        deliv = hay("SELECT 1 FROM pedido_delivery_items i JOIN pedidos_delivery o ON o.id=i.pedido_id WHERE i.producto_id=? AND o.estado='pendiente'")
-        usado = any(hay(f"SELECT 1 FROM {t} WHERE producto_id=?") for t in ("orden_items", "pedido_delivery_items", "bar_ventas"))
-        res = "en_uso" if mesa or deliv else "con_ventas" if usado else "borrado"
+        res, donde = _cajero_caso_quitar(db, pid)
         if res == "borrado":
             db.execute("DELETE FROM producto_formatos WHERE producto_id=?", (pid,))
             try: db.execute("DELETE FROM productos WHERE id=?", (pid,))
             except sqlite3.IntegrityError: res = "con_ventas"      # otra tabla lo referencia
         if res != "borrado":
             db.execute("UPDATE productos SET activo=0 WHERE id=?", (pid,))
-        donde = " y en ".join(x for x, si in (("una mesa abierta", mesa), ("un delivery pendiente", deliv)) if si)
         return {"nombre": p["nombre"], "precio": p["precio"], "cat": cats[p["categoria_id"]], "res": res, "donde": donde}
     r = _cajero_en_tx(hacer)
     if not isinstance(r, dict): return r
