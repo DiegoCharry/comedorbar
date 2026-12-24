@@ -155,7 +155,7 @@ Pages.reporte._load = async function() {
               <thead><tr>
                 <th>Fecha</th>
                 <th style="text-align:right">Mesas</th>
-                <th style="text-align:right">Barra</th>
+                <th style="text-align:right">Barra (mostrador)</th>
                 <th style="text-align:right">Delivery</th>
                 <th style="text-align:right">Total</th>
                 <th style="text-align:center">Cobros</th>
@@ -280,7 +280,7 @@ Pages.reporte._load = async function() {
           <div class="stat-sub">${mesas.length} cobro${mesas.length !== 1 ? 's' : ''}</div>
         </div>
         <div class="stat-card">
-          <div class="stat-label">Barra</div>
+          <div class="stat-label">Barra (mostrador)</div>
           <div class="stat-value" style="color:var(--blue)">${UI.money(totalBar, sym)}</div>
           <div class="stat-sub">${bar.reduce((s,b)=>s+b.qty,0)} items</div>
         </div>
@@ -341,7 +341,7 @@ Pages.reporte._load = async function() {
             <thead><tr>
               <th>Fecha</th>
               <th style="text-align:right">Mesas</th>
-              <th style="text-align:right">Barra</th>
+              <th style="text-align:right">Barra (mostrador)</th>
               <th style="text-align:right">Delivery</th>
               <th style="text-align:right">Gastos</th>
               <th style="text-align:right">Total</th>
@@ -379,7 +379,7 @@ Pages.reporte._load = async function() {
         <!-- Barra -->
         <details class="card rep-sec">
           <summary class="card-header">
-            <div class="card-title">🍺 Barra</div>
+            <div class="card-title">🍺 Barra (mostrador)</div>
             <span class="badge" style="background:var(--bg3);color:var(--text2);border:1px solid var(--border)">${bar.reduce((s,b)=>s+b.qty,0)} ítems · ${bar.length} prod.</span>
             <span class="badge" style="background:var(--blue);color:#fff;margin-left:4px">${UI.money(totalBar, sym)}</span>
           </summary>
@@ -402,7 +402,7 @@ Pages.reporte._load = async function() {
                     </tr>`).join('')}
               </tbody>
               ${bar.length > 0 ? `<tfoot><tr style="border-top:2px solid var(--border)">
-                <td colspan="3" style="padding-top:8px;font-weight:700">Total Barra</td>
+                <td colspan="3" style="padding-top:8px;font-weight:700">Total Barra (mostrador)</td>
                 <td class="font-mono" style="text-align:right;font-weight:700;color:var(--blue);padding-top:8px">${UI.money(totalBar, sym)}</td>
               </tr>${Object.entries(rep.bar_por_medio || {}).sort().map(([m, v]) => `<tr>
                 <td colspan="3" style="color:var(--text2);font-size:12px">${UI.medioNombre(m)}</td>
